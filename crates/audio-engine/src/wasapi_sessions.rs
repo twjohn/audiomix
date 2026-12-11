@@ -439,11 +439,28 @@ mod imp {
                             let Some(&ch) = routes.get(proc_lower.as_str()) else {
                                 continue;
                             };
-                            if let Ok(meter) = ctrl.cast::<IAudioMeterInformation>() {
-                                let (sl, sr) = read_meter_lr(&meter);
-                                let idx = ch.index();
-                                snap.channels_l[idx] = snap.channels_l[idx].max(sl);
-                                snap.channels_r[idx] = snap.channels_r[idx].max(sr);
+                            // Windows per-session IAudioMeterInformation is pre-volume/pre-mute;
+                            // scale by ISimpleAudioVolume so channel VU reflects fader & mute state.
+                            let session_scale = ctrl
+                                .cast::<ISimpleAudioVolume>()
+                                .ok()
+                                .map(|sv| {
+                                    if sv.GetMute().map(|b| b.as_bool()).unwrap_or(false) {
+                                        0.0
+                                    } else {
+                                        sv.GetMasterVolume().unwrap_or(1.0).clamp(0.0, 1.0)
+                                    }
+                                })
+                                .unwrap_or(1.0);
+                            if session_scale > 0.0 {
+                                if let Ok(meter) = ctrl.cast::<IAudioMeterInformation>() {
+                                    let (sl, sr) = read_meter_lr(&meter);
+                                    let idx = ch.index();
+                                    snap.channels_l[idx] =
+                                        snap.channels_l[idx].max(sl * session_scale);
+                                    snap.channels_r[idx] =
+                                        snap.channels_r[idx].max(sr * session_scale);
+                                }
                             }
                         }
                     }

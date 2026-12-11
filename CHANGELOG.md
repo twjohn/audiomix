@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Post-Fader / Post-Mute Windows Session VU Meters:** Scaled per-session `IAudioMeterInformation` peaks by each session's `ISimpleAudioVolume` (returning `0.0` when muted) so channel VU meters accurately reflect mute and fader attenuation.
+
 ### Added
 - **Full Windows Control Wiring (`b5da31e`):**
   - Wired per-channel `Input Gain` into Windows per-app session volume (`ISimpleAudioVolume`) alongside Fader, Mute, Solo, ChatMix, and Master.
