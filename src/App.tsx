@@ -108,6 +108,7 @@ export default function App() {
       });
       unlistenDevices = await mixerApi.subscribeDevicesChanged(() => {
         void refreshDevicesAndSessions();
+        void mixerApi.getMixerState().then(setPreset);
       });
       unlistenSessions = await mixerApi.subscribeSessions((list) => {
         setSessions(list);

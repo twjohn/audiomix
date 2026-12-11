@@ -12,7 +12,9 @@ use audio_engine::dsp::smoother::{chatmix_gains, db_to_linear, fader_to_linear};
 use audio_engine::mic_endpoint::{
     get_hardware_mic_status, set_hardware_mic_mute, set_hardware_mic_volume, HardwareMicStatus,
 };
-use audio_engine::policy_config::{set_process_render_device, set_system_default_render_device};
+use audio_engine::policy_config::{
+    list_active_render_endpoints, set_process_render_device, set_system_default_render_device,
+};
 use audio_engine::protocol::{
     AppRouteEntry, BusId, ChannelId, CompressorConfig, DenoiseConfig, EngineCommand, EqBandConfig,
     GateConfig, LimiterConfig, MeterFrame, MixerPreset, TestSignalType, NUM_CHANNELS,
@@ -29,7 +31,9 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 use crate::audio_host::{enumerate_devices, AudioDeviceList, AudioSupervisor, StreamMeta};
-use crate::autostart::{is_autostart_enabled, set_autostart_enabled, SingleInstanceGuard};
+use crate::autostart::{
+    is_autostart_enabled, set_autostart_enabled, spawn_focus_listener, SingleInstanceGuard,
+};
 use crate::presets::{
     delete_user_preset, list_all_presets, load_last_session, load_preset_by_name,
     save_last_session, save_user_preset, PresetSummary,
@@ -104,10 +108,12 @@ impl MixerRuntime {
             };
             let solo_blocked = any_solo && !ch.solo;
             let muted = ch.personal_mute || self.preset.personal_master_mute || solo_blocked;
-            // Combine Input Gain, Personal Fader, ChatMix, and Master into Windows session volume (0.0..=1.0)
+            // Clamp per-channel gain (fader * input_gain) to 0.0..=1.0 BEFORE applying ChatMix
+            // and Master Bus so boosting a channel to +12 dB never prevents Master or ChatMix
+            // from attenuating it smoothly across the full 0..100% range.
             let in_gain = db_to_linear(ch.input_gain_db.clamp(-24.0, 24.0));
-            let lin = (fader_to_linear(ch.personal_fader) * in_gain * cm * master_lin)
-                .clamp(0.0, 1.0);
+            let ch_lin = (fader_to_linear(ch.personal_fader) * in_gain).clamp(0.0, 1.0);
+            let lin = (ch_lin * cm * master_lin).clamp(0.0, 1.0);
             gains[idx] = lin;
             mutes[idx] = muted;
 
@@ -122,6 +128,8 @@ impl MixerRuntime {
             mutes,
             pans_l,
             pans_r,
+            master_gain: master_lin,
+            master_mute: self.preset.personal_master_mute,
         }
     }
 
@@ -721,30 +729,43 @@ fn list_presets() -> Vec<PresetSummary> {
 #[tauri::command]
 fn apply_preset(state: State<'_, AppState>, name: String) -> Result<MixerPreset, String> {
     let loaded = load_preset_by_name(&name)?;
-    let mut rt = state.runtime.lock().unwrap();
-    // Preserve active device bindings while applying DSP/routing preset
-    let link_outs = rt.preset.link_output_devices;
-    let personal_dev = rt.preset.personal_output_device.clone();
-    let stream_dev = rt.preset.stream_output_device.clone();
-    let in_devs: [Option<String>; NUM_CHANNELS] =
-        core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
-    let out_devs: [Option<String>; NUM_CHANNELS] =
-        core::array::from_fn(|i| rt.preset.channels[i].output_device.clone());
+    let (preset_copy, needs_audio_rebuild) = {
+        let mut rt = state.runtime.lock().unwrap();
+        // Preserve active device bindings AND custom app routes while applying DSP/fader preset
+        let prev_mic_capture =
+            !rt.preset.channels[ChannelId::Mic.index()].personal_mute || rt.preset.streamer_mode;
+        let link_outs = rt.preset.link_output_devices;
+        let personal_dev = rt.preset.personal_output_device.clone();
+        let stream_dev = rt.preset.stream_output_device.clone();
+        let existing_routes = rt.preset.app_routes.clone();
+        let in_devs: [Option<String>; NUM_CHANNELS] =
+            core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
+        let out_devs: [Option<String>; NUM_CHANNELS] =
+            core::array::from_fn(|i| rt.preset.channels[i].output_device.clone());
 
-    rt.preset = loaded;
-    rt.preset.link_output_devices = link_outs;
-    rt.preset.personal_output_device = personal_dev;
-    rt.preset.stream_output_device = stream_dev;
-    for (i, d) in in_devs.into_iter().enumerate() {
-        rt.preset.channels[i].input_device = d;
+        rt.preset = loaded;
+        rt.preset.link_output_devices = link_outs;
+        rt.preset.personal_output_device = personal_dev;
+        rt.preset.stream_output_device = stream_dev;
+        rt.preset.app_routes = existing_routes;
+        for (i, d) in in_devs.into_iter().enumerate() {
+            rt.preset.channels[i].input_device = d;
+        }
+        for (i, d) in out_devs.into_iter().enumerate() {
+            rt.preset.channels[i].output_device = d;
+        }
+        rt.rebuild_routes_map();
+        rt.mic_vol_dirty = true;
+        let preset_copy = rt.preset.clone();
+        rt.handle.push_preset(&preset_copy);
+        save_last_session(&preset_copy);
+        let next_mic_capture =
+            !rt.preset.channels[ChannelId::Mic.index()].personal_mute || rt.preset.streamer_mode;
+        (preset_copy, prev_mic_capture != next_mic_capture)
+    };
+    if needs_audio_rebuild {
+        state.rebuild_audio();
     }
-    for (i, d) in out_devs.into_iter().enumerate() {
-        rt.preset.channels[i].output_device = d;
-    }
-    rt.rebuild_routes_map();
-    let preset_copy = rt.preset.clone();
-    rt.handle.push_preset(&preset_copy);
-    save_last_session(&preset_copy);
     Ok(preset_copy)
 }
 
@@ -914,6 +935,7 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
         let mut last_mic_poll = Instant::now();
         let mut last_mic_muted: Option<bool> = None;
         let mut last_dsp_frame = MeterFrame::default();
+        let mut last_render_sig: Option<(Vec<String>, Option<String>)> = None;
 
         loop {
             std::thread::sleep(Duration::from_millis(16)); // ~60 Hz UI meter cadence
@@ -1042,15 +1064,57 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 save_last_session(&p);
             }
 
-            // 4. Hot-plug recovery if an active WASAPI stream flagged a disconnect error
+            // 4. Hot-plug recovery & external Windows audio device change auto-refresh
             if last_hotplug_check.elapsed() >= Duration::from_secs(2) {
                 last_hotplug_check = Instant::now();
-                let needs_rebuild = {
+                let mut needs_rebuild = {
                     let rt = state.runtime.lock().unwrap();
                     rt.stream_meta.device_error.swap(false, Ordering::Relaxed)
                 };
+                let mut devices_changed = needs_rebuild;
+
+                let eps = list_active_render_endpoints();
+                let names: Vec<String> = eps.iter().map(|e| e.display_name.clone()).collect();
+                let cur_default = eps
+                    .iter()
+                    .find(|e| e.is_default)
+                    .map(|e| e.display_name.clone());
+                let cur_sig = (names, cur_default.clone());
+
+                if let Some(prev_sig) = &last_render_sig {
+                    if prev_sig != &cur_sig {
+                        devices_changed = true;
+                        let default_changed_externally = prev_sig.1 != cur_sig.1;
+                        if default_changed_externally {
+                            if let Some(new_def) = cur_default {
+                                let mut rt = state.runtime.lock().unwrap();
+                                if rt.preset.link_output_devices
+                                    && rt.preset.personal_output_device.as_deref()
+                                        != Some(new_def.as_str())
+                                {
+                                    rt.preset.personal_output_device = Some(new_def.clone());
+                                    for ch_id in [
+                                        ChannelId::Game,
+                                        ChannelId::Chat,
+                                        ChannelId::Media,
+                                        ChannelId::Aux,
+                                    ] {
+                                        rt.preset.channels[ch_id.index()].output_device =
+                                            Some(new_def.clone());
+                                    }
+                                    save_last_session(&rt.preset);
+                                    needs_rebuild = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                last_render_sig = Some(cur_sig);
+
                 if needs_rebuild {
                     state.rebuild_audio();
+                }
+                if devices_changed {
                     let _ = app.emit("mixer://devices-changed", ());
                 }
             }
@@ -1178,6 +1242,10 @@ pub fn run() {
             let _ = tray_builder.build(app)?;
 
             spawn_telemetry_and_session_worker(app.handle().clone());
+            let focus_handle = app.handle().clone();
+            spawn_focus_listener(move || {
+                show_main_window(&focus_handle);
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

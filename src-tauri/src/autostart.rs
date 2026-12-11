@@ -4,15 +4,19 @@ mod imp {
     use std::os::windows::ffi::OsStrExt;
 
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
     use windows::Win32::System::Registry::{
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
         HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
     };
-    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject,
+        EVENT_MODIFY_STATE, INFINITE,
+    };
 
     const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const VALUE_NAME: &str = "AudioMix";
+    const SHOW_EVENT_NAME: &str = r"Local\AudioMixDesktopMixerShowWindow";
 
     fn to_wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -94,7 +98,41 @@ mod imp {
         }
     }
 
+    /// Signal an already-running background/tray instance of AudioMix to show and focus its window.
+    fn signal_existing_instance() {
+        let ev_name = to_wide(SHOW_EVENT_NAME);
+        unsafe {
+            if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(ev_name.as_ptr())) {
+                let _ = SetEvent(ev);
+                let _ = CloseHandle(ev);
+            }
+        }
+    }
+
+    /// Wait on a zero-CPU Win32 named auto-reset event so relaunching AudioMix (e.g. via Desktop
+    /// shortcut) immediately restores and focuses the existing tray window.
+    pub fn spawn_focus_listener(on_focus: impl Fn() + Send + 'static) {
+        std::thread::spawn(move || {
+            let ev_name = to_wide(SHOW_EVENT_NAME);
+            unsafe {
+                let Ok(ev) = CreateEventW(None, false, false, PCWSTR(ev_name.as_ptr())) else {
+                    return;
+                };
+                loop {
+                    let wait = WaitForSingleObject(ev, INFINITE);
+                    if wait.0 == 0 {
+                        on_focus();
+                    } else {
+                        break;
+                    }
+                }
+                let _ = CloseHandle(ev);
+            }
+        });
+    }
+
     /// Guard holding a named Windows mutex so only one AudioMix engine instance runs at a time.
+    /// If another instance is already running, signals it to restore/focus its window before exiting.
     pub struct SingleInstanceGuard {
         _handle: HANDLE,
     }
@@ -105,6 +143,8 @@ mod imp {
             unsafe {
                 let handle = CreateMutexW(None, false, PCWSTR(name.as_ptr())).ok()?;
                 if GetLastError() == ERROR_ALREADY_EXISTS {
+                    signal_existing_instance();
+                    let _ = CloseHandle(handle);
                     return None;
                 }
                 Some(Self { _handle: handle })
@@ -123,6 +163,8 @@ mod imp {
         Ok(false)
     }
 
+    pub fn spawn_focus_listener(_on_focus: impl Fn() + Send + 'static) {}
+
     pub struct SingleInstanceGuard;
 
     impl SingleInstanceGuard {
@@ -132,4 +174,6 @@ mod imp {
     }
 }
 
-pub use imp::{is_autostart_enabled, set_autostart_enabled, SingleInstanceGuard};
+pub use imp::{
+    is_autostart_enabled, set_autostart_enabled, spawn_focus_listener, SingleInstanceGuard,
+};

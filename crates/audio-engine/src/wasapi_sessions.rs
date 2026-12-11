@@ -36,13 +36,15 @@ pub struct AppAudioSession {
 }
 
 /// Desired effective gain (0.0..=1.0), mute, and stereo pan balance for each mixer channel
-/// to sync onto routed Windows apps (`ISimpleAudioVolume` + `IChannelAudioVolume`).
+/// (plus Master Bus fallback for unassigned apps) to sync onto Windows playback sessions.
 #[derive(Debug, Clone, Copy)]
 pub struct ChannelSessionTargets {
     pub gains: [f32; 5],
     pub mutes: [bool; 5],
     pub pans_l: [f32; 5],
     pub pans_r: [f32; 5],
+    pub master_gain: f32,
+    pub master_mute: bool,
 }
 
 #[cfg(windows)]
@@ -224,9 +226,11 @@ mod imp {
 
                 if let Ok(simple_vol) = ctrl.cast::<ISimpleAudioVolume>() {
                     if kind == SessionKind::Playback {
-                        if let (Some(ch), Some(tgt)) = (assigned_channel, targets) {
-                            let desired_vol = tgt.gains[ch.index()].clamp(0.0, 1.0);
-                            let desired_mute = tgt.mutes[ch.index()];
+                        if let Some(tgt) = targets {
+                            let (desired_vol, desired_mute) = match assigned_channel {
+                                Some(ch) => (tgt.gains[ch.index()].clamp(0.0, 1.0), tgt.mutes[ch.index()]),
+                                None => (tgt.master_gain.clamp(0.0, 1.0), tgt.master_mute),
+                            };
                             let _ = simple_vol.SetMasterVolume(desired_vol, std::ptr::null());
                             let _ = simple_vol.SetMute(desired_mute, std::ptr::null());
                         }

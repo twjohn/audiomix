@@ -5,6 +5,11 @@ All notable changes to **AudioMix** are documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Single-Instance Relaunch Window Focus:** Relaunching AudioMix (e.g. via Desktop shortcut) while minimized to the system tray now signals a Win32 named event (`Local\AudioMixDesktopMixerShowWindow`) to restore and focus the running window instead of exiting silently.
+- **Master Bus Scaling With `+12 dB` Channel Faders:** Clamped per-channel Windows session gain (`fader * input_gain`) to `0.0..=1.0` before applying `ChatMix` and `Master Bus`, ensuring Master smoothly attenuates boosted channels across 0–100%.
+- **Preset Switching Preserves Custom App Routes & Syncs Mic State:** `apply_preset` now preserves user `app_routes`, syncs hardware mic volume, and rebuilds mic capture when `Streamer Mode` or `MON` changes.
+- **Master Bus Control Over Unassigned Apps:** Unrouted playback apps in `Apps to be routed` now follow `Master Bus` volume and `P-MUTE` immediately upon launch.
+- **Automatic Device & Taskbar Output Sync:** Polls Windows active render endpoints every 2 s to auto-refresh device dropdowns on USB hot-plug and mirror external Windows taskbar default-device switches when `Link All` is enabled.
 - **Discord / WASAPI Loopback Mirror VU Isolation:** Filtered out Windows WASAPI Loopback mirror sessions (such as Discord's Echo Cancellation / screen-share loopback on `eRender`, whose `IAudioMeterInformation` reports `EP * vol * pan` whenever another app plays) so `CHAT` and `MEDIA` VU meters stay strictly independent when only media audio is playing.
 
 ### Changed
