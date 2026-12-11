@@ -228,6 +228,11 @@ export const mixerApi = {
     void invoke("set_test_signal", { channel, signal });
   },
 
+  setSelectedChannel(channel: ChannelId) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_selected_channel", { channel });
+  },
+
   async setChannelInputDevice(
     channel: ChannelId,
     device: string | null
@@ -384,5 +389,10 @@ export const mixerApi = {
   ): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return listen<MixerPreset>("mixer://preset-changed", (e) => cb(e.payload));
+  },
+
+  async subscribeSpectrum(cb: (bins: number[]) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<number[]>("mixer://spectrum", (e) => cb(e.payload));
   },
 };

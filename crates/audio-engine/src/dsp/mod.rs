@@ -1,3 +1,4 @@
+pub mod analysis;
 pub mod biquad;
 pub mod denoise;
 pub mod dynamics;

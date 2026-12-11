@@ -1355,3 +1355,15 @@ input[type="text"]:focus {
   border-radius: 50%;
   border: 1px solid rgba(148, 163, 184, 0.45);
 }
+
+.lufs-badge {
+  font-family: "Consolas", "JetBrains Mono", monospace;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
+}

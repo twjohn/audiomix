@@ -71,8 +71,9 @@ Click any strip to select it and edit its dedicated DSP chain in the bottom rack
 - **ChatMix Crossfader (`GAME 0 dB ← 50/50 → 0 dB CHAT`):**
   - Smoothly attenuates `CHAT` (moving left) or `GAME` (moving right) without altering either channel's individual fader position.
   - Supports **scroll wheel** nudging and **double-click** to reset to `50/50`.
-- **Master Bus Fader(s) (`PERSONAL`, plus `STREAM` in Streamer Mode) & `VU-P` / `VU-S`:**
+- **Master Bus Fader(s) (`PERSONAL`, plus `STREAM` in Streamer Mode), `VU-P` / `VU-S`, & Live `LUFS` Badge:**
   - Global volume control scaling all channels (including unassigned playback apps in `Apps to be routed`). Supports **scroll wheel** fine-tuning and **double-click** to reset to `0.0 dB`.
+  - Live **ITU-R BS.1770-4 Short-Term LUFS (3s)** loudness readout right in the Master Bus header (color-coded around the `-14 LUFS` streaming/broadcast target), driven by both the RT DSP master bus and passive Windows WASAPI render loopback.
 - **`P-MUTE` / `S-MUTE`:** Mutes the entire Personal Mix or Stream Mix bus.
 - **`Apps to be routed` Tray:**
   - Lists running Windows playback apps not yet assigned to a channel.
@@ -89,6 +90,7 @@ Each channel processes audio in a fixed, deterministic order:
 ### Left Card — Input Stage, AI RNNoise & Noise Gate
 - **Input Gain (`-24.0 dB` to `+24.0 dB`):** Pre-DSP gain stage (also wired into Windows per-app session gain on playback channels and hardware mic level on `MIC`). Scroll wheel nudges `±0.5 dB`; double-click resets to `0.0 dB`.
 - **AI RNNoise (`MIC` only):** Real-time neural noise suppression (`nnnoiseless`) to remove keyboard clicks, fans, and ambient room noise, with a wet/dry **Suppression Mix (`0–100%`)** slider.
+- **Mic Calibration Check & Live Mic LUFS (`MIC` only):** Displays live Short-Term **Mic LUFS** alongside a 5-second **`Run Mic Check (5s)`** calibration test that measures active speech peak, noise floor, loudness, and clipping — returning an instant **Optimal / Too Quiet / Too Hot / Clipping / Noisy Background** verdict with 1-click **Auto-Fix Input Gain** or **Enable AI RNNoise** actions.
 - **Noise Gate (`OPEN` / `GATED` live indicator):** Attenuates the signal when input falls below **Threshold (`-72` to `-6 dB`)**, shaped by **Release (`20–500 ms`)** and **Attenuation Range (`-90` to `-6 dB`)**.
 
 ### Center Card — Interactive 10-Band Parametric EQ
@@ -96,6 +98,7 @@ Each channel processes audio in a fixed, deterministic order:
   - **`ACTIVE / BYPASS`:** Toggles the entire 10-band EQ without losing band settings.
   - **`A / B` Compare:** Maintains two independent 10-band EQ snapshots per channel (first toggle compares your active EQ curve against a flat `0.0 dB` curve so you can immediately audition your edits).
   - **`Reset`:** Flattens all 10 bands back to `0.0 dB`.
+  - **`RTA` (Real-Time FFT Spectrum Overlay):** Toggles a smooth 64-bin (`20 Hz – 20 kHz`) Hann-windowed FFT spectrum analyzer directly behind the 10-band EQ curve, driven by the lock-free RT DSP tap (for Mic/virtual inputs/`Gen:`) and passive Windows WASAPI render loopback (for routed Windows playback apps).
 - **Interactive Frequency-Response Canvas (`20 Hz – 20 kHz` logarithmic):**
   - Renders the combined magnitude response curve across all active biquad bands (`HPF`, `Low Shelf`, `Peak`, `High Shelf`, `LPF`).
   - **Drag** any band node horizontally for Frequency and vertically for Gain; **scroll wheel** over a node to adjust its **Q (bandwidth)**.

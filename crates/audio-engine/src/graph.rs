@@ -231,8 +231,10 @@ pub struct MixerGraph {
     meter_interval_frames: u32,
     xrun_count: u64,
     last_load_pct: f32,
+    selected_channel: usize,
     cmd_rx: Option<HeapCons<EngineCommand>>,
     meter_tx: Option<HeapProd<MeterFrame>>,
+    tap_tx: Option<HeapProd<[f32; 5]>>,
 }
 
 impl MixerGraph {
@@ -264,11 +266,19 @@ impl MixerGraph {
             meter_interval_frames: (sr / 60.0).round().max(128.0) as u32,
             xrun_count: 0,
             last_load_pct: 0.0,
+            selected_channel: 0,
             cmd_rx,
             meter_tx,
+            tap_tx: None,
         };
         graph.apply_preset_immediate(preset);
         graph
+    }
+
+    /// Attach an optional lock-free SPSC sample tap for non-RT FFT spectrum & LUFS analysis.
+    /// Must be called on the control thread before starting the audio stream.
+    pub fn set_analysis_tap(&mut self, tap_tx: HeapProd<[f32; 5]>) {
+        self.tap_tx = Some(tap_tx);
     }
 
     pub fn set_sample_rate(&mut self, sample_rate: u32) {
@@ -433,6 +443,9 @@ impl MixerGraph {
             EngineCommand::SetTestSignal { ch, signal } => {
                 self.channels[ch.index()].signal_gen.mode = signal;
             }
+            EngineCommand::SetSelectedChannel { ch } => {
+                self.selected_channel = ch.index();
+            }
         }
     }
 
@@ -514,6 +527,9 @@ impl MixerGraph {
             let mut sum_personal_r = 0.0_f32;
             let mut sum_stream_l = 0.0_f32;
             let mut sum_stream_r = 0.0_f32;
+            let mut tap_sel_mono = 0.0_f32;
+            let mut tap_mic_l = 0.0_f32;
+            let mut tap_mic_r = 0.0_f32;
 
             for ch_idx in 0..NUM_CHANNELS {
                 let (in_l_slice, in_r_slice) = channel_inputs[ch_idx];
@@ -538,6 +554,10 @@ impl MixerGraph {
 
                 // 4. Parametric EQ (10-band Biquad TDF-II)
                 (l, r) = ch.eq.process_sample(l, r);
+
+                if ch_idx == self.selected_channel {
+                    tap_sel_mono = 0.5 * (l + r);
+                }
 
                 // 5. Compressor
                 (l, r) = ch.compressor.process_sample(l, r);
@@ -582,6 +602,10 @@ impl MixerGraph {
                     ch.compressor.gain_reduction_db(),
                     ch.gate.is_open(),
                 );
+                if ch_idx == ChannelId::Mic.index() {
+                    tap_mic_l = meter_l;
+                    tap_mic_r = meter_r;
+                }
 
                 let bus_idx = channel_output_bus[ch_idx] as usize;
                 if bus_idx > 0 && bus_idx <= num_aux {
@@ -618,6 +642,11 @@ impl MixerGraph {
             stream_out_r[i] = out_sr;
             self.stream_master_meter.push(out_sl, out_sr, 0.0, true);
 
+            // Lock-free non-blocking push to non-RT FFT/LUFS worker (zero allocs, drops if full)
+            if let Some(tap) = &mut self.tap_tx {
+                let _ = tap.try_push([tap_sel_mono, tap_mic_l, tap_mic_r, out_pl, out_pr]);
+            }
+
             // Publish meter frame at ~60 Hz (never per audio buffer)
             self.meter_frame_counter += 1;
             if self.meter_frame_counter >= self.meter_interval_frames {
@@ -627,6 +656,8 @@ impl MixerGraph {
                         channels: core::array::from_fn(|idx| self.channels[idx].meter.take_snapshot()),
                         personal_master: self.personal_master_meter.take_snapshot(),
                         stream_master: self.stream_master_meter.take_snapshot(),
+                        master_lufs: -96.0,
+                        mic_lufs: -96.0,
                         callback_load_pct: self.last_load_pct,
                         xrun_count: self.xrun_count,
                         sample_rate: self.sample_rate as u32,

@@ -16,6 +16,8 @@ interface EqCanvasProps {
   sampleRate: number;
   accentColor: string;
   selectedBand: number;
+  spectrumRef?: React.MutableRefObject<number[]>;
+  showSpectrum?: boolean;
   onSelectBand: (index: number) => void;
   onChangeBand: (index: number, next: EqBandConfig) => void;
 }
@@ -41,47 +43,146 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
   sampleRate,
   accentColor,
   selectedBand,
+  spectrumRef,
+  showSpectrum = true,
   onSelectBand,
   onChangeBand,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragIndexRef = useRef<number | null>(null);
+  const dispBinsRef = useRef<number[]>(new Array(64).fill(-72));
 
   useEffect(() => {
     const canvas = canvasRef.current;
     const box = containerRef.current;
     if (!canvas || !box) return;
 
-    const render = () => {
-      const w = Math.max(200, Math.floor(box.clientWidth));
-      const h = Math.max(80, Math.floor(box.clientHeight));
+    let cssW = Math.max(200, Math.floor(box.clientWidth));
+    let cssH = Math.max(80, Math.floor(box.clientHeight));
+    let themeVars = {
+      bgCol: "#080b11",
+      gridCol: "rgba(148, 163, 184, 0.1)",
+      zeroCol: "rgba(226, 232, 240, 0.25)",
+      labelCol: "rgba(148, 163, 184, 0.5)",
+      fillCol: "rgba(56, 189, 248, 0.09)",
+      nodeRing: "#0b0f17",
+      nodeSel: "#ffffff",
+      nodeText: "#0b0f17",
+    };
+
+    const readTheme = () => {
+      const styles = getComputedStyle(document.documentElement);
+      const cssVar = (name: string, fallback: string) =>
+        styles.getPropertyValue(name).trim() || fallback;
+      themeVars = {
+        bgCol: cssVar("--canvas-eq-bg", "#080b11"),
+        gridCol: cssVar("--canvas-eq-grid", "rgba(148, 163, 184, 0.1)"),
+        zeroCol: cssVar("--canvas-eq-zero", "rgba(226, 232, 240, 0.25)"),
+        labelCol: cssVar("--canvas-eq-label", "rgba(148, 163, 184, 0.5)"),
+        fillCol: cssVar("--canvas-eq-fill", "rgba(56, 189, 248, 0.09)"),
+        nodeRing: cssVar("--canvas-eq-node-ring", "#0b0f17"),
+        nodeSel: cssVar("--canvas-eq-node-sel", "#ffffff"),
+        nodeText: cssVar("--canvas-eq-node-text", "#0b0f17"),
+      };
+    };
+
+    const resize = () => {
+      cssW = Math.max(200, Math.floor(box.clientWidth));
+      cssH = Math.max(80, Math.floor(box.clientHeight));
       const dpr = window.devicePixelRatio || 1;
-      // Only update the backing bitmap dimensions; CSS `inset: 0; width: 100%; height: 100%`
-      // keeps layout strictly bounded so the canvas never pushes sibling flex elements out of bounds.
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+    };
+
+    readTheme();
+    resize();
+
+    const drawFrame = () => {
+      const w = cssW;
+      const h = cssH;
+      const dpr = window.devicePixelRatio || 1;
 
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      const styles = getComputedStyle(document.documentElement);
-      const cssVar = (name: string, fallback: string) =>
-        styles.getPropertyValue(name).trim() || fallback;
-
-      const bgCol = cssVar("--canvas-eq-bg", "#080b11");
-      const gridCol = cssVar("--canvas-eq-grid", "rgba(148, 163, 184, 0.1)");
-      const zeroCol = cssVar("--canvas-eq-zero", "rgba(226, 232, 240, 0.25)");
-      const labelCol = cssVar("--canvas-eq-label", "rgba(148, 163, 184, 0.5)");
-      const fillCol = cssVar("--canvas-eq-fill", "rgba(56, 189, 248, 0.09)");
-      const nodeRing = cssVar("--canvas-eq-node-ring", "#0b0f17");
-      const nodeSel = cssVar("--canvas-eq-node-sel", "#ffffff");
-      const nodeText = cssVar("--canvas-eq-node-text", "#0b0f17");
+      const {
+        bgCol,
+        gridCol,
+        zeroCol,
+        labelCol,
+        fillCol,
+        nodeRing,
+        nodeSel,
+        nodeText,
+      } = themeVars;
 
       // Background
       ctx.fillStyle = bgCol;
       ctx.fillRect(0, 0, w, h);
+
+      // Real-time 64-bin FFT Spectrum Analyzer (20 Hz .. 20 kHz, -72 .. 0 dBFS)
+      if (showSpectrum && spectrumRef) {
+        const target = spectrumRef.current;
+        const disp = dispBinsRef.current;
+        const n = Math.min(disp.length, target.length);
+        let hasVisible = false;
+        for (let i = 0; i < n; i++) {
+          const t = target[i] ?? -72;
+          const prev = disp[i];
+          const next = t >= prev ? prev + (t - prev) * 0.45 : prev + (t - prev) * 0.18;
+          disp[i] = next;
+          if (next > -71.2) hasVisible = true;
+        }
+        if (hasVisible && n > 1) {
+          const topPad = 6;
+          const usableH = Math.max(10, h - topPad);
+          const dbToSpecY = (db: number) => {
+            const norm = Math.max(0, Math.min(1, (db + 72) / 72));
+            return h - norm * usableH;
+          };
+
+          ctx.beginPath();
+          ctx.moveTo(0, h);
+          const firstY = dbToSpecY(disp[0]);
+          ctx.lineTo(0, firstY);
+          for (let i = 0; i < n - 1; i++) {
+            const x0 = (i / (n - 1)) * w;
+            const y0 = dbToSpecY(disp[i]);
+            const x1 = ((i + 1) / (n - 1)) * w;
+            const y1 = dbToSpecY(disp[i + 1]);
+            const mx = (x0 + x1) * 0.5;
+            const my = (y0 + y1) * 0.5;
+            ctx.quadraticCurveTo(x0, y0, mx, my);
+          }
+          ctx.lineTo(w, dbToSpecY(disp[n - 1]));
+          ctx.lineTo(w, h);
+          ctx.closePath();
+
+          const grad = ctx.createLinearGradient(0, topPad, 0, h);
+          grad.addColorStop(0, `${accentColor}44`);
+          grad.addColorStop(0.55, `${accentColor}22`);
+          grad.addColorStop(1, `${accentColor}05`);
+          ctx.fillStyle = grad;
+          ctx.fill();
+
+          // Subtle top contour line
+          ctx.beginPath();
+          ctx.moveTo(0, firstY);
+          for (let i = 0; i < n - 1; i++) {
+            const x0 = (i / (n - 1)) * w;
+            const y0 = dbToSpecY(disp[i]);
+            const x1 = ((i + 1) / (n - 1)) * w;
+            const y1 = dbToSpecY(disp[i + 1]);
+            ctx.quadraticCurveTo(x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5);
+          }
+          ctx.lineTo(w, dbToSpecY(disp[n - 1]));
+          ctx.strokeStyle = `${accentColor}66`;
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+        }
+      }
 
       // Vertical logarithmic frequency grid
       ctx.font = "10px Consolas, monospace";
@@ -180,19 +281,37 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
       });
     };
 
-    render();
-    const ro = new ResizeObserver(render);
+    const ro = new ResizeObserver(() => {
+      resize();
+      drawFrame();
+    });
     ro.observe(box);
-    const mo = new MutationObserver(render);
+    const mo = new MutationObserver(() => {
+      readTheme();
+      drawFrame();
+    });
     mo.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme"],
     });
+
+    let rafId = 0;
+    if (showSpectrum && spectrumRef) {
+      const tick = () => {
+        drawFrame();
+        rafId = requestAnimationFrame(tick);
+      };
+      rafId = requestAnimationFrame(tick);
+    } else {
+      drawFrame();
+    }
+
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
       mo.disconnect();
     };
-  }, [bands, enabled, sampleRate, accentColor, selectedBand]);
+  }, [bands, enabled, sampleRate, accentColor, selectedBand, spectrumRef, showSpectrum]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;

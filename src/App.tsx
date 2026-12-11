@@ -12,6 +12,7 @@ import {
   EqBandConfig,
   faderToDb,
   formatDb,
+  formatLufs,
   GateConfig,
   HardwareMicStatus,
   LimiterConfig,
@@ -30,6 +31,40 @@ import { DspPanel } from "./components/DspPanel";
 import { AppRouterModal } from "./components/AppRouterModal";
 import { SonarImportModal } from "./components/SonarImportModal";
 import { AppDropZone, DropTargetId } from "./components/AppDropZone";
+
+/** Isolated low-frequency (6 Hz) Master Short-Term LUFS readout so App never re-renders on meter frames. */
+const MasterLufsBadge: React.FC<{ meterRef: React.MutableRefObject<MeterFrame> }> = ({
+  meterRef,
+}) => {
+  const [lufs, setLufs] = useState(-96);
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setLufs(meterRef.current.master_lufs);
+    }, 160);
+    return () => window.clearInterval(id);
+  }, [meterRef]);
+
+  const color =
+    lufs <= -69.5
+      ? "var(--text-muted)"
+      : lufs > -9
+        ? "#f43f5e"
+        : lufs > -12
+          ? "#fbbf24"
+          : lufs >= -20
+            ? "#34d399"
+            : "var(--text-secondary)";
+
+  return (
+    <span
+      className="lufs-badge"
+      style={{ color }}
+      title="Master Short-Term Loudness (ITU-R BS.1770-4, 3s window · Streaming target: -14 LUFS)"
+    >
+      {formatLufs(lufs)}
+    </span>
+  );
+};
 
 export default function App() {
   const [preset, setPreset] = useState<MixerPreset>(fallbackPreset);
@@ -63,8 +98,9 @@ export default function App() {
     null
   );
 
-  // Mutable ref updated directly from Tauri `mixer://meters` event -> read by 60 FPS Canvas meters
+  // Mutable refs updated directly from Tauri events -> read by 60 FPS Canvas meters & EQ RTA
   const meterRef = useRef<MeterFrame>(emptyMeterFrame());
+  const spectrumRef = useRef<number[]>(new Array(64).fill(-72));
 
   const showToast = useCallback((text: string, isError = false) => {
     setToast({ text, isError });
@@ -90,6 +126,7 @@ export default function App() {
 
   useEffect(() => {
     let unlistenMeters: (() => void) | null = null;
+    let unlistenSpectrum: (() => void) | null = null;
     let unlistenDevices: (() => void) | null = null;
     let unlistenSessions: (() => void) | null = null;
     let unlistenMicHw: (() => void) | null = null;
@@ -109,6 +146,9 @@ export default function App() {
       unlistenMeters = await mixerApi.subscribeMeters((frame) => {
         meterRef.current = frame;
       });
+      unlistenSpectrum = await mixerApi.subscribeSpectrum((bins) => {
+        spectrumRef.current = bins;
+      });
       unlistenDevices = await mixerApi.subscribeDevicesChanged(() => {
         void refreshDevicesAndSessions();
         void mixerApi.getMixerState().then(setPreset);
@@ -127,12 +167,18 @@ export default function App() {
 
     return () => {
       unlistenMeters?.();
+      unlistenSpectrum?.();
       unlistenDevices?.();
       unlistenSessions?.();
       unlistenMicHw?.();
       unlistenPreset?.();
     };
   }, [refreshDevicesAndSessions, showToast]);
+
+  // Keep backend RT spectrum tap aligned with the selected channel strip
+  useEffect(() => {
+    mixerApi.setSelectedChannel(selectedChannel);
+  }, [selectedChannel]);
 
   const updateChannelLocal = useCallback(
     (chId: ChannelId, patch: (c: MixerPreset["channels"][number]) => MixerPreset["channels"][number]) => {
@@ -612,11 +658,12 @@ export default function App() {
                   <div className="channel-name">MASTER BUS</div>
                   <div className="channel-sub">
                     {devices.active_personal_output
-                      ? devices.active_personal_output.slice(0, 26)
+                      ? devices.active_personal_output.slice(0, 22)
                       : "Default Output"}
                   </div>
                 </div>
               </div>
+              <MasterLufsBadge meterRef={meterRef} />
             </div>
 
             <ChatMixControl value={preset.chatmix} onChange={handleChatMix} />
@@ -778,6 +825,7 @@ export default function App() {
           channelIndex={selectedIndex}
           sampleRate={devices.engine_sample_rate}
           meterRef={meterRef}
+          spectrumRef={spectrumRef}
           onInputGainChange={handleInputGain}
           onDenoiseChange={handleDenoise}
           onGateChange={handleGate}

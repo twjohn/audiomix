@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use audio_engine::alias_hid::{set_alias_hardware_mute, spawn_alias_mute_listener};
+use audio_engine::dsp::analysis::{LufsMeter, SpectrumAnalyzer, SPECTRUM_BINS, SPECTRUM_FLOOR_DB};
 use audio_engine::dsp::smoother::{chatmix_gains, db_to_linear, fader_to_linear};
 use audio_engine::mic_endpoint::{
     get_hardware_mic_status, set_hardware_mic_mute, set_hardware_mic_volume,
@@ -21,6 +22,7 @@ use audio_engine::protocol::{
     AppRouteEntry, BusId, ChannelId, CompressorConfig, DenoiseConfig, EngineCommand, EqBandConfig,
     GateConfig, LimiterConfig, MeterFrame, MixerPreset, TestSignalType, NUM_CHANNELS,
 };
+use audio_engine::wasapi_loopback::spawn_wasapi_loopback_analyzer;
 use audio_engine::wasapi_sessions::{
     enumerate_and_sync, AppAudioSession, ChannelSessionTargets, SessionKind, WindowsMeterSampler,
     WindowsPeakSnapshot,
@@ -57,6 +59,7 @@ struct MixerRuntime {
     applied_pid_devices: HashMap<u32, Option<String>>,
     tray_dev_names: Vec<String>,
     tray_preset_names: Vec<String>,
+    selected_channel: ChannelId,
     sessions_dirty: bool,
     mic_vol_dirty: bool,
     preset_dirty: bool,
@@ -152,6 +155,7 @@ impl MixerRuntime {
 struct AppState {
     runtime: Arc<Mutex<MixerRuntime>>,
     meter_rx: Arc<Mutex<HeapCons<MeterFrame>>>,
+    tap_rx: Arc<Mutex<HeapCons<[f32; 5]>>>,
 }
 
 impl AppState {
@@ -160,18 +164,31 @@ impl AppState {
             let rt = self.runtime.lock().unwrap();
             rt.supervisor.rebuild(&rt.preset)
         };
-        if let Ok((new_meta, new_handle, new_meter_rx)) = rebuilt {
+        if let Ok((new_meta, mut new_handle, new_meter_rx, new_tap_rx)) = rebuilt {
             {
                 let mut rx_guard = self.meter_rx.lock().unwrap();
                 *rx_guard = new_meter_rx;
             }
             {
+                let mut tap_guard = self.tap_rx.lock().unwrap();
+                *tap_guard = new_tap_rx;
+            }
+            {
                 let mut rt = self.runtime.lock().unwrap();
+                let sel = rt.selected_channel;
+                new_handle.send(EngineCommand::SetSelectedChannel { ch: sel });
                 rt.stream_meta = new_meta;
                 rt.handle = new_handle;
             }
         }
     }
+}
+
+#[tauri::command]
+fn set_selected_channel(state: State<'_, AppState>, channel: ChannelId) {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.selected_channel = channel;
+    rt.handle.send(EngineCommand::SetSelectedChannel { ch: channel });
 }
 
 #[tauri::command]
@@ -1005,6 +1022,7 @@ fn merge_channel_peak(
 
 fn spawn_telemetry_and_session_worker(app: AppHandle) {
     let latest_win_peaks = Arc::new(Mutex::new(WindowsPeakSnapshot::default()));
+    let loopback_snap = spawn_wasapi_loopback_analyzer();
 
     // Dedicated 30 Hz non-real-time Windows WASAPI meter sampler thread (feeds live VU meters
     // for routed Windows playback apps, default Mic capture, and Master Bus without touching RT audio).
@@ -1038,31 +1056,79 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
         let mut last_dsp_frame = MeterFrame::default();
         let mut last_render_sig: Option<(Vec<String>, Option<String>)> = None;
 
+        // Non-RT DSP FFT & ITU-R BS.1770-4 LUFS analyzers (fed via lock-free SPSC tap_rx)
+        let mut dsp_spectrum = SpectrumAnalyzer::new(48_000.0);
+        let mut dsp_mic_lufs = LufsMeter::new(48_000.0);
+        let mut dsp_master_lufs = LufsMeter::new(48_000.0);
+        let mut dsp_mono_scratch: Vec<f32> = Vec::with_capacity(4096);
+        // Fallback 3.0 s mic loudness ring (90 x ~33 ms) when MON & Streamer Mode are off
+        let mut win_mic_sq_ring = [0.0_f64; 90];
+        let mut win_mic_sq_pos = 0usize;
+        let mut tick_count: u64 = 0;
+
         loop {
             std::thread::sleep(Duration::from_millis(16)); // ~60 Hz UI meter cadence
+            tick_count = tick_count.wrapping_add(1);
 
             let Some(state) = app.try_state::<AppState>() else {
                 continue;
             };
 
-            // 1. Drain latest DSP meter frame and merge with live Windows WASAPI stereo peak meters
+            // 1. Drain latest DSP meter frame and lock-free RT analysis tap
             {
                 let mut rx = state.meter_rx.lock().unwrap();
                 while let Some(frame) = rx.try_pop() {
                     last_dsp_frame = frame;
                 }
             }
+            let sr = last_dsp_frame.sample_rate.max(8_000) as f32;
+            dsp_spectrum.set_sample_rate(sr);
+            dsp_mic_lufs.set_sample_rate(sr);
+            dsp_master_lufs.set_sample_rate(sr);
+
+            dsp_mono_scratch.clear();
+            {
+                let mut tap = state.tap_rx.lock().unwrap();
+                while let Some([sel_mono, mic_l, mic_r, master_l, master_r]) = tap.try_pop() {
+                    dsp_mono_scratch.push(sel_mono);
+                    dsp_mic_lufs.push_stereo(mic_l, mic_r);
+                    dsp_master_lufs.push_stereo(master_l, master_r);
+                }
+            }
+            if !dsp_mono_scratch.is_empty() {
+                dsp_spectrum.push_samples(&dsp_mono_scratch);
+            } else {
+                dsp_spectrum.decay_step();
+            }
+
             let win_peaks = latest_win_peaks
                 .lock()
                 .map(|g| *g)
                 .unwrap_or_default();
-            let mic_dsp_active = {
+            let lb = loopback_snap
+                .lock()
+                .map(|g| *g)
+                .unwrap_or_default();
+
+            let (mic_dsp_active, selected_ch) = {
                 let rt = state.runtime.lock().unwrap();
                 let mic = &rt.preset.channels[ChannelId::Mic.index()];
-                mic.test_signal != TestSignalType::Off
+                let active = mic.test_signal != TestSignalType::Off
                     || (mic.input_device.is_some()
-                        && (!mic.personal_mute || rt.preset.streamer_mode))
+                        && (!mic.personal_mute || rt.preset.streamer_mode));
+                (active, rt.selected_channel)
             };
+
+            // Update 3-second Windows Mic loudness estimate on every 2nd tick (~30 Hz)
+            if tick_count % 2 == 0 {
+                let mp = win_peaks.channels_l[ChannelId::Mic.index()]
+                    .max(win_peaks.channels_r[ChannelId::Mic.index()]);
+                // Convert peak to approximate speech RMS energy (-6 dB crest factor -> 0.5 amplitude)
+                let est_rms = (mp as f64) * 0.5;
+                win_mic_sq_ring[win_mic_sq_pos] = est_rms * est_rms;
+                win_mic_sq_pos = (win_mic_sq_pos + 1) % win_mic_sq_ring.len();
+            }
+
             let mut merged = last_dsp_frame;
             for idx in 0..NUM_CHANNELS {
                 // When Mic DSP is actively running (MON on, Streamer Mode on, or Test Gen active),
@@ -1081,7 +1147,41 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 win_peaks.master_l,
                 win_peaks.master_r,
             );
+
+            // Populate ITU-R BS.1770-4 Short-Term LUFS for Master Bus & Mic
+            merged.master_lufs = dsp_master_lufs.short_term_lufs().max(lb.master_lufs);
+            merged.mic_lufs = if mic_dsp_active {
+                dsp_mic_lufs.short_term_lufs()
+            } else {
+                let avg_sq: f64 =
+                    win_mic_sq_ring.iter().sum::<f64>() / (win_mic_sq_ring.len() as f64);
+                if avg_sq <= 1e-10 {
+                    -96.0
+                } else {
+                    (-0.691 + 10.0 * (avg_sq * 2.0).log10()).clamp(-70.0, 3.0) as f32
+                }
+            };
+
             let _ = app.emit("mixer://meters", merged);
+
+            // Emit 64-bin FFT spectrum at ~30 Hz for the selected channel's EQ RTA overlay
+            if tick_count % 2 == 0 {
+                let sel_idx = selected_ch.index();
+                let sel_peak_db = merged.channels[sel_idx]
+                    .peak_l_db
+                    .max(merged.channels[sel_idx].peak_r_db);
+                let bins: [f32; SPECTRUM_BINS] = if dsp_spectrum.peak_bin_db() > -68.0 {
+                    dsp_spectrum.bins()
+                } else if selected_ch != ChannelId::Mic
+                    && sel_peak_db > -56.0
+                    && lb.peak_bin_db > -68.0
+                {
+                    lb.bins
+                } else {
+                    [SPECTRUM_FLOOR_DB; SPECTRUM_BINS]
+                };
+                let _ = app.emit("mixer://spectrum", bins.to_vec());
+            }
 
             // 1a. Apply pending hardware mic volume updates (from MIC Fader or MIC Input Gain)
             let mic_vol_update = {
@@ -1457,7 +1557,7 @@ pub fn run() {
     let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "--background");
 
     let initial_preset = load_last_session();
-    let (supervisor, stream_meta, handle, meter_rx) = AudioSupervisor::spawn(&initial_preset);
+    let (supervisor, stream_meta, handle, meter_rx, tap_rx) = AudioSupervisor::spawn(&initial_preset);
 
     let mut routes = HashMap::new();
     for r in &initial_preset.app_routes {
@@ -1473,15 +1573,21 @@ pub fn run() {
         applied_pid_devices: HashMap::new(),
         tray_dev_names: Vec::new(),
         tray_preset_names: Vec::new(),
+        selected_channel: ChannelId::Game,
         sessions_dirty: true,
         mic_vol_dirty: false,
         preset_dirty: false,
         last_preset_change: Instant::now(),
     }));
     let meter_rx = Arc::new(Mutex::new(meter_rx));
+    let tap_rx = Arc::new(Mutex::new(tap_rx));
 
     tauri::Builder::default()
-        .manage(AppState { runtime, meter_rx })
+        .manage(AppState {
+            runtime,
+            meter_rx,
+            tap_rx,
+        })
         .setup(move |app| {
             // Restore remembered window size & position before showing (or hide if `--minimized`)
             if let Some(win) = app.get_webview_window("main") {
@@ -1696,6 +1802,7 @@ pub fn run() {
             set_app_route,
             set_app_hidden,
             set_show_test_gen,
+            set_selected_channel,
             set_channel_input_gain,
             set_channel_fader,
             set_channel_mute,

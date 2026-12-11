@@ -102,6 +102,8 @@ export interface MeterFrame {
   channels: ChannelMeter[];
   personal_master: ChannelMeter;
   stream_master: ChannelMeter;
+  master_lufs: number;
+  mic_lufs: number;
   callback_load_pct: number;
   xrun_count: number;
   sample_rate: number;
@@ -282,6 +284,11 @@ export function emptyMeter(): ChannelMeter {
   };
 }
 
+export function formatLufs(lufs: number): string {
+  if (!Number.isFinite(lufs) || lufs <= -69.5) return "-∞ LUFS";
+  return `${lufs.toFixed(1)} LUFS`;
+}
+
 export function emptyMeterFrame(): MeterFrame {
   return {
     channels: [
@@ -293,6 +300,8 @@ export function emptyMeterFrame(): MeterFrame {
     ],
     personal_master: emptyMeter(),
     stream_master: emptyMeter(),
+    master_lufs: -96,
+    mic_lufs: -96,
     callback_load_pct: 0,
     xrun_count: 0,
     sample_rate: 48000,

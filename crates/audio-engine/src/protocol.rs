@@ -483,6 +483,9 @@ pub enum EngineCommand {
         ch: ChannelId,
         signal: TestSignalType,
     },
+    SetSelectedChannel {
+        ch: ChannelId,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -515,6 +518,8 @@ pub struct MeterFrame {
     pub channels: [ChannelMeter; NUM_CHANNELS],
     pub personal_master: ChannelMeter,
     pub stream_master: ChannelMeter,
+    pub master_lufs: f32,
+    pub mic_lufs: f32,
     pub callback_load_pct: f32,
     pub xrun_count: u64,
     pub sample_rate: u32,
@@ -527,6 +532,8 @@ impl Default for MeterFrame {
             channels: [ChannelMeter::default(); NUM_CHANNELS],
             personal_master: ChannelMeter::default(),
             stream_master: ChannelMeter::default(),
+            master_lufs: -96.0,
+            mic_lufs: -96.0,
             callback_load_pct: 0.0,
             xrun_count: 0,
             sample_rate: 48_000,

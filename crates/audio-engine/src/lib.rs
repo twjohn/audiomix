@@ -5,6 +5,7 @@ pub mod mic_endpoint;
 pub mod policy_config;
 pub mod protocol;
 pub mod resample;
+pub mod wasapi_loopback;
 pub mod wasapi_sessions;
 
 use ringbuf::traits::{Producer, Split};
@@ -22,19 +23,39 @@ pub fn create_mixer_engine(
     sample_rate: u32,
     initial_preset: &MixerPreset,
 ) -> (MixerGraph, EngineHandle, HeapCons<MeterFrame>) {
+    let (graph, handle, meter_rx, _tap_rx) =
+        create_mixer_engine_with_tap(sample_rate, initial_preset);
+    (graph, handle, meter_rx)
+}
+
+/// Create a matched lock-free `MixerGraph` + `EngineHandle` + `MeterReceiver` + lock-free sample tap
+/// `[selected_ch_post_eq_mono, mic_l, mic_r, master_l, master_r]` for non-RT FFT/LUFS analysis.
+pub fn create_mixer_engine_with_tap(
+    sample_rate: u32,
+    initial_preset: &MixerPreset,
+) -> (
+    MixerGraph,
+    EngineHandle,
+    HeapCons<MeterFrame>,
+    HeapCons<[f32; 5]>,
+) {
     let cmd_rb = HeapRb::<EngineCommand>::new(1024);
     let (cmd_tx, cmd_rx) = cmd_rb.split();
 
     let meter_rb = HeapRb::<MeterFrame>::new(32);
     let (meter_tx, meter_rx) = meter_rb.split();
 
-    let graph = MixerGraph::new(sample_rate, initial_preset, Some(cmd_rx), Some(meter_tx));
+    let tap_rb = HeapRb::<[f32; 5]>::new(4096);
+    let (tap_tx, tap_rx) = tap_rb.split();
+
+    let mut graph = MixerGraph::new(sample_rate, initial_preset, Some(cmd_rx), Some(meter_tx));
+    graph.set_analysis_tap(tap_tx);
     let handle = EngineHandle {
         cmd_tx,
         sample_rate: sample_rate as f32,
     };
 
-    (graph, handle, meter_rx)
+    (graph, handle, meter_rx, tap_rx)
 }
 
 /// Control-thread handle that pushes strictly `Copy` commands into the lock-free SPSC ring buffer.

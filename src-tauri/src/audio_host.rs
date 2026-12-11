@@ -3,7 +3,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use audio_engine::create_mixer_engine;
+use audio_engine::create_mixer_engine_with_tap;
 use audio_engine::dsp::smoother::enable_ftz_daz;
 use audio_engine::graph::AudioBuffer;
 use audio_engine::policy_config::list_active_render_endpoints;
@@ -206,10 +206,17 @@ impl Drop for ActiveStreams {
     }
 }
 
+type EngineTuple = (
+    StreamMeta,
+    EngineHandle,
+    HeapCons<MeterFrame>,
+    HeapCons<[f32; 5]>,
+);
+
 enum SupervisorMsg {
     Rebuild {
         preset: Box<MixerPreset>,
-        reply: Sender<(StreamMeta, EngineHandle, HeapCons<MeterFrame>)>,
+        reply: Sender<EngineTuple>,
     },
 }
 
@@ -222,7 +229,13 @@ pub struct AudioSupervisor {
 impl AudioSupervisor {
     pub fn spawn(
         initial_preset: &MixerPreset,
-    ) -> (Self, StreamMeta, EngineHandle, HeapCons<MeterFrame>) {
+    ) -> (
+        Self,
+        StreamMeta,
+        EngineHandle,
+        HeapCons<MeterFrame>,
+        HeapCons<[f32; 5]>,
+    ) {
         let (tx, rx) = mpsc::channel::<SupervisorMsg>();
         let (init_tx, init_rx) = mpsc::channel();
         let initial_clone = initial_preset.clone();
@@ -230,18 +243,18 @@ impl AudioSupervisor {
         std::thread::Builder::new()
             .name("audiomix-wasapi-supervisor".to_string())
             .spawn(move || {
-                let (mut active, meta, handle, meter_rx) = build_streams(&initial_clone);
-                let _ = init_tx.send((meta, handle, meter_rx));
+                let (mut active, meta, handle, meter_rx, tap_rx) = build_streams(&initial_clone);
+                let _ = init_tx.send((meta, handle, meter_rx, tap_rx));
 
                 while let Ok(msg) = rx.recv() {
                     match msg {
                         SupervisorMsg::Rebuild { preset, reply } => {
                             // Drop old WASAPI streams cleanly on this thread before opening new ones
                             drop(active);
-                            let (new_active, new_meta, new_handle, new_meter_rx) =
+                            let (new_active, new_meta, new_handle, new_meter_rx, new_tap_rx) =
                                 build_streams(&preset);
                             active = new_active;
-                            let _ = reply.send((new_meta, new_handle, new_meter_rx));
+                            let _ = reply.send((new_meta, new_handle, new_meter_rx, new_tap_rx));
                         }
                     }
                 }
@@ -249,17 +262,14 @@ impl AudioSupervisor {
             })
             .expect("failed to spawn audio supervisor thread");
 
-        let (meta, handle, meter_rx) = init_rx
+        let (meta, handle, meter_rx, tap_rx) = init_rx
             .recv()
             .expect("audio supervisor failed to initialize");
 
-        (Self { tx }, meta, handle, meter_rx)
+        (Self { tx }, meta, handle, meter_rx, tap_rx)
     }
 
-    pub fn rebuild(
-        &self,
-        preset: &MixerPreset,
-    ) -> Result<(StreamMeta, EngineHandle, HeapCons<MeterFrame>), String> {
+    pub fn rebuild(&self, preset: &MixerPreset) -> Result<EngineTuple, String> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.tx
             .send(SupervisorMsg::Rebuild {
@@ -275,7 +285,13 @@ impl AudioSupervisor {
 
 fn build_streams(
     preset: &MixerPreset,
-) -> (ActiveStreams, StreamMeta, EngineHandle, HeapCons<MeterFrame>) {
+) -> (
+    ActiveStreams,
+    StreamMeta,
+    EngineHandle,
+    HeapCons<MeterFrame>,
+    HeapCons<[f32; 5]>,
+) {
     let device_error = Arc::new(AtomicBool::new(false));
     // Determine primary Personal Output device (channel 0 / Game or Personal Master fallback)
     let primary_pref = if preset.link_output_devices {
@@ -506,7 +522,8 @@ fn build_streams(
     // Attempt to open live WASAPI Personal Output stream
     const MAX_FRAMES: usize = 8192;
     if let (Some(dev), Some(cfg)) = (personal_dev, out_config) {
-        let (mut graph, handle, meter_rx) = create_mixer_engine(sample_rate, preset);
+        let (mut graph, handle, meter_rx, tap_rx) =
+            create_mixer_engine_with_tap(sample_rate, preset);
         let mut ch_bufs: [AudioBuffer; NUM_CHANNELS] =
             core::array::from_fn(|_| AudioBuffer::new(MAX_FRAMES));
         let mut personal_buf = AudioBuffer::new(MAX_FRAMES);
@@ -625,13 +642,14 @@ fn build_streams(
                     active_stream_output: active_stream_name,
                     device_error,
                 };
-                return (streams, meta, handle, meter_rx);
+                return (streams, meta, handle, meter_rx, tap_rx);
             }
         }
     }
 
     // Software clock fallback if no hardware output device is available
-    let (mut fallback_graph, handle, meter_rx) = create_mixer_engine(48_000, preset);
+    let (mut fallback_graph, handle, meter_rx, tap_rx) =
+        create_mixer_engine_with_tap(48_000, preset);
     let stop = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&stop);
     std::thread::spawn(move || {
@@ -671,5 +689,5 @@ fn build_streams(
         active_stream_output: None,
         device_error,
     };
-    (streams, meta, handle, meter_rx)
+    (streams, meta, handle, meter_rx, tap_rx)
 }

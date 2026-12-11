@@ -21,6 +21,10 @@ All notable changes to **AudioMix** are documented in this file.
 - **Post-Fader / Post-Mute Windows Session VU Meters:** Scaled per-session `IAudioMeterInformation` peaks by each session's `ISimpleAudioVolume` (returning `0.0` when muted) so channel VU meters accurately reflect mute and fader attenuation.
 
 ### Added
+- **Real-Time FFT Spectrum Analyzer (RTA) Behind the 10-Band EQ & Live ITU-R BS.1770-4 LUFS + Mic Check:**
+  - Added pure-Rust zero-dependency 1024-point Hann-windowed radix-2 FFT (`SpectrumAnalyzer`, 64 log-spaced bins across `20 Hz – 20 kHz`) and 2-stage K-weighted Short-Term (3.0 s) `LufsMeter` in `crates/audio-engine/src/dsp/analysis.rs` (unit-tested for 440 Hz tone accuracy and BS.1770-4 1 kHz `-14 LUFS` calibration).
+  - Added a passive, non-RT Windows WASAPI Shared-Mode Render Loopback analyzer (`crates/audio-engine/src/wasapi_loopback.rs`) with automatic default-device hot-switch reconnection plus a lock-free zero-allocation SPSC RT analysis tap in `MixerGraph`.
+  - Added a toggleable **60 FPS RTA Spectrum Overlay** (`RTA` button) behind the 10-band EQ curve in `EqCanvas`, a color-coded **Master Short-Term LUFS** badge on the Master Bus, and a **Mic LUFS + 5-Second Mic Calibration Check** (with 1-click Auto-Fix Gain / Enable RNNoise suggestions) inside the `MIC` DSP panel.
 - **6 Console Color Themes & Live Theme Switcher:**
   - Added 6 cohesive themes (**Midnight Studio**, **Pitch Black OLED**, **Synthwave Neon**, **Vintage Analog**, **Broadcast Emerald**, and **Studio Light**) via semantic CSS variables (`src/themes.ts`, `src/index.css`) with a Top Bar palette popover showing live preview swatches and `localStorage` persistence (applied before first paint).
   - Wired `EqCanvas` and `MeterCanvas` to read theme variables dynamically and repaint instantaneously via `MutationObserver` whenever the theme changes.

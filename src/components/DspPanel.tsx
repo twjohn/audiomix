@@ -1,5 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowLeftRight, Power, RotateCcw, Shield, Sliders, Sparkles } from "lucide-react";
+import {
+  Activity,
+  ArrowLeftRight,
+  CheckCircle2,
+  Mic,
+  Power,
+  RotateCcw,
+  Shield,
+  Sliders,
+  Sparkles,
+  AlertTriangle,
+} from "lucide-react";
 import {
   CHANNEL_META,
   ChannelId,
@@ -8,17 +19,27 @@ import {
   DenoiseConfig,
   EqBandConfig,
   FilterType,
+  formatLufs,
   GateConfig,
   LimiterConfig,
   MeterFrame,
 } from "../types/mixer";
 import { EqCanvas } from "./EqCanvas";
 
+interface MicCheckResult {
+  status: "optimal" | "quiet" | "hot" | "noisy" | "silent";
+  headline: string;
+  detail: string;
+  gainFixDb?: number;
+  suggestDenoise?: boolean;
+}
+
 interface DspPanelProps {
   channel: ChannelState;
   channelIndex: number;
   sampleRate: number;
   meterRef: React.MutableRefObject<MeterFrame>;
+  spectrumRef: React.MutableRefObject<number[]>;
   onInputGainChange: (db: number) => void;
   onDenoiseChange: (cfg: DenoiseConfig) => void;
   onGateChange: (cfg: GateConfig) => void;
@@ -42,6 +63,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   channelIndex,
   sampleRate,
   meterRef,
+  spectrumRef,
   onInputGainChange,
   onDenoiseChange,
   onGateChange,
@@ -54,6 +76,11 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   const [selectedBand, setSelectedBand] = useState(2);
   const [grDb, setGrDb] = useState(0);
   const [gateOpen, setGateOpen] = useState(true);
+  const [micLufs, setMicLufs] = useState(-96);
+  const [showSpectrum, setShowSpectrum] = useState(true);
+  const [micCheckProgress, setMicCheckProgress] = useState<number | null>(null);
+  const [micCheckResult, setMicCheckResult] = useState<MicCheckResult | null>(null);
+  const micCheckTimerRef = useRef<number | null>(null);
   const [, setAbVersion] = useState(0);
 
   // Per-channel EQ A/B compare snapshots (first toggle compares current EQ against flat 0 dB)
@@ -120,17 +147,111 @@ export const DspPanel: React.FC<DspPanelProps> = ({
     onEqBandChange(bandIdx, cfg);
   };
 
-  // Calm 15 Hz poll for numeric GR & Gate LED (no 60 FPS React overhead)
+  // Calm 15 Hz poll for numeric GR, Gate LED, and Mic LUFS (no 60 FPS React overhead)
   useEffect(() => {
     const id = window.setInterval(() => {
-      const m = meterRef.current.channels[channelIndex];
+      const f = meterRef.current;
+      const m = f.channels[channelIndex];
       if (m) {
         setGrDb(m.gain_reduction_db);
         setGateOpen(m.gate_open);
       }
+      if (channel.id === "mic") {
+        setMicLufs(f.mic_lufs);
+      }
     }, 66);
     return () => window.clearInterval(id);
-  }, [channelIndex, meterRef]);
+  }, [channelIndex, channel.id, meterRef]);
+
+  useEffect(() => {
+    return () => {
+      if (micCheckTimerRef.current !== null) {
+        window.clearInterval(micCheckTimerRef.current);
+      }
+    };
+  }, []);
+
+  const startMicCheck = () => {
+    if (micCheckTimerRef.current !== null) {
+      window.clearInterval(micCheckTimerRef.current);
+      micCheckTimerRef.current = null;
+    }
+    setMicCheckResult(null);
+    setMicCheckProgress(0);
+
+    const peaks: number[] = [];
+    let clipped = false;
+    let ticks = 0;
+    const totalTicks = 100; // 5.0 seconds @ 50 ms
+
+    micCheckTimerRef.current = window.setInterval(() => {
+      ticks += 1;
+      const f = meterRef.current;
+      const m = f.channels[4];
+      if (m) {
+        const p = Math.max(m.peak_l_db, m.peak_r_db);
+        peaks.push(p);
+        if (m.clipping || p >= -0.5) clipped = true;
+      }
+      setMicCheckProgress(Math.min(100, Math.round((ticks / totalTicks) * 100)));
+
+      if (ticks >= totalTicks) {
+        if (micCheckTimerRef.current !== null) {
+          window.clearInterval(micCheckTimerRef.current);
+          micCheckTimerRef.current = null;
+        }
+        setMicCheckProgress(null);
+
+        const sorted = [...peaks].sort((a, b) => a - b);
+        const maxPeak = sorted.length ? sorted[sorted.length - 1] : -96;
+        const floorPeak = sorted.length
+          ? sorted[Math.floor(sorted.length * 0.15)]
+          : -96;
+        const activeSpeech = sorted.filter((p) => p > -44);
+        const avgSpeech = activeSpeech.length
+          ? activeSpeech.reduce((a, b) => a + b, 0) / activeSpeech.length
+          : -96;
+        const endLufs = meterRef.current.mic_lufs;
+
+        if (maxPeak <= -52) {
+          setMicCheckResult({
+            status: "silent",
+            headline: "No Signal",
+            detail: "Check mic mute or input device and speak normally.",
+          });
+        } else if (clipped || maxPeak >= -2.5) {
+          const drop = Math.max(-12, Math.min(-3, Math.round((-10 - maxPeak) * 2) / 2));
+          setMicCheckResult({
+            status: "hot",
+            headline: clipped ? "Clipping Detected" : "Too Hot",
+            detail: `Peak ${maxPeak.toFixed(1)} dBFS (${formatLufs(endLufs)}). Lower gain to avoid distortion.`,
+            gainFixDb: drop,
+          });
+        } else if (maxPeak < -20 || avgSpeech < -28) {
+          const boost = Math.max(3, Math.min(12, Math.round((-12 - maxPeak) * 2) / 2));
+          setMicCheckResult({
+            status: "quiet",
+            headline: "Too Quiet",
+            detail: `Peak ${maxPeak.toFixed(1)} dBFS (${formatLufs(endLufs)}). Boost Input Gain by +${boost.toFixed(1)} dB.`,
+            gainFixDb: boost,
+          });
+        } else if (floorPeak > -40 && !channel.denoise.enabled) {
+          setMicCheckResult({
+            status: "noisy",
+            headline: "Noisy Background",
+            detail: `Room floor ${floorPeak.toFixed(0)} dBFS · Speech peak ${maxPeak.toFixed(1)} dBFS.`,
+            suggestDenoise: true,
+          });
+        } else {
+          setMicCheckResult({
+            status: "optimal",
+            headline: "Optimal Voice Level",
+            detail: `Peak ${maxPeak.toFixed(1)} dBFS · ${formatLufs(endLufs)} · Floor ${floorPeak.toFixed(0)} dBFS.`,
+          });
+        }
+      }
+    }, 50);
+  };
 
   return (
     <div className="dsp-rack">
@@ -229,6 +350,155 @@ export const DspPanel: React.FC<DspPanelProps> = ({
                 }
               />
             </div>
+          </div>
+        )}
+
+        {channel.id === "mic" && (
+          <div
+            style={{
+              padding: "6px 8px",
+              borderRadius: 6,
+              background: "var(--bg-well)",
+              border: "1px solid var(--border-subtle)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 5,
+            }}
+          >
+            <div className="dsp-module-header">
+              <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <Mic size={11} color="#fb7185" /> MIC CHECK
+              </span>
+              <span
+                style={{
+                  fontFamily: "Consolas, monospace",
+                  fontSize: 10,
+                  color:
+                    micLufs <= -69.5
+                      ? "var(--text-muted)"
+                      : micLufs > -10
+                        ? "#f43f5e"
+                        : micLufs >= -22
+                          ? "#34d399"
+                          : "#fbbf24",
+                }}
+                title="Short-Term Mic Loudness (ITU-R BS.1770-4, 3s window; target -18 to -14 LUFS)"
+              >
+                {formatLufs(micLufs)}
+              </span>
+            </div>
+
+            {micCheckProgress !== null ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div className="param-label">
+                  <span>Speak normally...</span>
+                  <span>{((100 - micCheckProgress) * 0.05).toFixed(1)}s</span>
+                </div>
+                <div
+                  style={{
+                    height: 5,
+                    borderRadius: 3,
+                    background: "var(--bg-input)",
+                    overflow: "hidden",
+                  }}
+                >
+                  <div
+                    style={{
+                      height: "100%",
+                      width: `${micCheckProgress}%`,
+                      background: "var(--accent-personal)",
+                      transition: "width 0.06s linear",
+                    }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <>
+                <button
+                  className="btn small"
+                  style={{ justifyContent: "center" }}
+                  onClick={startMicCheck}
+                  title="Run a 5-second live speech calibration test to verify mic gain and noise floor"
+                >
+                  <Activity size={10} /> {micCheckResult ? "Re-Run Mic Check (5s)" : "Run Mic Check (5s)"}
+                </button>
+                {micCheckResult && (
+                  <div
+                    style={{
+                      fontSize: 10,
+                      lineHeight: 1.35,
+                      padding: "4px 6px",
+                      borderRadius: 5,
+                      background:
+                        micCheckResult.status === "optimal"
+                          ? "rgba(52, 211, 153, 0.14)"
+                          : micCheckResult.status === "hot"
+                            ? "rgba(244, 63, 94, 0.16)"
+                            : micCheckResult.status === "silent"
+                              ? "rgba(148, 163, 184, 0.12)"
+                              : "rgba(251, 191, 36, 0.15)",
+                      color:
+                        micCheckResult.status === "optimal"
+                          ? "#34d399"
+                          : micCheckResult.status === "hot"
+                            ? "#fda4af"
+                            : micCheckResult.status === "silent"
+                              ? "var(--text-secondary)"
+                              : "#fbbf24",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 4 }}>
+                      {micCheckResult.status === "optimal" ? (
+                        <CheckCircle2 size={11} />
+                      ) : (
+                        <AlertTriangle size={11} />
+                      )}
+                      {micCheckResult.headline}
+                    </div>
+                    <div style={{ color: "var(--text-primary)", opacity: 0.9 }}>
+                      {micCheckResult.detail}
+                    </div>
+                    {micCheckResult.gainFixDb !== undefined && (
+                      <button
+                        className="btn small active"
+                        style={{ justifyContent: "center" }}
+                        onClick={() => {
+                          const next = Math.max(
+                            -24,
+                            Math.min(
+                              24,
+                              Math.round(
+                                (channel.input_gain_db + micCheckResult.gainFixDb!) * 2
+                              ) / 2
+                            )
+                          );
+                          onInputGainChange(next);
+                          setMicCheckResult(null);
+                        }}
+                      >
+                        Auto-Fix Input Gain ({micCheckResult.gainFixDb > 0 ? "+" : ""}
+                        {micCheckResult.gainFixDb.toFixed(1)} dB)
+                      </button>
+                    )}
+                    {micCheckResult.suggestDenoise && (
+                      <button
+                        className="btn small active"
+                        style={{ justifyContent: "center" }}
+                        onClick={() => {
+                          onDenoiseChange({ ...channel.denoise, enabled: true });
+                          setMicCheckResult(null);
+                        }}
+                      >
+                        Enable AI RNNoise
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
           </div>
         )}
 
@@ -338,6 +608,13 @@ export const DspPanel: React.FC<DspPanelProps> = ({
             >
               <RotateCcw size={10} /> Reset
             </button>
+            <button
+              className={`btn small ${showSpectrum ? "active" : ""}`}
+              onClick={() => setShowSpectrum((v) => !v)}
+              title="Toggle live real-time FFT spectrum analyzer overlay behind the 10-band EQ"
+            >
+              <Activity size={10} /> RTA
+            </button>
           </div>
 
           {activeBand && (
@@ -389,6 +666,8 @@ export const DspPanel: React.FC<DspPanelProps> = ({
           sampleRate={sampleRate}
           accentColor={meta.color}
           selectedBand={selectedBand}
+          spectrumRef={spectrumRef}
+          showSpectrum={showSpectrum}
           onSelectBand={setSelectedBand}
           onChangeBand={handleBandEdit}
         />
