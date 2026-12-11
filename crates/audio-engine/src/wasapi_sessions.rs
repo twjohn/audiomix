@@ -52,7 +52,7 @@ mod imp {
     use std::collections::HashMap;
     use std::path::Path;
 
-    use windows::core::{Interface, PWSTR};
+    use windows::core::{GUID, Interface, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, S_OK};
     use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
     use windows::Win32::Media::Audio::{
@@ -62,7 +62,8 @@ mod imp {
         DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        COINIT_MULTITHREADED,
     };
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -83,9 +84,34 @@ mod imp {
         "systemsettings.exe",
         "searchapp.exe",
         "rundll32.exe",
-        "shellexperiencehost.exe",
         "audiomix.exe",
     ];
+
+    /// Windows 11 cross-process notification / alert audio session GUIDs (used by WpnUserService /
+    /// Windows Toast Notifications like desktop banner chimes). Syncing these via
+    /// `IAudioSessionManager::GetSimpleAudioVolume(&guid, 1)` persists the channel volume even
+    /// before a short-lived toast notification sound plays.
+    const WIN11_NOTIFICATION_SESSION_GUIDS: [GUID; 6] = [
+        GUID::from_u128(0x1E8A0100_A28B_41C0_9BAF_328F7BEF863A),
+        GUID::from_u128(0x1E8A0200_A28B_41C0_9BAF_328F7BEF863A),
+        GUID::from_u128(0x1E8A0300_A28B_41C0_9BAF_328F7BEF863A),
+        GUID::from_u128(0x1E8A0400_A28B_41C0_9BAF_328F7BEF863A),
+        GUID::from_u128(0x1E8A0500_A28B_41C0_9BAF_328F7BEF863A),
+        GUID::from_u128(0x1E8A0600_A28B_41C0_9BAF_328F7BEF863A),
+    ];
+
+    unsafe fn pwstr_to_string_and_free(p: PWSTR) -> String {
+        if p.0.is_null() {
+            return String::new();
+        }
+        let s = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0 as *const core::ffi::c_void));
+        s
+    }
+
+    fn is_windows_toast_host(proc_lower: &str) -> bool {
+        proc_lower == "shellexperiencehost.exe"
+    }
 
     struct ComGuard(bool);
 
@@ -172,6 +198,25 @@ mod imp {
             let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
                 continue;
             };
+
+            // Pre-sync Windows 11 cross-process toast notification / alert session GUIDs
+            // so short-lived notification chimes immediately obey System Sounds' channel (AUX)
+            // from millisecond zero rather than blasting at 100%.
+            if kind == SessionKind::Playback {
+                if let Some(tgt) = targets {
+                    let (sys_vol, sys_mute) = match routes.get("system sounds").copied() {
+                        Some(ch) => (tgt.gains[ch.index()].clamp(0.0, 1.0), tgt.mutes[ch.index()]),
+                        None => (tgt.master_gain.clamp(0.0, 1.0), tgt.master_mute),
+                    };
+                    for guid in &WIN11_NOTIFICATION_SESSION_GUIDS {
+                        if let Ok(sv) = manager.GetSimpleAudioVolume(Some(guid), 1) {
+                            let _ = sv.SetMasterVolume(sys_vol, std::ptr::null());
+                            let _ = sv.SetMute(sys_mute, std::ptr::null());
+                        }
+                    }
+                }
+            }
+
             let Ok(session_enum) = manager.GetSessionEnumerator() else {
                 continue;
             };
@@ -192,8 +237,14 @@ mod imp {
                 let is_active = state == AudioSessionStateActive;
 
                 let pid = ctrl2.GetProcessId().unwrap_or(0);
-                let is_system_sounds =
-                    kind == SessionKind::Playback && (ctrl2.IsSystemSoundsSession() == S_OK || pid == 0);
+                let sid_str = ctrl2
+                    .GetSessionIdentifier()
+                    .ok()
+                    .map(|p| pwstr_to_string_and_free(p))
+                    .unwrap_or_default();
+                let is_cross_process_sys = kind == SessionKind::Playback && sid_str.contains("|#");
+                let is_system_sounds = kind == SessionKind::Playback
+                    && (ctrl2.IsSystemSoundsSession() == S_OK || pid == 0 || is_cross_process_sys);
                 if (!is_system_sounds && pid == 0) || pid == my_pid {
                     continue;
                 }
@@ -202,16 +253,21 @@ mod imp {
                     ("System Sounds".to_string(), "System Sounds".to_string())
                 } else {
                     let pname = process_name_from_pid(pid);
-                    if is_excluded(&pname) {
-                        continue;
+                    let pname_lower = pname.to_ascii_lowercase();
+                    if is_windows_toast_host(&pname_lower) && kind == SessionKind::Playback {
+                        ("System Sounds".to_string(), "System Sounds".to_string())
+                    } else {
+                        if is_excluded(&pname) {
+                            continue;
+                        }
+                        let raw_display = ctrl
+                            .GetDisplayName()
+                            .ok()
+                            .map(|p| pwstr_to_string_and_free(p))
+                            .unwrap_or_default();
+                        let dname = pretty_name(&pname, &raw_display);
+                        (pname, dname)
                     }
-                    let raw_display = ctrl
-                        .GetDisplayName()
-                        .ok()
-                        .and_then(|p| p.to_string().ok())
-                        .unwrap_or_default();
-                    let dname = pretty_name(&pname, &raw_display);
-                    (pname, dname)
                 };
 
                 let assigned_channel = match kind {
@@ -475,10 +531,17 @@ mod imp {
                                 continue;
                             };
                             let pid = ctrl2.GetProcessId().unwrap_or(0);
-                            let is_sys = ctrl2.IsSystemSoundsSession() == S_OK || pid == 0;
                             if pid == self.my_pid {
                                 continue;
                             }
+                            let sid_str = ctrl2
+                                .GetSessionIdentifier()
+                                .ok()
+                                .map(|p| pwstr_to_string_and_free(p))
+                                .unwrap_or_default();
+                            let is_sys = ctrl2.IsSystemSoundsSession() == S_OK
+                                || pid == 0
+                                || sid_str.contains("|#");
                             let (ch, proc_lower) = if is_sys {
                                 let Some(&c) = routes.get("system sounds") else {
                                     continue;
@@ -488,10 +551,15 @@ mod imp {
                                 let name = self.pid_cache.entry(pid).or_insert_with(|| {
                                     process_name_from_pid(pid).to_ascii_lowercase()
                                 });
-                                let Some(&c) = routes.get(name.as_str()) else {
+                                let lookup = if is_windows_toast_host(name.as_str()) {
+                                    "system sounds"
+                                } else {
+                                    name.as_str()
+                                };
+                                let Some(&c) = routes.get(lookup) else {
                                     continue;
                                 };
-                                (c, name.clone())
+                                (c, lookup.to_string())
                             };
                             let (vol, muted) = ctrl
                                 .cast::<ISimpleAudioVolume>()
