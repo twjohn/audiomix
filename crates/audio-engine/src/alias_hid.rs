@@ -238,6 +238,53 @@ mod imp {
     pub fn has_alias_hid_device() -> bool {
         find_alias_hid_path(ALIAS_CMD_USAGE_PAGE).is_some()
     }
+
+    /// Spawn a zero-CPU background listener on the SteelSeries Alias event HID interface
+    /// (`UsagePage 0xFFC1`, `Usage 0x0001`). Whenever the physical mute touch-button on the
+    /// microphone is tapped, the Alias emits `[0x00, 0x23, 0x01/0x00, ...]` and `on_mute_changed`
+    /// is invoked immediately. Automatically reconnects if the USB mic is unplugged/replugged.
+    pub fn spawn_alias_mute_listener(on_mute_changed: impl Fn(bool) + Send + 'static) {
+        std::thread::spawn(move || loop {
+            let Some(path) = find_alias_hid_path(ALIAS_EVENT_USAGE_PAGE) else {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                continue;
+            };
+            let wide = to_wide(&path);
+            let handle = unsafe {
+                CreateFileW(
+                    PCWSTR(wide.as_ptr()),
+                    GENERIC_READ.0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    HANDLE::default(),
+                )
+            };
+            let Ok(handle) = handle else {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                continue;
+            };
+
+            let mut buf = [0u8; 65];
+            loop {
+                let mut read = 0u32;
+                let ok = unsafe { ReadFile(handle, Some(&mut buf), Some(&mut read), None) };
+                if ok.is_err() || read == 0 {
+                    // Device disconnected or reset; close handle and retry discovery
+                    break;
+                }
+                if read >= 3 && buf[1] == CMD_MIC_MUTE {
+                    let muted = buf[2] != 0;
+                    on_mute_changed(muted);
+                }
+            }
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        });
+    }
 }
 
 #[cfg(not(windows))]
@@ -253,9 +300,14 @@ mod imp {
     pub fn has_alias_hid_device() -> bool {
         false
     }
+
+    pub fn spawn_alias_mute_listener(_on_mute_changed: impl Fn(bool) + Send + 'static) {}
 }
 
-pub use imp::{has_alias_hid_device, read_alias_event_once, set_alias_hardware_mute};
+pub use imp::{
+    has_alias_hid_device, read_alias_event_once, set_alias_hardware_mute,
+    spawn_alias_mute_listener,
+};
 
 #[cfg(all(test, windows))]
 mod tests {

@@ -8,9 +8,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use audio_engine::alias_hid::spawn_alias_mute_listener;
 use audio_engine::dsp::smoother::{chatmix_gains, db_to_linear, fader_to_linear};
 use audio_engine::mic_endpoint::{
-    get_hardware_mic_status, set_hardware_mic_mute, set_hardware_mic_volume, HardwareMicStatus,
+    get_hardware_mic_status, set_hardware_mic_mute, set_hardware_mic_volume,
+    set_windows_mic_mute_only, HardwareMicStatus,
 };
 use audio_engine::policy_config::{
     list_active_render_endpoints, set_process_render_device, set_system_default_render_device,
@@ -1245,6 +1247,27 @@ pub fn run() {
             let focus_handle = app.handle().clone();
             spawn_focus_listener(move || {
                 show_main_window(&focus_handle);
+            });
+            let alias_handle = app.handle().clone();
+            spawn_alias_mute_listener(move |muted| {
+                let Some(state) = alias_handle.try_state::<AppState>() else {
+                    return;
+                };
+                let mic_dev = {
+                    let mut rt = state.runtime.lock().unwrap();
+                    rt.preset.channels[ChannelId::Mic.index()].stream_mute = muted;
+                    rt.handle.send(EngineCommand::SetBusMute {
+                        ch: ChannelId::Mic,
+                        bus: BusId::Stream,
+                        muted,
+                    });
+                    rt.preset.channels[ChannelId::Mic.index()]
+                        .input_device
+                        .clone()
+                };
+                if let Ok(updated) = set_windows_mic_mute_only(mic_dev.as_deref(), muted) {
+                    let _ = alias_handle.emit("mixer://mic-hw-status", updated);
+                }
             });
             Ok(())
         })

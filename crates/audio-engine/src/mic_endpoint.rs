@@ -157,9 +157,10 @@ mod imp {
         }
     }
 
-    pub fn set_hardware_mic_mute(
+    fn set_hardware_mic_mute_inner(
         preferred_name: Option<&str>,
         muted: bool,
+        sync_alias_hid: bool,
     ) -> Result<HardwareMicStatus, String> {
         let _com = ComGuard::init();
         unsafe {
@@ -174,7 +175,7 @@ mod imp {
             vol.SetMute(muted, std::ptr::null())
                 .map_err(|e| format!("Failed to set hardware mute on '{name}': {e}"))?;
             // Sync physical SteelSeries Alias hardware mute & red-"X" LED over USB HID (0xFFC0)
-            if name.to_ascii_lowercase().contains("alias") {
+            if sync_alias_hid && name.to_ascii_lowercase().contains("alias") {
                 let _ = crate::alias_hid::set_alias_hardware_mute(muted);
             }
             let actual = vol.GetMute().map(|b| b.as_bool()).unwrap_or(muted);
@@ -184,6 +185,22 @@ mod imp {
                 available: true,
             })
         }
+    }
+
+    pub fn set_hardware_mic_mute(
+        preferred_name: Option<&str>,
+        muted: bool,
+    ) -> Result<HardwareMicStatus, String> {
+        set_hardware_mic_mute_inner(preferred_name, muted, true)
+    }
+
+    /// Update Windows endpoint mute without writing back over Alias HID (used when syncing
+    /// incoming physical button events from the Alias itself to avoid redundant HID writes).
+    pub fn set_windows_mic_mute_only(
+        preferred_name: Option<&str>,
+        muted: bool,
+    ) -> Result<HardwareMicStatus, String> {
+        set_hardware_mic_mute_inner(preferred_name, muted, false)
     }
 
     pub fn set_hardware_mic_volume(
@@ -227,6 +244,17 @@ mod imp {
         })
     }
 
+    pub fn set_windows_mic_mute_only(
+        _preferred_name: Option<&str>,
+        muted: bool,
+    ) -> Result<HardwareMicStatus, String> {
+        Ok(HardwareMicStatus {
+            device_name: "Microphone".to_string(),
+            muted,
+            available: false,
+        })
+    }
+
     pub fn set_hardware_mic_volume(
         _preferred_name: Option<&str>,
         scalar: f32,
@@ -235,7 +263,10 @@ mod imp {
     }
 }
 
-pub use imp::{get_hardware_mic_status, set_hardware_mic_mute, set_hardware_mic_volume};
+pub use imp::{
+    get_hardware_mic_status, set_hardware_mic_mute, set_hardware_mic_volume,
+    set_windows_mic_mute_only,
+};
 
 #[cfg(test)]
 mod tests {
