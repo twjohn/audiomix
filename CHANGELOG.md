@@ -16,6 +16,8 @@ All notable changes to **AudioMix** are documented in this file.
 - **Post-Fader / Post-Mute Windows Session VU Meters:** Scaled per-session `IAudioMeterInformation` peaks by each session's `ISimpleAudioVolume` (returning `0.0` when muted) so channel VU meters accurately reflect mute and fader attenuation.
 
 ### Added
+- **SteelSeries Alias USB HID Hardware Mute & Red-"X" LED Sync (`alias_hid.rs`):**
+  - Added direct USB HID control (`VID 0x1038`, `PID 0x1B04`, `UsagePage 0xFFC0`, 65-byte Output Report `[0x00, 0x23, 0x01/0x00, ...]`) wired into `set_hardware_mic_mute` so muting/unmuting in AudioMix (or from the tray menu) toggles both Windows `IAudioEndpointVolume` and the physical red "X" LED + hardware capsule mute on the SteelSeries Alias.
 - **Windows System Sounds Routing (Defaults to `AUX`):**
   - Exposed Windows `System Sounds` (`IsSystemSoundsSession()` / `pid = 0`) as a routable playback app across all active render endpoints, with volume, mute, stereo pan, and live VU metering synced to its assigned channel.
   - Defaulted `System Sounds` to `AUX` in factory presets and migrated existing v2 sessions once (`PRESET_SCHEMA_VERSION = 3`) so Windows chimes/notifications are controlled by `AUX` + Master Bus instead of blasting at 100%.

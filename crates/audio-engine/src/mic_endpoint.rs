@@ -173,6 +173,10 @@ mod imp {
                 .map_err(|e| format!("Failed to activate IAudioEndpointVolume on '{name}': {e}"))?;
             vol.SetMute(muted, std::ptr::null())
                 .map_err(|e| format!("Failed to set hardware mute on '{name}': {e}"))?;
+            // Sync physical SteelSeries Alias hardware mute & red-"X" LED over USB HID (0xFFC0)
+            if name.to_ascii_lowercase().contains("alias") {
+                let _ = crate::alias_hid::set_alias_hardware_mute(muted);
+            }
             let actual = vol.GetMute().map(|b| b.as_bool()).unwrap_or(muted);
             Ok(HardwareMicStatus {
                 device_name: name,

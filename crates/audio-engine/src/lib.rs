@@ -1,3 +1,4 @@
+pub mod alias_hid;
 pub mod dsp;
 pub mod graph;
 pub mod mic_endpoint;
