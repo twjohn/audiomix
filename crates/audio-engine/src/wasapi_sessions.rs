@@ -51,7 +51,7 @@ mod imp {
     use std::path::Path;
 
     use windows::core::{Interface, PWSTR};
-    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Foundation::{CloseHandle, S_OK};
     use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
     use windows::Win32::Media::Audio::{
         eCapture, eCommunications, eMultimedia, eRender, AudioSessionStateActive,
@@ -146,7 +146,7 @@ mod imp {
 
     fn is_excluded(process_name: &str) -> bool {
         let lower = process_name.to_ascii_lowercase();
-        lower == "system sounds" || EXCLUDED_PROCESSES.iter().any(|&ex| ex == lower)
+        EXCLUDED_PROCESSES.iter().any(|&ex| ex == lower)
     }
 
     unsafe fn scan_flow(
@@ -190,21 +190,27 @@ mod imp {
                 let is_active = state == AudioSessionStateActive;
 
                 let pid = ctrl2.GetProcessId().unwrap_or(0);
-                if pid == 0 || pid == my_pid {
+                let is_system_sounds =
+                    kind == SessionKind::Playback && (ctrl2.IsSystemSoundsSession() == S_OK || pid == 0);
+                if (!is_system_sounds && pid == 0) || pid == my_pid {
                     continue;
                 }
 
-                let process_name = process_name_from_pid(pid);
-                if is_excluded(&process_name) {
-                    continue;
-                }
-
-                let raw_display = ctrl
-                    .GetDisplayName()
-                    .ok()
-                    .and_then(|p| p.to_string().ok())
-                    .unwrap_or_default();
-                let display_name = pretty_name(&process_name, &raw_display);
+                let (process_name, display_name) = if is_system_sounds {
+                    ("System Sounds".to_string(), "System Sounds".to_string())
+                } else {
+                    let pname = process_name_from_pid(pid);
+                    if is_excluded(&pname) {
+                        continue;
+                    }
+                    let raw_display = ctrl
+                        .GetDisplayName()
+                        .ok()
+                        .and_then(|p| p.to_string().ok())
+                        .unwrap_or_default();
+                    let dname = pretty_name(&pname, &raw_display);
+                    (pname, dname)
+                };
 
                 let assigned_channel = match kind {
                     SessionKind::Capture => Some(ChannelId::Mic),
@@ -429,15 +435,23 @@ mod imp {
                                 continue;
                             };
                             let pid = ctrl2.GetProcessId().unwrap_or(0);
-                            if pid == 0 || pid == self.my_pid {
+                            let is_sys = ctrl2.IsSystemSoundsSession() == S_OK || pid == 0;
+                            if pid == self.my_pid {
                                 continue;
                             }
-                            let proc_lower = self
-                                .pid_cache
-                                .entry(pid)
-                                .or_insert_with(|| process_name_from_pid(pid).to_ascii_lowercase());
-                            let Some(&ch) = routes.get(proc_lower.as_str()) else {
-                                continue;
+                            let ch = if is_sys {
+                                let Some(&c) = routes.get("system sounds") else {
+                                    continue;
+                                };
+                                c
+                            } else {
+                                let proc_lower = self.pid_cache.entry(pid).or_insert_with(|| {
+                                    process_name_from_pid(pid).to_ascii_lowercase()
+                                });
+                                let Some(&c) = routes.get(proc_lower.as_str()) else {
+                                    continue;
+                                };
+                                c
                             };
                             // Windows per-session IAudioMeterInformation is pre-volume/pre-mute;
                             // scale by ISimpleAudioVolume so channel VU reflects fader & mute state.

@@ -205,6 +205,9 @@ fn sync_windows_app_endpoints(
         };
         let target_dev = &channel_outputs[ch.index()];
         for &pid in &s.all_pids {
+            if pid == 0 {
+                continue;
+            }
             let needs_update =
                 force_all_assigned || cache.get(&pid).map(|prev| prev != target_dev).unwrap_or(true);
             if needs_update {
@@ -254,6 +257,9 @@ fn set_app_route(
                     .map(|ch| ch_outputs[ch.index()].clone())
                     .unwrap_or(None);
                 for &pid in &s.all_pids {
+                    if pid == 0 {
+                        continue;
+                    }
                     if set_process_render_device(pid, target_dev.as_deref()).is_ok() {
                         if channel.is_some() {
                             rt.applied_pid_devices.insert(pid, target_dev.clone());

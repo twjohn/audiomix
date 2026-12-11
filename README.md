@@ -15,7 +15,7 @@ A Sonar-style desktop digital audio mixer built with a **lock-free, zero-allocat
   - Sample-by-sample one-pole parameter smoothing (~10 ms) to eliminate zipper noise.
   - CPU FTZ/DAZ denormal flushing on x86/x86_64 audio threads.
 - **Windows WASAPI Integration:**
-  - **Drag-and-Drop App Routing:** Sonar-style inline `Apps` trays on every channel strip (`Game`, `Chat`, `Media`, `Aux`, `Mic`) plus `Apps to be routed` under `Master Bus` and the `Apps & Devices` modal (`IAudioSessionManager2`).
+  - **Drag-and-Drop App Routing:** Sonar-style inline `Apps` trays on every channel strip (`Game`, `Chat`, `Media`, `Aux`, `Mic`) plus `Apps to be routed` under `Master Bus` and the `Apps & Devices` modal (`IAudioSessionManager2`), including Windows **System Sounds** routed to `Aux` by default.
   - **Full Live Control Sync:** Per-channel Fader, Input Gain, Mute, Solo, ChatMix, Master, and Stereo Pan (`ISimpleAudioVolume` + `IChannelAudioVolume`) sync directly onto routed Windows playback apps.
   - **Per-Channel Output Devices & Link-All (`🔗`):** Switch Windows' active default playback endpoint via typed `IPolicyConfig` (with automatic `#1` / `#2` disambiguation for identical monitors), or unlink channels for independent routing.
   - **Hardware Microphone Control:** Direct two-way mute & volume sync with your physical Windows microphone (`IAudioEndpointVolume`), releasing the WASAPI capture handle automatically when `MON` and Streamer Mode are off.

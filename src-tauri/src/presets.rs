@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use audio_engine::factory_presets;
-use audio_engine::protocol::{MixerPreset, PRESET_SCHEMA_VERSION};
+use audio_engine::protocol::{AppRouteEntry, ChannelId, MixerPreset, PRESET_SCHEMA_VERSION};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,8 +143,23 @@ pub fn delete_user_preset(name: &str) -> Result<(), String> {
 
 pub fn load_last_session() -> MixerPreset {
     let path = presets_dir().join("_last_session.json");
-    if let Ok(raw) = fs::read_to_string(path) {
-        if let Ok(preset) = serde_json::from_str::<MixerPreset>(&raw) {
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(mut preset) = serde_json::from_str::<MixerPreset>(&raw) {
+            // Schema v3 migration: route Windows System Sounds to AUX by default once
+            if preset.schema_version < 3 {
+                if !preset
+                    .app_routes
+                    .iter()
+                    .any(|r| r.process_name.eq_ignore_ascii_case("System Sounds"))
+                {
+                    preset.app_routes.push(AppRouteEntry {
+                        process_name: "System Sounds".to_string(),
+                        channel: ChannelId::Aux,
+                    });
+                }
+                preset.schema_version = PRESET_SCHEMA_VERSION;
+                save_last_session(&preset);
+            }
             return preset;
         }
     }

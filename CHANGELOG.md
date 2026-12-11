@@ -8,6 +8,9 @@ All notable changes to **AudioMix** are documented in this file.
 - **Post-Fader / Post-Mute Windows Session VU Meters:** Scaled per-session `IAudioMeterInformation` peaks by each session's `ISimpleAudioVolume` (returning `0.0` when muted) so channel VU meters accurately reflect mute and fader attenuation.
 
 ### Added
+- **Windows System Sounds Routing (Defaults to `AUX`):**
+  - Exposed Windows `System Sounds` (`IsSystemSoundsSession()` / `pid = 0`) as a routable playback app across all active render endpoints, with volume, mute, stereo pan, and live VU metering synced to its assigned channel.
+  - Defaulted `System Sounds` to `AUX` in factory presets and migrated existing v2 sessions once (`PRESET_SCHEMA_VERSION = 3`) so Windows chimes/notifications are controlled by `AUX` + Master Bus instead of blasting at 100%.
 - **Full Windows Control Wiring (`b5da31e`):**
   - Wired per-channel `Input Gain` into Windows per-app session volume (`ISimpleAudioVolume`) alongside Fader, Mute, Solo, ChatMix, and Master.
   - Wired per-channel stereo `Pan (L/R)` to Windows `IChannelAudioVolume` for live left/right balance on routed playback apps.

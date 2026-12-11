@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const NUM_CHANNELS: usize = 5;
 pub const NUM_EQ_BANDS: usize = 10;
-pub const PRESET_SCHEMA_VERSION: u32 = 2;
+pub const PRESET_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -395,6 +395,10 @@ impl Default for MixerPreset {
                 AppRouteEntry {
                     process_name: "firefox.exe".to_string(),
                     channel: ChannelId::Media,
+                },
+                AppRouteEntry {
+                    process_name: "System Sounds".to_string(),
+                    channel: ChannelId::Aux,
                 },
             ],
         }
