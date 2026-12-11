@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use audio_engine::alias_hid::spawn_alias_mute_listener;
+use audio_engine::alias_hid::{set_alias_hardware_mute, spawn_alias_mute_listener};
 use audio_engine::dsp::smoother::{chatmix_gains, db_to_linear, fader_to_linear};
 use audio_engine::mic_endpoint::{
     get_hardware_mic_status, set_hardware_mic_mute, set_hardware_mic_volume,
@@ -794,12 +794,45 @@ fn export_preset_json(state: State<'_, AppState>) -> Result<String, String> {
 fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerPreset, String> {
     let parsed: MixerPreset =
         serde_json::from_str(&json).map_err(|e| format!("Invalid preset JSON: {e}"))?;
-    let mut rt = state.runtime.lock().unwrap();
-    rt.preset = parsed;
-    rt.rebuild_routes_map();
-    let preset_copy = rt.preset.clone();
-    rt.handle.push_preset(&preset_copy);
-    save_last_session(&preset_copy);
+    let (preset_copy, needs_audio_rebuild) = {
+        let mut rt = state.runtime.lock().unwrap();
+        // Preserve local hardware device bindings (and existing app routes if imported JSON has none)
+        let prev_mic_capture =
+            !rt.preset.channels[ChannelId::Mic.index()].personal_mute || rt.preset.streamer_mode;
+        let link_outs = rt.preset.link_output_devices;
+        let personal_dev = rt.preset.personal_output_device.clone();
+        let stream_dev = rt.preset.stream_output_device.clone();
+        let existing_routes = rt.preset.app_routes.clone();
+        let in_devs: [Option<String>; NUM_CHANNELS] =
+            core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
+        let out_devs: [Option<String>; NUM_CHANNELS] =
+            core::array::from_fn(|i| rt.preset.channels[i].output_device.clone());
+
+        rt.preset = parsed;
+        rt.preset.link_output_devices = link_outs;
+        rt.preset.personal_output_device = personal_dev;
+        rt.preset.stream_output_device = stream_dev;
+        if rt.preset.app_routes.is_empty() {
+            rt.preset.app_routes = existing_routes;
+        }
+        for (i, d) in in_devs.into_iter().enumerate() {
+            rt.preset.channels[i].input_device = d;
+        }
+        for (i, d) in out_devs.into_iter().enumerate() {
+            rt.preset.channels[i].output_device = d;
+        }
+        rt.rebuild_routes_map();
+        rt.mic_vol_dirty = true;
+        let preset_copy = rt.preset.clone();
+        rt.handle.push_preset(&preset_copy);
+        save_last_session(&preset_copy);
+        let next_mic_capture =
+            !rt.preset.channels[ChannelId::Mic.index()].personal_mute || rt.preset.streamer_mode;
+        (preset_copy, prev_mic_capture != next_mic_capture)
+    };
+    if needs_audio_rebuild {
+        state.rebuild_audio();
+    }
     Ok(preset_copy)
 }
 
@@ -1248,6 +1281,18 @@ pub fn run() {
             spawn_focus_listener(move || {
                 show_main_window(&focus_handle);
             });
+            // Align physical SteelSeries Alias red-"X" LED with Windows mic mute state once on launch
+            if let Some(state) = app.try_state::<AppState>() {
+                let mic_dev = state.runtime.lock().unwrap().preset.channels[ChannelId::Mic.index()]
+                    .input_device
+                    .clone();
+                let init_status = get_hardware_mic_status(mic_dev.as_deref());
+                if init_status.available
+                    && init_status.device_name.to_ascii_lowercase().contains("alias")
+                {
+                    let _ = set_alias_hardware_mute(init_status.muted);
+                }
+            }
             let alias_handle = app.handle().clone();
             spawn_alias_mute_listener(move |muted| {
                 let Some(state) = alias_handle.try_state::<AppState>() else {

@@ -5,6 +5,9 @@ All notable changes to **AudioMix** are documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Duplicate-Monitor `cpal` Ordinal Selection:** `find_output_device()` now respects `#1`/`#2` suffixes when selecting the N-th matching `cpal` output device so `MON` and `Gen:` audio follow the exact selected monitor.
+- **JSON Preset Import Parity:** `import_preset_json()` now preserves local device bindings (and existing `app_routes` if omitted), syncs hardware mic volume, and rebuilds audio capture if `Streamer Mode` or `MON` changes.
+- **Alias Startup Mute Sync:** Aligns the physical SteelSeries Alias red-"X" LED with Windows `IAudioEndpointVolume` once on AudioMix launch so both start in sync even if the physical button was tapped while AudioMix was closed.
 - **Single-Instance Relaunch Window Focus:** Relaunching AudioMix (e.g. via Desktop shortcut) while minimized to the system tray now signals a Win32 named event (`Local\AudioMixDesktopMixerShowWindow`) to restore and focus the running window instead of exiting silently.
 - **Master Bus Scaling With `+12 dB` Channel Faders:** Clamped per-channel Windows session gain (`fader * input_gain`) to `0.0..=1.0` before applying `ChatMix` and `Master Bus`, ensuring Master smoothly attenuates boosted channels across 0–100%.
 - **Preset Switching Preserves Custom App Routes & Syncs Mic State:** `apply_preset` now preserves user `app_routes`, syncs hardware mic volume, and rebuilds mic capture when `Streamer Mode` or `MON` changes.

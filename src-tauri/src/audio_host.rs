@@ -138,27 +138,39 @@ pub fn enumerate_devices() -> (Vec<AudioDeviceInfo>, Vec<AudioDeviceInfo>) {
     (inputs, outputs)
 }
 
-fn strip_disambiguation_suffix(name: &str) -> &str {
+fn split_disambiguation_suffix(name: &str) -> (&str, Option<usize>) {
     if let Some((base, suffix)) = name.rsplit_once(" #") {
         if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
-            return base;
+            if let Ok(idx) = suffix.parse::<usize>() {
+                if idx >= 1 {
+                    return (base, Some(idx));
+                }
+            }
         }
     }
-    name
+    (name, None)
 }
 
 fn find_output_device(preferred: Option<&str>) -> Option<Device> {
     let host = cpal::default_host();
     if let Some(target) = preferred {
-        let base_target = strip_disambiguation_suffix(target);
-        if let Ok(mut devs) = host.output_devices() {
-            if let Some(found) = devs.find(|d| {
-                d.name()
-                    .ok()
-                    .map(|n| n == target || n.eq_ignore_ascii_case(base_target))
-                    .unwrap_or(false)
-            }) {
-                return Some(found);
+        let (base_target, ordinal) = split_disambiguation_suffix(target);
+        if let Ok(devs) = host.output_devices() {
+            let mut matching: Vec<Device> = devs
+                .filter(|d| {
+                    d.name()
+                        .ok()
+                        .map(|n| n == target || n.eq_ignore_ascii_case(base_target))
+                        .unwrap_or(false)
+                })
+                .collect();
+            if let Some(n) = ordinal {
+                if n <= matching.len() {
+                    return Some(matching.swap_remove(n - 1));
+                }
+            }
+            if !matching.is_empty() {
+                return Some(matching.swap_remove(0));
             }
         }
     }
