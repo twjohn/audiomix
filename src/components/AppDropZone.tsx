@@ -1,5 +1,5 @@
 import React from "react";
-import { Headphones, Mic, X } from "lucide-react";
+import { EyeOff, Headphones, Mic, X } from "lucide-react";
 import { AppAudioSession, ChannelId } from "../types/mixer";
 
 export type DropTargetId = ChannelId | "unassigned";
@@ -15,6 +15,7 @@ interface AppDropZoneProps {
   acceptDrop: boolean;
   onStartDrag: (session: AppAudioSession, e: React.PointerEvent) => void;
   onUnassign?: (processName: string) => void;
+  onHideApp?: (processName: string) => void;
 }
 
 export const AppDropZone: React.FC<AppDropZoneProps> = ({
@@ -28,6 +29,7 @@ export const AppDropZone: React.FC<AppDropZoneProps> = ({
   acceptDrop,
   onStartDrag,
   onUnassign,
+  onHideApp,
 }) => {
   return (
     <div
@@ -112,6 +114,19 @@ export const AppDropZone: React.FC<AppDropZoneProps> = ({
                     title="Move back to Apps to be routed"
                   >
                     <X size={9} />
+                  </button>
+                )}
+                {!isCapture && dropTarget === "unassigned" && onHideApp && (
+                  <button
+                    className="app-pill-remove"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onHideApp(s.process_name);
+                    }}
+                    title={`Hide ${s.display_name} from Apps to be routed (restore in Apps & Devices)`}
+                  >
+                    <EyeOff size={9} />
                   </button>
                 )}
               </div>

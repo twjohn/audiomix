@@ -172,3 +172,37 @@ pub fn save_last_session(preset: &MixerPreset) {
         let _ = fs::write(path, json);
     }
 }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct WindowGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+fn window_state_path() -> PathBuf {
+    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("AudioMix");
+    let _ = fs::create_dir_all(&dir);
+    dir.join("window_state.json")
+}
+
+pub fn load_window_geometry() -> Option<WindowGeometry> {
+    let raw = fs::read_to_string(window_state_path()).ok()?;
+    let g: WindowGeometry = serde_json::from_str(&raw).ok()?;
+    if g.width < 900 || g.height < 600 || g.x < -4000 || g.x > 10000 || g.y < -3000 || g.y > 6000 {
+        return None;
+    }
+    Some(g)
+}
+
+pub fn save_window_geometry(g: WindowGeometry) {
+    if g.width < 900 || g.height < 600 || g.x < -4000 || g.y < -3000 {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&g) {
+        let _ = fs::write(window_state_path(), json);
+    }
+}

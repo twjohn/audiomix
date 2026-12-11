@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from "react";
-import { Power, Shield, Sliders, Sparkles } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { ArrowLeftRight, Power, RotateCcw, Shield, Sliders, Sparkles } from "lucide-react";
 import {
   CHANNEL_META,
+  ChannelId,
   ChannelState,
   CompressorConfig,
   DenoiseConfig,
@@ -23,6 +24,7 @@ interface DspPanelProps {
   onGateChange: (cfg: GateConfig) => void;
   onEqEnabledChange: (enabled: boolean) => void;
   onEqBandChange: (bandIdx: number, cfg: EqBandConfig) => void;
+  onApplyEqBands: (bands: EqBandConfig[]) => void;
   onCompressorChange: (cfg: CompressorConfig) => void;
   onLimiterChange: (cfg: LimiterConfig) => void;
 }
@@ -45,15 +47,78 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   onGateChange,
   onEqEnabledChange,
   onEqBandChange,
+  onApplyEqBands,
   onCompressorChange,
   onLimiterChange,
 }) => {
   const [selectedBand, setSelectedBand] = useState(2);
   const [grDb, setGrDb] = useState(0);
   const [gateOpen, setGateOpen] = useState(true);
+  const [, setAbVersion] = useState(0);
+
+  // Per-channel EQ A/B compare snapshots (first toggle compares current EQ against flat 0 dB)
+  const eqAbRef = useRef<
+    Partial<
+      Record<
+        ChannelId,
+        { active: "A" | "B"; slotA: EqBandConfig[]; slotB: EqBandConfig[] }
+      >
+    >
+  >({});
 
   const meta = CHANNEL_META[channel.id];
   const activeBand = channel.eq_bands[selectedBand] ?? channel.eq_bands[0];
+  const abSlot: "A" | "B" = eqAbRef.current[channel.id]?.active ?? "A";
+
+  const cloneBands = (bands: EqBandConfig[]): EqBandConfig[] =>
+    bands.map((b) => ({ ...b }));
+
+  const flattenBands = (bands: EqBandConfig[]): EqBandConfig[] =>
+    bands.map((b) => ({ ...b, gain_db: 0 }));
+
+  const handleToggleAb = () => {
+    const existing = eqAbRef.current[channel.id];
+    if (!existing) {
+      const slotA = cloneBands(channel.eq_bands);
+      const slotB = flattenBands(channel.eq_bands);
+      eqAbRef.current[channel.id] = { active: "B", slotA, slotB };
+      onApplyEqBands(slotB);
+    } else if (existing.active === "A") {
+      existing.slotA = cloneBands(channel.eq_bands);
+      existing.active = "B";
+      onApplyEqBands(cloneBands(existing.slotB));
+    } else {
+      existing.slotB = cloneBands(channel.eq_bands);
+      existing.active = "A";
+      onApplyEqBands(cloneBands(existing.slotA));
+    }
+    setAbVersion((v) => v + 1);
+  };
+
+  const handleResetEq = () => {
+    const flat = flattenBands(channel.eq_bands);
+    const existing = eqAbRef.current[channel.id];
+    if (existing) {
+      if (existing.active === "A") {
+        existing.slotA = cloneBands(flat);
+      } else {
+        existing.slotB = cloneBands(flat);
+      }
+    }
+    onApplyEqBands(flat);
+    setAbVersion((v) => v + 1);
+  };
+
+  const handleBandEdit = (bandIdx: number, cfg: EqBandConfig) => {
+    const existing = eqAbRef.current[channel.id];
+    if (existing) {
+      const target = existing.active === "A" ? existing.slotA : existing.slotB;
+      if (target[bandIdx]) {
+        target[bandIdx] = { ...cfg };
+      }
+    }
+    onEqBandChange(bandIdx, cfg);
+  };
 
   // Calm 15 Hz poll for numeric GR & Gate LED (no 60 FPS React overhead)
   useEffect(() => {
@@ -103,7 +168,17 @@ export const DspPanel: React.FC<DspPanelProps> = ({
             step={0.5}
             value={channel.input_gain_db}
             onChange={(e) => onInputGainChange(parseFloat(e.target.value))}
+            onWheel={(e) => {
+              e.preventDefault();
+              const delta = e.deltaY < 0 ? 0.5 : -0.5;
+              const next = Math.max(
+                -24,
+                Math.min(24, Math.round((channel.input_gain_db + delta) * 2) / 2)
+              );
+              onInputGainChange(next);
+            }}
             onDoubleClick={() => onInputGainChange(0)}
+            title="Scroll to fine-tune (±0.5 dB) · Double-click to reset to 0.0 dB"
           />
         </div>
 
@@ -240,7 +315,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
             gap: 8,
           }}
         >
-          <div className="dsp-module-header" style={{ gap: 8 }}>
+          <div className="dsp-module-header" style={{ gap: 6 }}>
             <Sliders size={12} color={meta.color} />
             <span>10-BAND PARAMETRIC EQ ({meta.label})</span>
             <button
@@ -248,6 +323,20 @@ export const DspPanel: React.FC<DspPanelProps> = ({
               onClick={() => onEqEnabledChange(!channel.eq_enabled)}
             >
               <Power size={10} /> {channel.eq_enabled ? "ACTIVE" : "BYPASS"}
+            </button>
+            <button
+              className={`btn small ${abSlot === "B" ? "active" : ""}`}
+              onClick={handleToggleAb}
+              title={`EQ A/B Compare (currently Slot ${abSlot} — click to toggle between two EQ curves)`}
+            >
+              <ArrowLeftRight size={10} /> {abSlot === "A" ? "A / B · A" : "A / B · B"}
+            </button>
+            <button
+              className="btn small"
+              onClick={handleResetEq}
+              title="Flatten all 10 EQ bands to 0.0 dB"
+            >
+              <RotateCcw size={10} /> Reset
             </button>
           </div>
 
@@ -266,7 +355,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
                   type="checkbox"
                   checked={activeBand.enabled}
                   onChange={(e) =>
-                    onEqBandChange(selectedBand, {
+                    handleBandEdit(selectedBand, {
                       ...activeBand,
                       enabled: e.target.checked,
                     })
@@ -301,7 +390,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
           accentColor={meta.color}
           selectedBand={selectedBand}
           onSelectBand={setSelectedBand}
-          onChangeBand={onEqBandChange}
+          onChangeBand={handleBandEdit}
         />
 
         <div className="eq-band-bar">

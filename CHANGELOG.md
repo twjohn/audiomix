@@ -20,6 +20,15 @@ All notable changes to **AudioMix** are documented in this file.
 - **Post-Fader / Post-Mute Windows Session VU Meters:** Scaled per-session `IAudioMeterInformation` peaks by each session's `ISimpleAudioVolume` (returning `0.0` when muted) so channel VU meters accurately reflect mute and fader attenuation.
 
 ### Added
+- **Smarter System Tray Menu & Dynamic Muted-Mic Tray Icon:**
+  - Added **Output Device** and **Presets** submenus directly to the Windows system tray right-click menu with `✓` checkmarks for the active playback device and active preset, updating both Windows routing and the open UI (`mixer://preset-changed`) live.
+  - Added a dynamic tray icon & tooltip indicator that composites a high-contrast crimson badge with a white mute slash onto the bottom-right corner of the tray icon whenever the microphone is muted (synced with UI toggles, tray toggles, Windows hardware mute, and SteelSeries Alias physical button taps).
+- **Console UI Polish & Persistence:**
+  - Added **mouse-wheel fine control** across all channel faders (`MIX`/`PERS`/`STRM`), Master Bus faders (`PERSONAL`/`STREAM`), Pan sliders, ChatMix crossfader, and Input Gain slider.
+  - Added **EQ A/B Compare** (per-channel dual-slot toggle, comparing against a flat curve on first toggle) and one-click **Reset** (flatten to `0.0 dB`) buttons in the 10-band Parametric EQ header.
+  - Added **Remember Window Size & Position** (`%APPDATA%\AudioMix\window_state.json`) across restarts, with off-screen monitor clamping.
+  - Made the per-channel **`Gen:`** test signal dropdown hideable (hidden by default unless a test signal is active, toggleable via `Test Gen: ON/OFF` in `Apps & Devices`).
+  - Added **Hide/Ignore Background Apps** (`hidden_apps`) with an inline hover `EyeOff` button on unassigned pills in `Apps to be routed` and one-click restore chips in `Apps & Devices`.
 - **Two-Way SteelSeries Alias USB HID Hardware Mute & Red-"X" LED Sync (`alias_hid.rs`):**
   - Added direct USB HID control (`VID 0x1038`, `PID 0x1B04`, `UsagePage 0xFFC0`, 65-byte Output Report `[0x00, 0x23, 0x01/0x00, ...]`) wired into `set_hardware_mic_mute` so muting/unmuting in AudioMix (or from the tray menu) toggles both Windows `IAudioEndpointVolume` and the physical red "X" LED + hardware capsule mute on the SteelSeries Alias.
   - Added zero-CPU background HID event listener (`UsagePage 0xFFC1`, `[0x00, 0x23, 0x01/0x00, ...]`) with automatic USB hot-plug reconnect so tapping the physical mute touch-button on the SteelSeries Alias immediately updates Windows mute and AudioMix's `MIC` / `MUTED` UI state.

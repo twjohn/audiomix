@@ -84,6 +84,8 @@ export interface MixerPreset {
   stream_output_device: string | null;
   channels: ChannelState[];
   app_routes: AppRouteEntry[];
+  hidden_apps: string[];
+  show_test_gen: boolean;
 }
 
 export interface ChannelMeter {

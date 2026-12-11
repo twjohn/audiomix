@@ -29,6 +29,7 @@ interface ChannelStripProps {
   channel: ChannelState;
   channelIndex: number;
   streamerMode: boolean;
+  showTestGen: boolean;
   selected: boolean;
   assignedSessions: AppAudioSession[];
   isDraggingAny: boolean;
@@ -58,6 +59,7 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
   channel,
   channelIndex,
   streamerMode,
+  showTestGen,
   selected,
   assignedSessions,
   isDraggingAny,
@@ -113,28 +115,30 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
           </div>
         </div>
 
-        {/* Compact Test Signal Gen selector in header */}
-        <div
-          className="header-testgen"
-          onClick={(e) => e.stopPropagation()}
-          title="Built-in DSP test signal generator"
-        >
-          <Waves
-            size={11}
-            color={channel.test_signal !== "off" ? meta.color : "#64748b"}
-          />
-          <select
-            value={channel.test_signal}
-            onChange={(e) =>
-              onTestSignalChange(e.target.value as TestSignalType)
-            }
+        {/* Compact Test Signal Gen selector in header (hidden unless enabled or active) */}
+        {(showTestGen || channel.test_signal !== "off") && (
+          <div
+            className="header-testgen"
+            onClick={(e) => e.stopPropagation()}
+            title="Built-in DSP test signal generator"
           >
-            <option value="off">Gen: Off</option>
-            <option value="sine440">440Hz</option>
-            <option value="pink_noise">Pink</option>
-            <option value="chord">Chord</option>
-          </select>
-        </div>
+            <Waves
+              size={11}
+              color={channel.test_signal !== "off" ? meta.color : "#64748b"}
+            />
+            <select
+              value={channel.test_signal}
+              onChange={(e) =>
+                onTestSignalChange(e.target.value as TestSignalType)
+              }
+            >
+              <option value="off">Gen: Off</option>
+              <option value="sine440">440Hz</option>
+              <option value="pink_noise">Pink</option>
+              <option value="chord">Chord</option>
+            </select>
+          </div>
+        )}
       </div>
 
       {/* Per-Channel Audio Device Selector + Playback Link-All Toggle */}
@@ -233,9 +237,18 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
               onChange={(e) =>
                 onFaderChange("personal", parseFloat(e.target.value))
               }
+              onWheel={(e) => {
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 0.025 : -0.025;
+                const next = Math.max(
+                  0,
+                  Math.min(1, Math.round((channel.personal_fader + delta) * 200) / 200)
+                );
+                onFaderChange("personal", next);
+              }}
               onDoubleClick={() => onFaderChange("personal", 0.75)}
               className="vertical-fader"
-              title="Double-click to reset to 0.0 dB"
+              title="Scroll to fine-tune · Double-click to reset to 0.0 dB"
             />
           </div>
           <span className="fader-readout">{formatDb(personalDb)}</span>
@@ -269,9 +282,18 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
                 onChange={(e) =>
                   onFaderChange("stream", parseFloat(e.target.value))
                 }
+                onWheel={(e) => {
+                  e.preventDefault();
+                  const delta = e.deltaY < 0 ? 0.025 : -0.025;
+                  const next = Math.max(
+                    0,
+                    Math.min(1, Math.round((channel.stream_fader + delta) * 200) / 200)
+                  );
+                  onFaderChange("stream", next);
+                }}
                 onDoubleClick={() => onFaderChange("stream", 0.75)}
                 className="vertical-fader stream-fader"
-                title="Double-click to reset Stream fader to 0.0 dB"
+                title="Scroll to fine-tune · Double-click to reset Stream fader to 0.0 dB"
               />
             </div>
             <span className="fader-readout">{formatDb(streamDb)}</span>
@@ -289,8 +311,17 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
           step={0.02}
           value={channel.pan}
           onChange={(e) => onPanChange(parseFloat(e.target.value))}
+          onWheel={(e) => {
+            e.preventDefault();
+            const delta = e.deltaY < 0 ? 0.05 : -0.05;
+            const next = Math.max(
+              -1,
+              Math.min(1, Math.round((channel.pan + delta) * 100) / 100)
+            );
+            onPanChange(next);
+          }}
           onDoubleClick={() => onPanChange(0)}
-          title={`Pan: ${channel.pan === 0 ? "Center" : channel.pan < 0 ? `L ${Math.round(-channel.pan * 100)}%` : `R ${Math.round(channel.pan * 100)}%`} (double-click to center)`}
+          title={`Pan: ${channel.pan === 0 ? "Center" : channel.pan < 0 ? `L ${Math.round(-channel.pan * 100)}%` : `R ${Math.round(channel.pan * 100)}%`} (scroll to nudge · double-click to center)`}
         />
         <span>R</span>
       </div>

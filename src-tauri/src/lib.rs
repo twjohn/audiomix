@@ -28,9 +28,10 @@ use audio_engine::wasapi_sessions::{
 use audio_engine::{would_create_feedback_loop, EngineHandle};
 use ringbuf::traits::Consumer;
 use ringbuf::HeapCons;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
 
 use crate::audio_host::{enumerate_devices, AudioDeviceList, AudioSupervisor, StreamMeta};
 use crate::autostart::{
@@ -38,7 +39,8 @@ use crate::autostart::{
 };
 use crate::presets::{
     delete_user_preset, list_all_presets, load_last_session, load_preset_by_name,
-    save_last_session, save_user_preset, PresetSummary,
+    load_window_geometry, save_last_session, save_user_preset, save_window_geometry,
+    PresetSummary, WindowGeometry,
 };
 use crate::sonar_import::{
     apply_sonar_dsp_json, build_imported_preset, list_sonar_configs_for_channel,
@@ -53,6 +55,8 @@ struct MixerRuntime {
     stream_meta: StreamMeta,
     routes: HashMap<String, ChannelId>,
     applied_pid_devices: HashMap<u32, Option<String>>,
+    tray_dev_names: Vec<String>,
+    tray_preset_names: Vec<String>,
     sessions_dirty: bool,
     mic_vol_dirty: bool,
     preset_dirty: bool,
@@ -336,6 +340,7 @@ fn get_mic_hardware_status(state: State<'_, AppState>) -> HardwareMicStatus {
 
 #[tauri::command]
 fn set_mic_hardware_mute(
+    app: AppHandle,
     state: State<'_, AppState>,
     muted: bool,
 ) -> Result<HardwareMicStatus, String> {
@@ -352,7 +357,9 @@ fn set_mic_hardware_mute(
             .input_device
             .clone()
     };
-    set_hardware_mic_mute(mic_dev.as_deref(), muted)
+    let status = set_hardware_mic_mute(mic_dev.as_deref(), muted)?;
+    refresh_tray_ui(&app, Some(status.muted));
+    Ok(status)
 }
 
 #[tauri::command]
@@ -564,6 +571,7 @@ fn set_channel_input_device(
 
 #[tauri::command]
 fn set_channel_output_device(
+    app: AppHandle,
     state: State<'_, AppState>,
     channel: ChannelId,
     device: Option<String>,
@@ -618,6 +626,7 @@ fn set_channel_output_device(
     }
 
     state.rebuild_audio();
+    refresh_tray_ui(&app, None);
     Ok(updated)
 }
 
@@ -728,18 +737,19 @@ fn list_presets() -> Vec<PresetSummary> {
     list_all_presets()
 }
 
-#[tauri::command]
-fn apply_preset(state: State<'_, AppState>, name: String) -> Result<MixerPreset, String> {
-    let loaded = load_preset_by_name(&name)?;
+fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, String> {
+    let loaded = load_preset_by_name(name)?;
     let (preset_copy, needs_audio_rebuild) = {
         let mut rt = state.runtime.lock().unwrap();
-        // Preserve active device bindings AND custom app routes while applying DSP/fader preset
+        // Preserve active device bindings, custom app routes, hidden apps, and UI prefs
         let prev_mic_capture =
             !rt.preset.channels[ChannelId::Mic.index()].personal_mute || rt.preset.streamer_mode;
         let link_outs = rt.preset.link_output_devices;
         let personal_dev = rt.preset.personal_output_device.clone();
         let stream_dev = rt.preset.stream_output_device.clone();
         let existing_routes = rt.preset.app_routes.clone();
+        let existing_hidden = rt.preset.hidden_apps.clone();
+        let show_test_gen = rt.preset.show_test_gen;
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -750,6 +760,8 @@ fn apply_preset(state: State<'_, AppState>, name: String) -> Result<MixerPreset,
         rt.preset.personal_output_device = personal_dev;
         rt.preset.stream_output_device = stream_dev;
         rt.preset.app_routes = existing_routes;
+        rt.preset.hidden_apps = existing_hidden;
+        rt.preset.show_test_gen = show_test_gen;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -772,16 +784,64 @@ fn apply_preset(state: State<'_, AppState>, name: String) -> Result<MixerPreset,
 }
 
 #[tauri::command]
-fn save_preset(state: State<'_, AppState>, name: String) -> Result<PresetSummary, String> {
-    let mut rt = state.runtime.lock().unwrap();
-    rt.preset.name = name;
-    save_last_session(&rt.preset);
-    save_user_preset(rt.preset.clone())
+fn apply_preset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<MixerPreset, String> {
+    let preset_copy = apply_preset_by_name(&state, &name)?;
+    refresh_tray_ui(&app, None);
+    Ok(preset_copy)
 }
 
 #[tauri::command]
-fn delete_preset(name: String) -> Result<(), String> {
-    delete_user_preset(&name)
+fn save_preset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<PresetSummary, String> {
+    let summary = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.preset.name = name;
+        save_last_session(&rt.preset);
+        save_user_preset(rt.preset.clone())?
+    };
+    refresh_tray_ui(&app, None);
+    Ok(summary)
+}
+
+#[tauri::command]
+fn delete_preset(app: AppHandle, name: String) -> Result<(), String> {
+    delete_user_preset(&name)?;
+    refresh_tray_ui(&app, None);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_app_hidden(
+    state: State<'_, AppState>,
+    process_name: String,
+    hidden: bool,
+) -> MixerPreset {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset
+        .hidden_apps
+        .retain(|h| !h.eq_ignore_ascii_case(&process_name));
+    if hidden {
+        rt.preset.hidden_apps.push(process_name);
+    }
+    let copy = rt.preset.clone();
+    save_last_session(&copy);
+    copy
+}
+
+#[tauri::command]
+fn set_show_test_gen(state: State<'_, AppState>, show: bool) -> MixerPreset {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset.show_test_gen = show;
+    let copy = rt.preset.clone();
+    save_last_session(&copy);
+    copy
 }
 
 #[tauri::command]
@@ -803,6 +863,8 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         let personal_dev = rt.preset.personal_output_device.clone();
         let stream_dev = rt.preset.stream_output_device.clone();
         let existing_routes = rt.preset.app_routes.clone();
+        let existing_hidden = rt.preset.hidden_apps.clone();
+        let show_test_gen = rt.preset.show_test_gen;
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -815,6 +877,10 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         if rt.preset.app_routes.is_empty() {
             rt.preset.app_routes = existing_routes;
         }
+        if rt.preset.hidden_apps.is_empty() {
+            rt.preset.hidden_apps = existing_hidden;
+        }
+        rt.preset.show_test_gen = show_test_gen;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -1048,7 +1114,9 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 let status = get_hardware_mic_status(mic_dev.as_deref());
                 if last_mic_muted != Some(status.muted) {
                     last_mic_muted = Some(status.muted);
+                    let muted_flag = status.muted;
                     let _ = app.emit("mixer://mic-hw-status", status);
+                    refresh_tray_ui(&app, Some(muted_flag));
                 }
             }
 
@@ -1151,10 +1219,224 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 }
                 if devices_changed {
                     let _ = app.emit("mixer://devices-changed", ());
+                    refresh_tray_ui(&app, None);
                 }
             }
         }
     });
+}
+
+/// Composite a high-contrast crimson badge with a white mute slash onto the bottom-right corner
+/// of the app icon so muted mic state is visible at a glance in the Windows system tray.
+fn make_muted_tray_icon(base: &Image<'_>) -> Image<'static> {
+    let w = base.width();
+    let h = base.height();
+    let mut rgba = base.rgba().to_vec();
+    let wf = w as f32;
+    let hf = h as f32;
+    let cx = wf * 0.71;
+    let cy = hf * 0.71;
+    let r_outer = wf.min(hf) * 0.29;
+    let r_inner = r_outer * 0.80;
+
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist <= r_outer {
+                let idx = ((y * w + x) * 4) as usize;
+                if idx + 3 >= rgba.len() {
+                    continue;
+                }
+                if dist > r_inner {
+                    // Crisp dark outline ring for contrast on both light and dark taskbars
+                    rgba[idx] = 11;
+                    rgba[idx + 1] = 14;
+                    rgba[idx + 2] = 20;
+                    rgba[idx + 3] = 255;
+                } else {
+                    // Diagonal white mute slash across the red circle
+                    let on_slash = (dx - dy).abs() < (r_inner * 0.26)
+                        && dx.abs() < (r_inner * 0.62)
+                        && dy.abs() < (r_inner * 0.62);
+                    if on_slash {
+                        rgba[idx] = 255;
+                        rgba[idx + 1] = 255;
+                        rgba[idx + 2] = 255;
+                        rgba[idx + 3] = 255;
+                    } else {
+                        rgba[idx] = 239;
+                        rgba[idx + 1] = 68;
+                        rgba[idx + 2] = 68;
+                        rgba[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+    Image::new_owned(rgba, w, h)
+}
+
+fn build_tray_menu(
+    app: &AppHandle,
+    mic_muted: bool,
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let eps = list_active_render_endpoints();
+    let presets = list_all_presets();
+    let (active_dev, active_preset) = if let Some(state) = app.try_state::<AppState>() {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.tray_dev_names = eps.iter().map(|e| e.display_name.clone()).collect();
+        rt.tray_preset_names = presets.iter().map(|p| p.name.clone()).collect();
+        (
+            rt.preset.personal_output_device.clone(),
+            rt.preset.name.clone(),
+        )
+    } else {
+        (None, String::new())
+    };
+
+    let open_item = MenuItem::with_id(app, "tray_open", "Open AudioMix", true, None::<&str>)?;
+    let mic_label = if mic_muted {
+        "Unmute Microphone (MUTED)"
+    } else {
+        "Mute Microphone"
+    };
+    let mic_item = MenuItem::with_id(app, "tray_mic_mute", mic_label, true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+
+    let mut dev_items: Vec<MenuItem<tauri::Wry>> = Vec::with_capacity(eps.len());
+    for (i, ep) in eps.iter().enumerate() {
+        let is_selected = active_dev
+            .as_deref()
+            .map(|d| d.eq_ignore_ascii_case(&ep.display_name))
+            .unwrap_or(ep.is_default);
+        let label = if is_selected {
+            format!("✓ {}", ep.display_name)
+        } else {
+            format!("   {}", ep.display_name)
+        };
+        dev_items.push(MenuItem::with_id(
+            app,
+            format!("tray_dev::{i}"),
+            label,
+            true,
+            None::<&str>,
+        )?);
+    }
+    let dev_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = dev_items
+        .iter()
+        .map(|it| it as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+        .collect();
+    let dev_submenu = Submenu::with_id_and_items(
+        app,
+        "tray_sub_devices",
+        "Output Device",
+        true,
+        &dev_refs,
+    )?;
+
+    let mut preset_items: Vec<MenuItem<tauri::Wry>> = Vec::with_capacity(presets.len());
+    for (i, p) in presets.iter().enumerate() {
+        let is_selected = p.name.eq_ignore_ascii_case(&active_preset);
+        let label = if is_selected {
+            format!("✓ {}", p.name)
+        } else {
+            format!("   {}", p.name)
+        };
+        preset_items.push(MenuItem::with_id(
+            app,
+            format!("tray_preset::{i}"),
+            label,
+            true,
+            None::<&str>,
+        )?);
+    }
+    let preset_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = preset_items
+        .iter()
+        .map(|it| it as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+        .collect();
+    let preset_submenu = Submenu::with_id_and_items(
+        app,
+        "tray_sub_presets",
+        "Presets",
+        true,
+        &preset_refs,
+    )?;
+
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "tray_quit", "Quit AudioMix", true, None::<&str>)?;
+
+    Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &mic_item,
+            &sep1,
+            &dev_submenu,
+            &preset_submenu,
+            &sep2,
+            &quit_item,
+        ],
+    )
+}
+
+fn refresh_tray_ui(app: &AppHandle, mic_muted_override: Option<bool>) {
+    let Some(tray) = app.tray_by_id("audiomix-tray") else {
+        return;
+    };
+    let mic_muted = mic_muted_override.unwrap_or_else(|| {
+        if let Some(state) = app.try_state::<AppState>() {
+            let mic_dev = state.runtime.lock().unwrap().preset.channels[ChannelId::Mic.index()]
+                .input_device
+                .clone();
+            get_hardware_mic_status(mic_dev.as_deref()).muted
+        } else {
+            false
+        }
+    });
+
+    if let Ok(menu) = build_tray_menu(app, mic_muted) {
+        let _ = tray.set_menu(Some(menu));
+    }
+    if let Some(base_icon) = app.default_window_icon() {
+        let icon = if mic_muted {
+            make_muted_tray_icon(base_icon)
+        } else {
+            base_icon.clone().to_owned()
+        };
+        let _ = tray.set_icon(Some(icon));
+    }
+    let tip = if mic_muted {
+        "AudioMix — MIC MUTED"
+    } else {
+        "AudioMix — Mic Live"
+    };
+    let _ = tray.set_tooltip(Some(tip));
+}
+
+fn capture_and_save_window_geometry(window: &tauri::Window) {
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    if maximized {
+        // Keep last normal bounds while updating maximized flag if possible
+        if let Some(mut prev) = load_window_geometry() {
+            prev.maximized = true;
+            save_window_geometry(prev);
+            return;
+        }
+    }
+    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
+        save_window_geometry(WindowGeometry {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+            maximized,
+        });
+    }
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -1189,6 +1471,8 @@ pub fn run() {
         stream_meta,
         routes,
         applied_pid_devices: HashMap::new(),
+        tray_dev_names: Vec::new(),
+        tray_preset_names: Vec::new(),
         sessions_dirty: true,
         mic_vol_dirty: false,
         preset_dirty: false,
@@ -1199,33 +1483,52 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState { runtime, meter_rx })
         .setup(move |app| {
-            // Hide main window immediately when launched at Windows boot with `--minimized`
-            if start_minimized {
-                if let Some(win) = app.get_webview_window("main") {
+            // Restore remembered window size & position before showing (or hide if `--minimized`)
+            if let Some(win) = app.get_webview_window("main") {
+                if let Some(g) = load_window_geometry() {
+                    let _ = win.set_size(PhysicalSize::new(g.width, g.height));
+                    let _ = win.set_position(PhysicalPosition::new(g.x, g.y));
+                    if g.maximized && !start_minimized {
+                        let _ = win.maximize();
+                    }
+                }
+                if start_minimized {
                     let _ = win.hide();
                 }
             }
 
-            // Build Windows System Tray icon & context menu
-            let open_item = MenuItem::with_id(app, "tray_open", "Open AudioMix", true, None::<&str>)?;
-            let mic_item = MenuItem::with_id(
-                app,
-                "tray_mic_mute",
-                "Toggle Microphone Mute",
-                true,
-                None::<&str>,
-            )?;
-            let sep = PredefinedMenuItem::separator(app)?;
-            let quit_item = MenuItem::with_id(app, "tray_quit", "Quit AudioMix", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &mic_item, &sep, &quit_item])?;
+            // Determine initial hardware mic mute state and align physical Alias red-"X" LED
+            let initial_mic_muted = if let Some(state) = app.try_state::<AppState>() {
+                let mic_dev = state.runtime.lock().unwrap().preset.channels[ChannelId::Mic.index()]
+                    .input_device
+                    .clone();
+                let init_status = get_hardware_mic_status(mic_dev.as_deref());
+                if init_status.available
+                    && init_status.device_name.to_ascii_lowercase().contains("alias")
+                {
+                    let _ = set_alias_hardware_mute(init_status.muted);
+                }
+                init_status.muted
+            } else {
+                false
+            };
+
+            // Build Windows System Tray icon & dynamic context menu (Output Device + Presets submenus)
+            let menu = build_tray_menu(app.handle(), initial_mic_muted)?;
 
             let mut tray_builder = TrayIconBuilder::with_id("audiomix-tray")
                 .menu(&menu)
-                .tooltip("AudioMix — Running in background")
+                .tooltip(if initial_mic_muted {
+                    "AudioMix — MIC MUTED"
+                } else {
+                    "AudioMix — Mic Live"
+                })
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "tray_open" => show_main_window(app),
-                    "tray_mic_mute" => {
+                .on_menu_event(|app, event| {
+                    let id = event.id.as_ref();
+                    if id == "tray_open" {
+                        show_main_window(app);
+                    } else if id == "tray_mic_mute" {
                         if let Some(state) = app.try_state::<AppState>() {
                             let mic_dev = {
                                 let rt = state.runtime.lock().unwrap();
@@ -1247,18 +1550,81 @@ pub fn run() {
                                         muted: updated.muted,
                                     });
                                 }
+                                let muted_flag = updated.muted;
                                 let _ = app.emit("mixer://mic-hw-status", updated);
+                                refresh_tray_ui(app, Some(muted_flag));
                             }
                         }
-                    }
-                    "tray_quit" => {
+                    } else if let Some(idx_str) = id.strip_prefix("tray_dev::") {
+                        if let (Ok(idx), Some(state)) =
+                            (idx_str.parse::<usize>(), app.try_state::<AppState>())
+                        {
+                            let chosen = {
+                                let rt = state.runtime.lock().unwrap();
+                                rt.tray_dev_names.get(idx).cloned()
+                            };
+                            if let Some(dev_name) = chosen {
+                                let (routes, targets, ch_outputs) = {
+                                    let mut rt = state.runtime.lock().unwrap();
+                                    rt.preset.link_output_devices = true;
+                                    rt.preset.personal_output_device = Some(dev_name.clone());
+                                    for ch_id in [
+                                        ChannelId::Game,
+                                        ChannelId::Chat,
+                                        ChannelId::Media,
+                                        ChannelId::Aux,
+                                    ] {
+                                        rt.preset.channels[ch_id.index()].output_device =
+                                            Some(dev_name.clone());
+                                    }
+                                    save_last_session(&rt.preset);
+                                    (
+                                        rt.routes.clone(),
+                                        rt.compute_session_targets(),
+                                        rt.channel_effective_outputs(),
+                                    )
+                                };
+                                let _ = set_system_default_render_device(&dev_name);
+                                let sessions = enumerate_and_sync(&routes, Some(&targets));
+                                {
+                                    let mut rt = state.runtime.lock().unwrap();
+                                    sync_windows_app_endpoints(
+                                        &sessions,
+                                        &ch_outputs,
+                                        &mut rt.applied_pid_devices,
+                                        true,
+                                    );
+                                }
+                                state.rebuild_audio();
+                                let _ = app.emit("mixer://devices-changed", ());
+                                refresh_tray_ui(app, None);
+                            }
+                        }
+                    } else if let Some(idx_str) = id.strip_prefix("tray_preset::") {
+                        if let (Ok(idx), Some(state)) =
+                            (idx_str.parse::<usize>(), app.try_state::<AppState>())
+                        {
+                            let chosen = {
+                                let rt = state.runtime.lock().unwrap();
+                                rt.tray_preset_names.get(idx).cloned()
+                            };
+                            if let Some(preset_name) = chosen {
+                                if let Ok(updated) = apply_preset_by_name(&state, &preset_name) {
+                                    let _ = app.emit("mixer://preset-changed", updated);
+                                    refresh_tray_ui(app, None);
+                                }
+                            }
+                        }
+                    } else if id == "tray_quit" {
+                        if let Some(win) = app.get_webview_window("main") {
+                            capture_and_save_window_geometry(&win.as_ref().window());
+                        }
                         if let Some(state) = app.try_state::<AppState>() {
                             let p = state.runtime.lock().unwrap().preset.clone();
                             save_last_session(&p);
                         }
                         app.exit(0);
                     }
-                    _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -1272,7 +1638,12 @@ pub fn run() {
                 });
 
             if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
+                let start_icon = if initial_mic_muted {
+                    make_muted_tray_icon(icon)
+                } else {
+                    icon.clone().to_owned()
+                };
+                tray_builder = tray_builder.icon(start_icon);
             }
             let _ = tray_builder.build(app)?;
 
@@ -1281,18 +1652,6 @@ pub fn run() {
             spawn_focus_listener(move || {
                 show_main_window(&focus_handle);
             });
-            // Align physical SteelSeries Alias red-"X" LED with Windows mic mute state once on launch
-            if let Some(state) = app.try_state::<AppState>() {
-                let mic_dev = state.runtime.lock().unwrap().preset.channels[ChannelId::Mic.index()]
-                    .input_device
-                    .clone();
-                let init_status = get_hardware_mic_status(mic_dev.as_deref());
-                if init_status.available
-                    && init_status.device_name.to_ascii_lowercase().contains("alias")
-                {
-                    let _ = set_alias_hardware_mute(init_status.muted);
-                }
-            }
             let alias_handle = app.handle().clone();
             spawn_alias_mute_listener(move |muted| {
                 let Some(state) = alias_handle.try_state::<AppState>() else {
@@ -1311,23 +1670,32 @@ pub fn run() {
                         .clone()
                 };
                 if let Ok(updated) = set_windows_mic_mute_only(mic_dev.as_deref(), muted) {
+                    let muted_flag = updated.muted;
                     let _ = alias_handle.emit("mixer://mic-hw-status", updated);
+                    refresh_tray_ui(&alias_handle, Some(muted_flag));
                 }
             });
             Ok(())
         })
-        .on_window_event(|window, event| {
-            // Clicking window Close (X) minimizes AudioMix to the system tray instead of quitting
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            // Clicking window Close (X) saves window geometry and minimizes to system tray
+            WindowEvent::CloseRequested { api, .. } => {
+                capture_and_save_window_geometry(window);
                 api.prevent_close();
                 let _ = window.hide();
             }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                capture_and_save_window_geometry(window);
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_mixer_state,
             list_audio_devices,
             list_app_sessions,
             set_app_route,
+            set_app_hidden,
+            set_show_test_gen,
             set_channel_input_gain,
             set_channel_fader,
             set_channel_mute,

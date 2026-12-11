@@ -356,6 +356,12 @@ pub struct MixerPreset {
     pub channels: [ChannelState; NUM_CHANNELS],
     #[serde(default)]
     pub app_routes: Vec<AppRouteEntry>,
+    /// Process names hidden from the "Apps to be routed" tray (case-insensitive).
+    #[serde(default)]
+    pub hidden_apps: Vec<String>,
+    /// Whether the built-in DSP Test Signal Generator dropdown is shown on channel headers.
+    #[serde(default)]
+    pub show_test_gen: bool,
 }
 
 impl Default for MixerPreset {
@@ -401,6 +407,8 @@ impl Default for MixerPreset {
                     channel: ChannelId::Aux,
                 },
             ],
+            hidden_apps: Vec::new(),
+            show_test_gen: false,
         }
     }
 }

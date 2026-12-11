@@ -1,5 +1,5 @@
 import React from "react";
-import { Cable, Headphones, Link2, Radio, RefreshCw, Unlink, X } from "lucide-react";
+import { Cable, Eye, EyeOff, Headphones, Link2, Radio, RefreshCw, Unlink, Waves, X } from "lucide-react";
 import {
   AppAudioSession,
   AudioDeviceList,
@@ -21,6 +21,8 @@ interface AppRouterModalProps {
   onSetChannelOutputDevice: (channel: ChannelId, device: string | null) => void;
   onToggleLinkOutputs: () => void;
   onSetChannelInputDevice: (channel: ChannelId, device: string | null) => void;
+  onSetAppHidden: (processName: string, hidden: boolean) => void;
+  onToggleShowTestGen: () => void;
 }
 
 const APP_CHANNELS: ChannelId[] = ["game", "chat", "media", "aux"];
@@ -36,7 +38,10 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onSetChannelOutputDevice,
   onToggleLinkOutputs,
   onSetChannelInputDevice,
+  onSetAppHidden,
+  onToggleShowTestGen,
 }) => {
+  const hiddenSet = new Set(preset.hidden_apps.map((h) => h.toLowerCase()));
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
@@ -48,6 +53,13 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
             </span>
           </div>
           <div style={{ display: "flex", gap: 8 }}>
+            <button
+              className={`btn small ${preset.show_test_gen ? "active" : ""}`}
+              onClick={onToggleShowTestGen}
+              title="Show or hide the built-in DSP test signal generator dropdown on mixer channel headers"
+            >
+              <Waves size={12} /> Test Gen: {preset.show_test_gen ? "ON" : "OFF"}
+            </button>
             <button className="btn small" onClick={onRefresh}>
               <RefreshCw size={12} /> Refresh
             </button>
@@ -245,30 +257,54 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                             MIC (CAPTURE)
                           </span>
                         ) : (
-                          APP_CHANNELS.map((chId) => {
-                            const active = s.assigned_channel === chId;
-                            const col = CHANNEL_META[chId].color;
-                            return (
-                              <button
-                                key={chId}
-                                className="btn small"
-                                style={
-                                  active
-                                    ? {
-                                        background: `${col}26`,
-                                        borderColor: col,
-                                        color: col,
-                                      }
-                                    : undefined
-                                }
-                                onClick={() =>
-                                  onAssignApp(s.process_name, active ? null : chId)
-                                }
-                              >
-                                {CHANNEL_META[chId].label}
-                              </button>
-                            );
-                          })
+                          <>
+                            {APP_CHANNELS.map((chId) => {
+                              const active = s.assigned_channel === chId;
+                              const col = CHANNEL_META[chId].color;
+                              return (
+                                <button
+                                  key={chId}
+                                  className="btn small"
+                                  style={
+                                    active
+                                      ? {
+                                          background: `${col}26`,
+                                          borderColor: col,
+                                          color: col,
+                                        }
+                                      : undefined
+                                  }
+                                  onClick={() =>
+                                    onAssignApp(s.process_name, active ? null : chId)
+                                  }
+                                >
+                                  {CHANNEL_META[chId].label}
+                                </button>
+                              );
+                            })}
+                            <button
+                              className={`btn small ${
+                                hiddenSet.has(s.process_name.toLowerCase()) ? "active" : ""
+                              }`}
+                              onClick={() =>
+                                onSetAppHidden(
+                                  s.process_name,
+                                  !hiddenSet.has(s.process_name.toLowerCase())
+                                )
+                              }
+                              title={
+                                hiddenSet.has(s.process_name.toLowerCase())
+                                  ? "Unhide app in Apps to be routed"
+                                  : "Hide app from Apps to be routed"
+                              }
+                            >
+                              {hiddenSet.has(s.process_name.toLowerCase()) ? (
+                                <Eye size={11} />
+                              ) : (
+                                <EyeOff size={11} />
+                              )}
+                            </button>
+                          </>
                         )}
                       </div>
                   </div>
@@ -276,6 +312,29 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
               </div>
             )}
           </div>
+
+          {preset.hidden_apps.length > 0 && (
+            <div>
+              <div className="dsp-module-header" style={{ marginBottom: 8 }}>
+                <span>Hidden Apps (Excluded from "Apps to be routed")</span>
+                <span style={{ fontSize: 10, color: "#64748b", textTransform: "none" }}>
+                  Click an app to restore it to the unassigned tray
+                </span>
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {preset.hidden_apps.map((proc) => (
+                  <button
+                    key={proc}
+                    className="btn small"
+                    onClick={() => onSetAppHidden(proc, false)}
+                    title={`Restore ${proc} to Apps to be routed`}
+                  >
+                    <Eye size={11} /> {proc}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

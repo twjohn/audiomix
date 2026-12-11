@@ -22,9 +22,9 @@ A Sonar-style desktop digital audio mixer built with a **lock-free, zero-allocat
   - **Adaptive ASRC & Feedback Prevention:** Shared Mode streams via `cpal` with adaptive sample-rate conversion (`AdaptiveInputConsumer`), hot-plug recovery, and audio feedback-loop blocking.
 - **60 FPS Live Metering & Interactive 10-Band EQ:**
   - HTML5 `<canvas>` stereo VU/RMS + peak-hold meters combining real-time DSP meters with a 30 Hz non-RT Windows WASAPI stereo peak sampler (`IAudioMeterInformation::GetChannelsPeakValues`) so routed apps, Master Bus, and Mic stay live at 60 FPS.
-  - Interactive 20 Hz–20 kHz logarithmic 10-band Parametric EQ curve with draggable nodes (drag for freq/gain, scroll wheel for Q).
+  - Interactive 20 Hz–20 kHz logarithmic 10-band Parametric EQ curve with draggable nodes (drag for freq/gain, scroll wheel for Q), per-channel **A/B Compare**, and one-click **Reset** to flat `0.0 dB`.
 - **SteelSeries GG (Sonar) Importer & Library Browser:** Read-only SQLite import of your active Sonar channels, 10-band EQs, Noise Gate, Compressor, ClearCast/RNNoise settings, and 400+ Sonar game/voice presets from `C:\ProgramData\SteelSeries\GG\apps\sonar\db\database.db`.
-- **Background Tray & Windows Startup:** Minimizes to the Windows system tray on close, prevents duplicate instances, supports `--minimized` launch on Windows boot (`Boot: ON/OFF` toggle via `HKCU\...\Run`), and auto-saves `_last_session.json`.
+- **Smarter System Tray, Window Persistence & Windows Startup:** Minimizes to the Windows system tray on close with right-click **Output Device** and **Presets** submenus, a live red muted-mic tray icon badge, remembered window size & position (`window_state.json`), single-instance relaunch restore, `--minimized` launch on Windows boot (`Boot: ON/OFF`), and auto-saved `_last_session.json`.
 - **Versioned JSON Presets:** Built-in factory profiles (`Studio Default`, `FPS Footsteps`, `Broadcast Voice`, `Late Night Mode`) plus Save, Delete, Export, and Import JSON.
 
 ## Running & Building
@@ -43,6 +43,6 @@ cargo build --release -p audiomix --features custom-protocol
 
 ## Quick Tips
 
-- **Double-click** any channel fader, master fader, pan slider, input gain, or ChatMix slider to snap back to unity (`0.0 dB` / center).
-- **Drag any app pill** between `Apps to be routed` and `GAME`, `CHAT`, `MEDIA`, or `AUX` trays to route its live volume, Input Gain, Pan, Mute, Solo, and ChatMix immediately.
-- Use the **`Gen:`** test signal dropdown (`440Hz`, `Pink`, `Chord`) with **`MON`** on `MIC` to audition RNNoise suppression, Noise Gate threshold, 10-band EQ, and compression.
+- **Scroll wheel** over any channel fader, master fader, pan slider, ChatMix slider, or Input Gain slider to nudge values precisely; **double-click** to snap back to unity (`0.0 dB` / center).
+- **Drag any app pill** between `Apps to be routed` and `GAME`, `CHAT`, `MEDIA`, or `AUX` trays to route its live volume, Input Gain, Pan, Mute, Solo, and ChatMix immediately, or click the eye icon on an unassigned app pill to hide background apps (restorable inside **Apps & Devices**).
+- Toggle **Test Gen: ON/OFF** inside **Apps & Devices** to show the per-channel `Gen:` test signal dropdown (`440Hz`, `Pink`, `Chord`) for auditioning RNNoise, Noise Gate, 10-band EQ, and compression.

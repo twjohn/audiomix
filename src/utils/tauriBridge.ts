@@ -93,6 +93,8 @@ export function fallbackPreset(): MixerPreset {
       defaultChannel("mic"),
     ],
     app_routes: [],
+    hidden_apps: [],
+    show_test_gen: false,
   };
 }
 
@@ -331,6 +333,16 @@ export const mixerApi = {
     });
   },
 
+  async setAppHidden(processName: string, hidden: boolean): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("set_app_hidden", { processName, hidden });
+  },
+
+  async setShowTestGen(show: boolean): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("set_show_test_gen", { show });
+  },
+
   async getAutostartEnabled(): Promise<boolean> {
     if (!isTauriRuntime()) return false;
     return invoke<boolean>("get_autostart_enabled");
@@ -365,5 +377,12 @@ export const mixerApi = {
     return listen<HardwareMicStatus>("mixer://mic-hw-status", (e) =>
       cb(e.payload)
     );
+  },
+
+  async subscribePresetChanged(
+    cb: (preset: MixerPreset) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<MixerPreset>("mixer://preset-changed", (e) => cb(e.payload));
   },
 };

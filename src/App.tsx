@@ -91,6 +91,7 @@ export default function App() {
     let unlistenDevices: (() => void) | null = null;
     let unlistenSessions: (() => void) | null = null;
     let unlistenMicHw: (() => void) | null = null;
+    let unlistenPreset: (() => void) | null = null;
 
     (async () => {
       const [initialState, presetList, bootEnabled] = await Promise.all([
@@ -116,6 +117,10 @@ export default function App() {
       unlistenMicHw = await mixerApi.subscribeMicHwStatus((status) => {
         setMicHwStatus(status);
       });
+      unlistenPreset = await mixerApi.subscribePresetChanged((updated) => {
+        setPreset(updated);
+        showToast(`Loaded preset "${updated.name}"`);
+      });
     })();
 
     return () => {
@@ -123,8 +128,9 @@ export default function App() {
       unlistenDevices?.();
       unlistenSessions?.();
       unlistenMicHw?.();
+      unlistenPreset?.();
     };
-  }, [refreshDevicesAndSessions]);
+  }, [refreshDevicesAndSessions, showToast]);
 
   const updateChannelLocal = useCallback(
     (chId: ChannelId, patch: (c: MixerPreset["channels"][number]) => MixerPreset["channels"][number]) => {
@@ -253,6 +259,16 @@ export default function App() {
       eq_bands[bandIdx] = cfg;
       return { ...c, eq_bands };
     });
+  };
+
+  const handleApplyEqBands = (bands: EqBandConfig[]) => {
+    bands.forEach((cfg, idx) => {
+      mixerApi.setEqBand(selectedChannel, idx, cfg);
+    });
+    updateChannelLocal(selectedChannel, (c) => ({
+      ...c,
+      eq_bands: bands.map((b) => ({ ...b })),
+    }));
   };
 
   const handleCompressor = (cfg: CompressorConfig) => {
@@ -398,9 +414,42 @@ export default function App() {
   const draggingKey = dragState
     ? `${dragState.session.process_name.toLowerCase()}-${dragState.session.kind}`
     : null;
+  const hiddenAppSet = new Set(preset.hidden_apps.map((h) => h.toLowerCase()));
   const unassignedSessions = sessions.filter(
-    (s) => s.kind === "playback" && s.assigned_channel === null
+    (s) =>
+      s.kind === "playback" &&
+      s.assigned_channel === null &&
+      !hiddenAppSet.has(s.process_name.toLowerCase())
   );
+
+  const handleSetAppHidden = async (processName: string, hidden: boolean) => {
+    try {
+      const updated = await mixerApi.setAppHidden(processName, hidden);
+      setPreset(updated);
+      showToast(
+        hidden
+          ? `Hid ${processName} from Apps to be routed (restore in Apps & Devices)`
+          : `Restored ${processName} to Apps to be routed`
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleToggleShowTestGen = async () => {
+    const next = !preset.show_test_gen;
+    try {
+      const updated = await mixerApi.setShowTestGen(next);
+      setPreset(updated);
+      showToast(
+        next
+          ? "Showing Test Signal Generator on channel headers"
+          : "Hidden Test Signal Generator from channel headers"
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
 
   const handleSetOutputDevice = async (bus: BusId, device: string | null) => {
     try {
@@ -500,6 +549,7 @@ export default function App() {
                 channel={ch}
                 channelIndex={idx}
                 streamerMode={preset.streamer_mode}
+                showTestGen={preset.show_test_gen}
                 selected={selectedChannel === ch.id}
                 assignedSessions={assignedSessions}
                 isDraggingAny={dragState !== null}
@@ -574,8 +624,21 @@ export default function App() {
                     onChange={(e) =>
                       handleMasterFader("personal", parseFloat(e.target.value))
                     }
+                    onWheel={(e) => {
+                      e.preventDefault();
+                      const delta = e.deltaY < 0 ? 0.025 : -0.025;
+                      const next = Math.max(
+                        0,
+                        Math.min(
+                          1,
+                          Math.round((preset.personal_master_fader + delta) * 200) / 200
+                        )
+                      );
+                      handleMasterFader("personal", next);
+                    }}
                     onDoubleClick={() => handleMasterFader("personal", 0.75)}
                     className="vertical-fader"
+                    title="Scroll to fine-tune · Double-click to reset to 0.0 dB"
                   />
                 </div>
                 <span className="fader-readout">
@@ -624,8 +687,21 @@ export default function App() {
                         onChange={(e) =>
                           handleMasterFader("stream", parseFloat(e.target.value))
                         }
+                        onWheel={(e) => {
+                          e.preventDefault();
+                          const delta = e.deltaY < 0 ? 0.025 : -0.025;
+                          const next = Math.max(
+                            0,
+                            Math.min(
+                              1,
+                              Math.round((preset.stream_master_fader + delta) * 200) / 200
+                            )
+                          );
+                          handleMasterFader("stream", next);
+                        }}
                         onDoubleClick={() => handleMasterFader("stream", 0.75)}
                         className="vertical-fader stream-fader"
+                        title="Scroll to fine-tune · Double-click to reset to 0.0 dB"
                       />
                     </div>
                     <span className="fader-readout">
@@ -678,6 +754,7 @@ export default function App() {
               draggingKey={draggingKey}
               acceptDrop={true}
               onStartDrag={handleStartAppDrag}
+              onHideApp={(proc) => void handleSetAppHidden(proc, true)}
             />
           </div>
         </section>
@@ -693,6 +770,7 @@ export default function App() {
           onGateChange={handleGate}
           onEqEnabledChange={handleEqEnabled}
           onEqBandChange={handleEqBand}
+          onApplyEqBands={handleApplyEqBands}
           onCompressorChange={handleCompressor}
           onLimiterChange={handleLimiter}
         />
@@ -714,6 +792,8 @@ export default function App() {
           onSetChannelInputDevice={(ch, d) =>
             void handleSetChannelInputDevice(ch, d)
           }
+          onSetAppHidden={(p, h) => void handleSetAppHidden(p, h)}
+          onToggleShowTestGen={() => void handleToggleShowTestGen()}
         />
       )}
 

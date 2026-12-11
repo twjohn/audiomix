@@ -39,9 +39,16 @@ export const ChatMixControl: React.FC<ChatMixControlProps> = ({
         step={0.01}
         value={value}
         onChange={(e) => onChange(parseFloat(e.target.value))}
+        onWheel={(e) => {
+          e.preventDefault();
+          const step = e.deltaY < 0 ? 0.05 : -0.05;
+          const next = Math.max(-1, Math.min(1, Math.round((value + step) * 100) / 100));
+          onChange(next);
+        }}
         onDoubleClick={() => onChange(0)}
         className="chatmix-slider"
         aria-label="ChatMix Crossfader"
+        title="Scroll wheel to nudge ChatMix · Double-click to center (50/50)"
       />
 
       <div
