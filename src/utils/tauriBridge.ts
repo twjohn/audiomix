@@ -1,0 +1,369 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, UnlistenFn } from "@tauri-apps/api/event";
+import {
+  AppAudioSession,
+  AudioDeviceList,
+  BusId,
+  ChannelId,
+  CompressorConfig,
+  DenoiseConfig,
+  EqBandConfig,
+  GateConfig,
+  HardwareMicStatus,
+  LimiterConfig,
+  MeterFrame,
+  MixerPreset,
+  PresetSummary,
+  SonarConfigSummary,
+  SonarImportOptions,
+  SonarPreview,
+  TestSignalType,
+} from "../types/mixer";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function defaultChannel(id: ChannelId) {
+  const isMic = id === "mic";
+  return {
+    id,
+    input_gain_db: 0,
+    denoise: { enabled: isMic, strength: 0.85 },
+    gate: {
+      enabled: isMic,
+      threshold_db: -42,
+      attack_ms: 2,
+      hold_ms: 50,
+      release_ms: 140,
+      range_db: -60,
+    },
+    eq_enabled: true,
+    eq_bands: [
+      { enabled: isMic, filter_type: "high_pass" as const, freq_hz: isMic ? 80 : 31.25, gain_db: 0, q: 0.707 },
+      { enabled: true, filter_type: "low_shelf" as const, freq_hz: 62, gain_db: 0, q: 0.707 },
+      { enabled: true, filter_type: "peaking" as const, freq_hz: 125, gain_db: 0, q: 0.707 },
+      { enabled: true, filter_type: "peaking" as const, freq_hz: 250, gain_db: 0, q: 1.0 },
+      { enabled: true, filter_type: "peaking" as const, freq_hz: 500, gain_db: 0, q: 1.0 },
+      { enabled: true, filter_type: "peaking" as const, freq_hz: 1000, gain_db: 0, q: 1.0 },
+      { enabled: true, filter_type: "peaking" as const, freq_hz: 2000, gain_db: 0, q: 1.2 },
+      { enabled: true, filter_type: "peaking" as const, freq_hz: 4000, gain_db: 0, q: 1.2 },
+      { enabled: true, filter_type: "peaking" as const, freq_hz: 8000, gain_db: 0, q: 0.707 },
+      { enabled: true, filter_type: "high_shelf" as const, freq_hz: 16000, gain_db: 0, q: 0.707 },
+    ],
+    compressor: {
+      enabled: isMic,
+      threshold_db: -18,
+      ratio: 3.0,
+      attack_ms: 8,
+      release_ms: 120,
+      makeup_db: 2,
+    },
+    limiter: { enabled: true, ceiling_db: -0.5, release_ms: 60 },
+    personal_fader: 0.75,
+    personal_mute: isMic,
+    stream_fader: 0.75,
+    stream_mute: false,
+    pan: 0,
+    solo: false,
+    test_signal: "off" as const,
+    input_device: null,
+    output_device: null,
+  };
+}
+
+export function fallbackPreset(): MixerPreset {
+  return {
+    schema_version: 2,
+    name: "Studio Default",
+    streamer_mode: true,
+    link_output_devices: true,
+    chatmix: 0,
+    personal_master_fader: 0.75,
+    personal_master_mute: false,
+    stream_master_fader: 0.75,
+    stream_master_mute: false,
+    personal_output_device: null,
+    stream_output_device: null,
+    channels: [
+      defaultChannel("game"),
+      defaultChannel("chat"),
+      defaultChannel("media"),
+      defaultChannel("aux"),
+      defaultChannel("mic"),
+    ],
+    app_routes: [],
+  };
+}
+
+export const mixerApi = {
+  async getMixerState(): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("get_mixer_state");
+  },
+
+  async listAudioDevices(): Promise<AudioDeviceList> {
+    if (!isTauriRuntime()) {
+      return {
+        inputs: [],
+        outputs: [],
+        engine_sample_rate: 48000,
+        active_personal_output: "Browser Preview Mode",
+        active_stream_output: null,
+        stream_healthy: true,
+      };
+    }
+    return invoke<AudioDeviceList>("list_audio_devices");
+  },
+
+  async listAppSessions(): Promise<AppAudioSession[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<AppAudioSession[]>("list_app_sessions");
+  },
+
+  async setAppRoute(
+    processName: string,
+    channel: ChannelId | null
+  ): Promise<AppAudioSession[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<AppAudioSession[]>("set_app_route", {
+      processName,
+      channel,
+    });
+  },
+
+  setChannelInputGain(channel: ChannelId, db: number) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_channel_input_gain", { channel, db });
+  },
+
+  setChannelFader(channel: ChannelId, bus: BusId, fader: number) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_channel_fader", { channel, bus, fader });
+  },
+
+  setChannelMute(channel: ChannelId, bus: BusId, muted: boolean) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_channel_mute", { channel, bus, muted });
+  },
+
+  async getMicHardwareStatus(): Promise<HardwareMicStatus> {
+    if (!isTauriRuntime()) {
+      return { device_name: "Microphone", muted: false, available: false };
+    }
+    return invoke<HardwareMicStatus>("get_mic_hardware_status");
+  },
+
+  async setMicHardwareMute(muted: boolean): Promise<HardwareMicStatus> {
+    if (!isTauriRuntime()) {
+      return { device_name: "Microphone", muted, available: false };
+    }
+    return invoke<HardwareMicStatus>("set_mic_hardware_mute", { muted });
+  },
+
+  setChannelPan(channel: ChannelId, pan: number) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_channel_pan", { channel, pan });
+  },
+
+  setChannelSolo(channel: ChannelId, solo: boolean) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_channel_solo", { channel, solo });
+  },
+
+  setMasterFader(bus: BusId, fader: number) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_master_fader", { bus, fader });
+  },
+
+  setMasterMute(bus: BusId, muted: boolean) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_master_mute", { bus, muted });
+  },
+
+  setChatMix(value: number) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_chatmix", { value });
+  },
+
+  setStreamerMode(enabled: boolean) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_streamer_mode", { enabled });
+  },
+
+  setEqEnabled(channel: ChannelId, enabled: boolean) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_eq_enabled", { channel, enabled });
+  },
+
+  setEqBand(channel: ChannelId, bandIndex: number, config: EqBandConfig) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_eq_band", { channel, bandIndex, config });
+  },
+
+  setGate(channel: ChannelId, config: GateConfig) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_gate", { channel, config });
+  },
+
+  setCompressor(channel: ChannelId, config: CompressorConfig) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_compressor", { channel, config });
+  },
+
+  setLimiter(channel: ChannelId, config: LimiterConfig) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_limiter", { channel, config });
+  },
+
+  setDenoise(channel: ChannelId, config: DenoiseConfig) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_denoise", { channel, config });
+  },
+
+  setTestSignal(channel: ChannelId, signal: TestSignalType) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_test_signal", { channel, signal });
+  },
+
+  async setChannelInputDevice(
+    channel: ChannelId,
+    device: string | null
+  ): Promise<AudioDeviceList> {
+    if (!isTauriRuntime()) return this.listAudioDevices();
+    return invoke<AudioDeviceList>("set_channel_input_device", {
+      channel,
+      device,
+    });
+  },
+
+  async setChannelOutputDevice(
+    channel: ChannelId,
+    device: string | null
+  ): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("set_channel_output_device", {
+      channel,
+      device,
+    });
+  },
+
+  async setLinkOutputDevices(enabled: boolean): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("set_link_output_devices", { enabled });
+  },
+
+  async setOutputDevice(
+    bus: BusId,
+    device: string | null
+  ): Promise<AudioDeviceList> {
+    if (!isTauriRuntime()) return this.listAudioDevices();
+    return invoke<AudioDeviceList>("set_output_device", { bus, device });
+  },
+
+  async listPresets(): Promise<PresetSummary[]> {
+    if (!isTauriRuntime()) {
+      return [{ name: "Studio Default", is_factory: true, schema_version: 1 }];
+    }
+    return invoke<PresetSummary[]>("list_presets");
+  },
+
+  async applyPreset(name: string): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("apply_preset", { name });
+  },
+
+  async savePreset(name: string): Promise<PresetSummary> {
+    if (!isTauriRuntime()) {
+      return { name, is_factory: false, schema_version: 1 };
+    }
+    return invoke<PresetSummary>("save_preset", { name });
+  },
+
+  async deletePreset(name: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke("delete_preset", { name });
+  },
+
+  async exportPresetJson(): Promise<string> {
+    if (!isTauriRuntime()) return JSON.stringify(fallbackPreset(), null, 2);
+    return invoke<string>("export_preset_json");
+  },
+
+  async importPresetJson(json: string): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return JSON.parse(json) as MixerPreset;
+    return invoke<MixerPreset>("import_preset_json", { json });
+  },
+
+  async previewSteelSeriesSonar(dbPath: string | null = null): Promise<SonarPreview> {
+    if (!isTauriRuntime()) {
+      throw new Error("SteelSeries GG import requires the desktop application.");
+    }
+    return invoke<SonarPreview>("preview_steelseries_sonar", { dbPath });
+  },
+
+  async importSteelSeriesSonar(options: SonarImportOptions): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("import_steelseries_sonar", { options });
+  },
+
+  async listSonarChannelPresets(
+    channel: ChannelId,
+    dbPath: string | null = null
+  ): Promise<SonarConfigSummary[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<SonarConfigSummary[]>("list_sonar_channel_presets", {
+      channel,
+      dbPath,
+    });
+  },
+
+  async applySonarChannelPreset(
+    channel: ChannelId,
+    configId: string,
+    dbPath: string | null = null
+  ): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("apply_sonar_channel_preset", {
+      channel,
+      configId,
+      dbPath,
+    });
+  },
+
+  async getAutostartEnabled(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("get_autostart_enabled");
+  },
+
+  async setAutostart(enabled: boolean): Promise<boolean> {
+    if (!isTauriRuntime()) return enabled;
+    return invoke<boolean>("set_autostart", { enabled });
+  },
+
+  async subscribeMeters(cb: (frame: MeterFrame) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<MeterFrame>("mixer://meters", (e) => cb(e.payload));
+  },
+
+  async subscribeDevicesChanged(cb: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen("mixer://devices-changed", () => cb());
+  },
+
+  async subscribeSessions(
+    cb: (sessions: AppAudioSession[]) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<AppAudioSession[]>("mixer://sessions", (e) => cb(e.payload));
+  },
+
+  async subscribeMicHwStatus(
+    cb: (status: HardwareMicStatus) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<HardwareMicStatus>("mixer://mic-hw-status", (e) =>
+      cb(e.payload)
+    );
+  },
+};

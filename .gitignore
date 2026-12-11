@@ -1,0 +1,17 @@
+# Rust / Cargo build outputs
+/target/
+**/target/
+**/*.rs.bk
+
+# Node / Vite / Frontend build outputs
+/node_modules/
+/dist/
+*.tsbuildinfo
+
+# Tauri / OS / Editor artifacts
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+.vscode/
+.idea/

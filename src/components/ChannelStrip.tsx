@@ -1,0 +1,400 @@
+import React from "react";
+import {
+  Headphones,
+  Link2,
+  Mic,
+  MicOff,
+  Radio,
+  Unlink,
+  Volume2,
+  VolumeX,
+  Waves,
+} from "lucide-react";
+import {
+  AppAudioSession,
+  AudioDeviceInfo,
+  BusId,
+  CHANNEL_META,
+  ChannelState,
+  faderToDb,
+  formatDb,
+  HardwareMicStatus,
+  MeterFrame,
+  TestSignalType,
+} from "../types/mixer";
+import { MeterCanvas } from "./MeterCanvas";
+import { AppDropZone, DropTargetId } from "./AppDropZone";
+
+interface ChannelStripProps {
+  channel: ChannelState;
+  channelIndex: number;
+  streamerMode: boolean;
+  selected: boolean;
+  assignedSessions: AppAudioSession[];
+  isDraggingAny: boolean;
+  dropHoverTarget: DropTargetId | null;
+  draggingKey: string | null;
+  micHwStatus?: HardwareMicStatus;
+  linkOutputDevices: boolean;
+  defaultOutputDevice: string | null;
+  outputDevices: AudioDeviceInfo[];
+  inputDevices: AudioDeviceInfo[];
+  meterRef: React.MutableRefObject<MeterFrame>;
+  onSelect: () => void;
+  onFaderChange: (bus: BusId, fader: number) => void;
+  onMuteToggle: (bus: BusId, muted: boolean) => void;
+  onMicHardwareMuteToggle?: (muted: boolean) => void;
+  onSoloToggle: (solo: boolean) => void;
+  onPanChange: (pan: number) => void;
+  onTestSignalChange: (signal: TestSignalType) => void;
+  onStartAppDrag: (session: AppAudioSession, e: React.PointerEvent) => void;
+  onUnassignApp: (processName: string) => void;
+  onOutputDeviceChange: (device: string | null) => void;
+  onInputDeviceChange: (device: string | null) => void;
+  onToggleLinkOutputs: () => void;
+}
+
+export const ChannelStrip: React.FC<ChannelStripProps> = ({
+  channel,
+  channelIndex,
+  streamerMode,
+  selected,
+  assignedSessions,
+  isDraggingAny,
+  dropHoverTarget,
+  draggingKey,
+  micHwStatus,
+  linkOutputDevices,
+  defaultOutputDevice,
+  outputDevices,
+  inputDevices,
+  meterRef,
+  onSelect,
+  onFaderChange,
+  onMuteToggle,
+  onMicHardwareMuteToggle,
+  onSoloToggle,
+  onPanChange,
+  onTestSignalChange,
+  onStartAppDrag,
+  onUnassignApp,
+  onOutputDeviceChange,
+  onInputDeviceChange,
+  onToggleLinkOutputs,
+}) => {
+  const meta = CHANNEL_META[channel.id];
+  const personalDb = faderToDb(channel.personal_fader);
+  const streamDb = faderToDb(channel.stream_fader);
+  const isMic = channel.id === "mic";
+
+  return (
+    <div
+      className={`channel-strip ${selected ? "selected" : ""}`}
+      style={
+        {
+          "--ch-color": meta.color,
+          "--ch-glow": meta.glow,
+        } as React.CSSProperties
+      }
+      onClick={onSelect}
+    >
+      <div className="channel-header">
+        <div className="channel-badge">
+          <div className="channel-accent-bar" />
+          <div style={{ minWidth: 0 }}>
+            <div className="channel-name">{meta.label}</div>
+            <div className="channel-sub">
+              {isMic && micHwStatus?.available
+                ? micHwStatus.device_name
+                : channel.input_device
+                  ? channel.input_device
+                  : meta.subtitle}
+            </div>
+          </div>
+        </div>
+
+        {/* Compact Test Signal Gen selector in header */}
+        <div
+          className="header-testgen"
+          onClick={(e) => e.stopPropagation()}
+          title="Built-in DSP test signal generator"
+        >
+          <Waves
+            size={11}
+            color={channel.test_signal !== "off" ? meta.color : "#64748b"}
+          />
+          <select
+            value={channel.test_signal}
+            onChange={(e) =>
+              onTestSignalChange(e.target.value as TestSignalType)
+            }
+          >
+            <option value="off">Gen: Off</option>
+            <option value="sine440">440Hz</option>
+            <option value="pink_noise">Pink</option>
+            <option value="chord">Chord</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Per-Channel Audio Device Selector + Playback Link-All Toggle */}
+      <div className="channel-device-row" onClick={(e) => e.stopPropagation()}>
+        {isMic ? (
+          <>
+            <span className="device-row-icon" title="Microphone Input Device (independent from playback link)">
+              <Mic size={11} color={meta.color} />
+            </span>
+            <select
+              className="channel-device-select"
+              value={channel.input_device ?? ""}
+              onChange={(e) => onInputDeviceChange(e.target.value || null)}
+              title="Select microphone input device (also controls hardware mute target)"
+            >
+              <option value="">
+                {micHwStatus?.available
+                  ? `Auto: ${micHwStatus.device_name}`
+                  : "Default Microphone"}
+              </option>
+              {inputDevices.map((d) => (
+                <option key={d.name} value={d.name}>
+                  {d.is_virtual ? "[V] " : ""}
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          </>
+        ) : (
+          <>
+            <button
+              className={`link-toggle-btn ${linkOutputDevices ? "linked" : ""}`}
+              onClick={onToggleLinkOutputs}
+              title={
+                linkOutputDevices
+                  ? "Linked: changing this output device updates Game, Chat, Media & Aux together (click to unlink)"
+                  : "Unlinked: each playback channel can use its own output device (click to link all)"
+              }
+            >
+              {linkOutputDevices ? <Link2 size={11} /> : <Unlink size={11} />}
+            </button>
+            <select
+              className="channel-device-select"
+              value={channel.output_device ?? defaultOutputDevice ?? ""}
+              onChange={(e) => onOutputDeviceChange(e.target.value || null)}
+              title={
+                linkOutputDevices
+                  ? "Linked Output Device (changes all playback channels)"
+                  : `${meta.label} Output Device (independent)`
+              }
+            >
+              <option value="">System Default Output</option>
+              {outputDevices.map((d) => (
+                <option key={d.name} value={d.name}>
+                  {d.is_virtual ? "[V] " : ""}
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+      </div>
+
+      {/* Active DSP chain micro-indicators */}
+      <div className="dsp-indicators">
+        {isMic && (
+          <span className={`dsp-chip ${channel.denoise.enabled ? "on" : ""}`}>
+            RNNOISE
+          </span>
+        )}
+        <span className={`dsp-chip ${channel.gate.enabled ? "on" : ""}`}>GATE</span>
+        <span className={`dsp-chip ${channel.eq_enabled ? "on" : ""}`}>EQ</span>
+        <span className={`dsp-chip ${channel.compressor.enabled ? "on" : ""}`}>
+          COMP
+        </span>
+        <span className={`dsp-chip ${channel.limiter.enabled ? "on" : ""}`}>
+          LIM
+        </span>
+      </div>
+
+      {/* Faders + 60 FPS Canvas VU Meter */}
+      <div className="strip-fader-area">
+        <div className="fader-column">
+          <span className="fader-bus-tag personal">
+            {streamerMode ? "PERS" : "MIX"}
+          </span>
+          <div className="vertical-fader-wrap">
+            <div className="fader-track-bg" />
+            <div className="fader-unity-mark" title="0 dB Unity" />
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.005}
+              value={channel.personal_fader}
+              onChange={(e) =>
+                onFaderChange("personal", parseFloat(e.target.value))
+              }
+              onDoubleClick={() => onFaderChange("personal", 0.75)}
+              className="vertical-fader"
+              title="Double-click to reset to 0.0 dB"
+            />
+          </div>
+          <span className="fader-readout">{formatDb(personalDb)}</span>
+        </div>
+
+        <div className="meter-column">
+          <span className="fader-bus-tag">VU</span>
+          <MeterCanvas
+            meterRef={meterRef}
+            selector={(frame) => frame.channels[channelIndex]}
+            width={24}
+            accentColor={meta.color}
+          />
+          <span className="fader-readout" style={{ opacity: 0.45 }}>
+            dBFS
+          </span>
+        </div>
+
+        {streamerMode && (
+          <div className="fader-column">
+            <span className="fader-bus-tag stream">STRM</span>
+            <div className="vertical-fader-wrap">
+              <div className="fader-track-bg" />
+              <div className="fader-unity-mark" title="0 dB Unity" />
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.005}
+                value={channel.stream_fader}
+                onChange={(e) =>
+                  onFaderChange("stream", parseFloat(e.target.value))
+                }
+                onDoubleClick={() => onFaderChange("stream", 0.75)}
+                className="vertical-fader stream-fader"
+                title="Double-click to reset Stream fader to 0.0 dB"
+              />
+            </div>
+            <span className="fader-readout">{formatDb(streamDb)}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Pan Slider */}
+      <div className="pan-row" onClick={(e) => e.stopPropagation()}>
+        <span>L</span>
+        <input
+          type="range"
+          min={-1}
+          max={1}
+          step={0.02}
+          value={channel.pan}
+          onChange={(e) => onPanChange(parseFloat(e.target.value))}
+          onDoubleClick={() => onPanChange(0)}
+          title={`Pan: ${channel.pan === 0 ? "Center" : channel.pan < 0 ? `L ${Math.round(-channel.pan * 100)}%` : `R ${Math.round(channel.pan * 100)}%`} (double-click to center)`}
+        />
+        <span>R</span>
+      </div>
+
+      {/* Mute & Solo LEDs */}
+      <div className="strip-actions" onClick={(e) => e.stopPropagation()}>
+        {isMic ? (
+          streamerMode ? (
+            <>
+              <button
+                className={`led-btn ${channel.personal_mute ? "muted" : ""}`}
+                onClick={() => onMuteToggle("personal", !channel.personal_mute)}
+                title="Mute headphone self-monitoring (does not mute your hardware mic)"
+              >
+                {channel.personal_mute ? <VolumeX size={11} /> : <Headphones size={11} />}
+                MON-M
+              </button>
+              <button
+                className={`led-btn ${micHwStatus?.muted ? "muted" : ""}`}
+                onClick={() => onMicHardwareMuteToggle?.(!micHwStatus?.muted)}
+                title={`Toggle Windows hardware mute on ${micHwStatus?.device_name ?? "Microphone"}`}
+              >
+                {micHwStatus?.muted ? <MicOff size={11} /> : <Mic size={11} />}
+                MIC MUTE
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                className={`led-btn ${micHwStatus?.muted ? "muted" : ""}`}
+                onClick={() => onMicHardwareMuteToggle?.(!micHwStatus?.muted)}
+                title={`Toggle Windows hardware mute on ${micHwStatus?.device_name ?? "Microphone"}`}
+              >
+                {micHwStatus?.muted ? <MicOff size={11} /> : <Mic size={11} />}
+                {micHwStatus?.muted ? "MUTED" : "MIC"}
+              </button>
+              <button
+                className={`led-btn ${!channel.personal_mute ? "solo" : ""}`}
+                onClick={() => onMuteToggle("personal", !channel.personal_mute)}
+                title="Toggle mic monitoring in your headphones"
+              >
+                <Headphones size={11} /> MON
+              </button>
+            </>
+          )
+        ) : (
+          <>
+            <button
+              className={`led-btn ${channel.personal_mute ? "muted" : ""}`}
+              onClick={() => onMuteToggle("personal", !channel.personal_mute)}
+              title="Mute Personal Mix"
+            >
+              {channel.personal_mute ? <VolumeX size={11} /> : <Headphones size={11} />}
+              {streamerMode ? "P-MUTE" : "MUTE"}
+            </button>
+
+            {streamerMode ? (
+              <button
+                className={`led-btn ${channel.stream_mute ? "muted" : ""}`}
+                onClick={() => onMuteToggle("stream", !channel.stream_mute)}
+                title="Mute Stream Mix"
+              >
+                {channel.stream_mute ? <VolumeX size={11} /> : <Radio size={11} />}
+                S-MUTE
+              </button>
+            ) : (
+              <button
+                className={`led-btn ${channel.solo ? "solo" : ""}`}
+                onClick={() => onSoloToggle(!channel.solo)}
+                title="Solo Channel"
+              >
+                <Volume2 size={11} /> SOLO
+              </button>
+            )}
+          </>
+        )}
+      </div>
+
+      {streamerMode && (
+        <button
+          className={`led-btn ${channel.solo ? "solo" : ""}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSoloToggle(!channel.solo);
+          }}
+          title="Solo Channel"
+        >
+          SOLO
+        </button>
+      )}
+
+      {/* Sonar-Style Drag & Drop Apps Box */}
+      <AppDropZone
+        dropTarget={channel.id}
+        title="Apps"
+        accentColor={meta.color}
+        sessions={assignedSessions}
+        isDraggingAny={isDraggingAny}
+        isDropHover={dropHoverTarget === channel.id}
+        draggingKey={draggingKey}
+        acceptDrop={!isMic}
+        onStartDrag={onStartAppDrag}
+        onUnassign={onUnassignApp}
+      />
+    </div>
+  );
+};

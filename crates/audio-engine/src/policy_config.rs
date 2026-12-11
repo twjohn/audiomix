@@ -1,0 +1,378 @@
+//! Windows Audio Endpoint & Per-App Device Routing via COM/WinRT:
+//! - `IPolicyConfig::SetDefaultEndpoint` switches Windows' active system default playback device.
+//! - `IAudioPolicyConfigFactory::SetPersistedDefaultAudioEndpoint` routes individual running
+//!   processes (PIDs) to specific playback devices when channels are unlinked.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderEndpointInfo {
+    pub id: String,
+    pub name: String,
+    pub display_name: String,
+    pub is_default: bool,
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+
+    use windows::core::{GUID, HRESULT, HSTRING, PCWSTR};
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::Media::Audio::{
+        eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDevice,
+        IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+        STGM_READ,
+    };
+    use windows::Win32::System::WinRT::{
+        RoGetActivationFactory, RoInitialize, WindowsCreateString, RO_INIT_MULTITHREADED,
+    };
+
+    use super::RenderEndpointInfo;
+
+    #[windows_core::interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+    unsafe trait IPolicyConfig: windows_core::IUnknown {
+        fn get_mix_format(&self, id: PCWSTR, fmt: *mut *mut c_void) -> HRESULT;
+        fn get_device_format(&self, id: PCWSTR, def: i32, fmt: *mut *mut c_void) -> HRESULT;
+        fn reset_device_format(&self, id: PCWSTR) -> HRESULT;
+        fn set_device_format(&self, id: PCWSTR, ep: *mut c_void, mix: *mut c_void) -> HRESULT;
+        fn get_processing_period(&self, id: PCWSTR, def: i32, d: *mut i64, m: *mut i64)
+            -> HRESULT;
+        fn set_processing_period(&self, id: PCWSTR, p: *mut i64) -> HRESULT;
+        fn get_share_mode(&self, id: PCWSTR, m: *mut c_void) -> HRESULT;
+        fn set_share_mode(&self, id: PCWSTR, m: *mut c_void) -> HRESULT;
+        fn get_property_value(&self, id: PCWSTR, key: *const c_void, val: *mut c_void) -> HRESULT;
+        fn set_property_value(&self, id: PCWSTR, key: *const c_void, val: *const c_void)
+            -> HRESULT;
+        fn set_default_endpoint(&self, id: PCWSTR, role: ERole) -> HRESULT;
+        fn set_endpoint_visibility(&self, id: PCWSTR, visible: i32) -> HRESULT;
+    }
+
+    // CPolicyConfigClient CLSID: {870af99c-171d-4f9e-af0d-e63df40c2bc9}
+    const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+    // IAudioPolicyConfigFactory (Win10 21H2+ / Win11): {ab3d4648-e242-459f-b02f-541c70306324}
+    const IID_AUDIO_POLICY_CONFIG_21H2: GUID =
+        GUID::from_u128(0xab3d4648_e242_459f_b02f_541c70306324);
+    const IID_AUDIO_POLICY_CONFIG_LEGACY: GUID =
+        GUID::from_u128(0x2a59116d_6c4f_45e0_a74f_707e3fef9258);
+
+    const DEVINTERFACE_AUDIO_RENDER: &str = "{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+
+    struct ComGuard(bool);
+
+    impl ComGuard {
+        fn init() -> Self {
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            Self(hr.is_ok())
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    #[repr(C)]
+    struct IUnknownVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+    }
+
+    unsafe fn com_release(ptr: *mut c_void) {
+        if !ptr.is_null() {
+            let vtbl = *(ptr as *const *const IUnknownVtbl);
+            ((*vtbl).release)(ptr);
+        }
+    }
+
+    unsafe fn device_friendly_name(dev: &IMMDevice) -> String {
+        let Ok(store) = dev.OpenPropertyStore(STGM_READ) else {
+            return String::new();
+        };
+        let Ok(val) = store.GetValue(&PKEY_Device_FriendlyName) else {
+            return String::new();
+        };
+        val.to_string()
+    }
+
+    /// Enumerate all active Windows playback endpoints with disambiguated display names
+    /// (e.g., `"ASUS VG34V (...) #1"` and `"ASUS VG34V (...) #2"` when two monitors share a name).
+    pub fn list_active_render_endpoints() -> Vec<RenderEndpointInfo> {
+        let _com = ComGuard::init();
+        let mut raw_list: Vec<(String, String)> = Vec::new();
+        let mut default_id = String::new();
+
+        unsafe {
+            let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            else {
+                return Vec::new();
+            };
+            if let Ok(def) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
+                default_id = def
+                    .GetId()
+                    .ok()
+                    .and_then(|p| p.to_string().ok())
+                    .unwrap_or_default();
+            }
+            let Ok(collection) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+                return Vec::new();
+            };
+            let count = collection.GetCount().unwrap_or(0);
+            for i in 0..count {
+                let Ok(dev) = collection.Item(i) else {
+                    continue;
+                };
+                let name = device_friendly_name(&dev);
+                let id = dev
+                    .GetId()
+                    .ok()
+                    .and_then(|p| p.to_string().ok())
+                    .unwrap_or_default();
+                if !id.is_empty() && !name.is_empty() {
+                    raw_list.push((id, name));
+                }
+            }
+        }
+
+        // Count duplicate friendly names so identical monitors get distinct "#1" / "#2" labels
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for (_, name) in &raw_list {
+            *counts.entry(name.to_ascii_lowercase()).or_insert(0) += 1;
+        }
+        let mut seen: HashMap<String, usize> = HashMap::new();
+
+        raw_list
+            .into_iter()
+            .map(|(id, name)| {
+                let key = name.to_ascii_lowercase();
+                let display_name = if counts.get(&key).copied().unwrap_or(0) > 1 {
+                    let idx = seen.entry(key).or_insert(0);
+                    *idx += 1;
+                    format!("{name} #{idx}")
+                } else {
+                    name.clone()
+                };
+                RenderEndpointInfo {
+                    is_default: id.eq_ignore_ascii_case(&default_id),
+                    id,
+                    name,
+                    display_name,
+                }
+            })
+            .collect()
+    }
+
+    /// Resolve an active Windows render endpoint by its exact MMDevice ID, disambiguated
+    /// display name (`"ASUS VG34V (...) #2"`), or base friendly name.
+    pub fn find_render_device_id_by_name(query: &str) -> Result<(String, String), String> {
+        let target = query.trim().to_ascii_lowercase();
+        if target.is_empty() {
+            return Err("Empty device name".to_string());
+        }
+        let endpoints = list_active_render_endpoints();
+
+        // 1. Exact ID match
+        if let Some(ep) = endpoints.iter().find(|e| e.id.to_ascii_lowercase() == target) {
+            return Ok((ep.id.clone(), ep.display_name.clone()));
+        }
+        // 2. Exact disambiguated display_name match (e.g. "ASUS VG34V (...) #2")
+        if let Some(ep) = endpoints
+            .iter()
+            .find(|e| e.display_name.to_ascii_lowercase() == target)
+        {
+            return Ok((ep.id.clone(), ep.display_name.clone()));
+        }
+        // 3. Exact base friendly name match
+        if let Some(ep) = endpoints
+            .iter()
+            .find(|e| e.name.to_ascii_lowercase() == target)
+        {
+            return Ok((ep.id.clone(), ep.display_name.clone()));
+        }
+        // 4. Substring fallback
+        if let Some(ep) = endpoints.iter().find(|e| {
+            let dn = e.display_name.to_ascii_lowercase();
+            let bn = e.name.to_ascii_lowercase();
+            dn.contains(&target) || target.contains(&bn)
+        }) {
+            return Ok((ep.id.clone(), ep.display_name.clone()));
+        }
+
+        Err(format!("Active output device '{query}' not found"))
+    }
+
+    pub fn set_system_default_render_device_by_id(device_id: &str) -> Result<(), String> {
+        let _com = ComGuard::init();
+        unsafe {
+            let policy: IPolicyConfig =
+                CoCreateInstance(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)
+                    .map_err(|e| format!("Failed to create IPolicyConfig: {e}"))?;
+            let wide_id: Vec<u16> = device_id.encode_utf16().chain(Some(0)).collect();
+            for role in [eConsole, eMultimedia, eCommunications] {
+                let hr = policy.set_default_endpoint(PCWSTR(wide_id.as_ptr()), role);
+                if hr.is_err() {
+                    return Err(format!(
+                        "IPolicyConfig::SetDefaultEndpoint({role:?}) failed: {hr:?}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Switch Windows' system default playback device (`eConsole`, `eMultimedia`, `eCommunications`)
+    /// via `IPolicyConfig::SetDefaultEndpoint`.
+    pub fn set_system_default_render_device(device_name: &str) -> Result<String, String> {
+        let (device_id, matched_name) = find_render_device_id_by_name(device_name)?;
+        set_system_default_render_device_by_id(&device_id)?;
+        Ok(matched_name)
+    }
+
+    unsafe fn open_audio_policy_factory() -> Result<*mut c_void, String> {
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        let class_name = HSTRING::from("Windows.Media.Internal.AudioPolicyConfig");
+
+        if let Ok(unk) = RoGetActivationFactory::<windows::core::IUnknown>(&class_name) {
+            let mut ptr: *mut c_void = std::ptr::null_mut();
+            if windows::core::Interface::query(&unk, &IID_AUDIO_POLICY_CONFIG_21H2, &mut ptr)
+                .is_ok()
+                && !ptr.is_null()
+            {
+                return Ok(ptr);
+            }
+            let mut ptr_legacy: *mut c_void = std::ptr::null_mut();
+            if windows::core::Interface::query(
+                &unk,
+                &IID_AUDIO_POLICY_CONFIG_LEGACY,
+                &mut ptr_legacy,
+            )
+            .is_ok()
+                && !ptr_legacy.is_null()
+            {
+                return Ok(ptr_legacy);
+            }
+        }
+
+        Err("IAudioPolicyConfigFactory not available on this Windows version".to_string())
+    }
+
+    fn format_render_interface_path(mmdevice_id: &str) -> String {
+        format!(r"\\?\SWD#MMDEVAPI#{mmdevice_id}#{DEVINTERFACE_AUDIO_RENDER}")
+    }
+
+    /// Best-effort per-process Windows playback routing (used when playback channels are unlinked).
+    pub fn set_process_render_device(pid: u32, device_name: Option<&str>) -> Result<(), String> {
+        if pid == 0 {
+            return Ok(());
+        }
+        let target_mm_id = match device_name {
+            Some(name) if !name.trim().is_empty() => {
+                let (mm_id, _) = find_render_device_id_by_name(name)?;
+                Some(mm_id)
+            }
+            _ => None,
+        };
+
+        let _com = ComGuard::init();
+        unsafe {
+            let factory = open_audio_policy_factory()?;
+            let vtbl = *(factory as *const *const *const c_void);
+            let set_fn: unsafe extern "system" fn(
+                *mut c_void,
+                u32,
+                EDataFlow,
+                ERole,
+                *mut c_void,
+            ) -> HRESULT = std::mem::transmute(*vtbl.add(25));
+
+            let hstring_dev = if let Some(ref mm_id) = target_mm_id {
+                let s = format_render_interface_path(mm_id);
+                let wide: Vec<u16> = s.encode_utf16().collect();
+                WindowsCreateString(Some(&wide))
+                    .map_err(|e| format!("WindowsCreateString failed: {e}"))?
+            } else {
+                HSTRING::new()
+            };
+
+            let raw_hstr = std::mem::transmute_copy::<HSTRING, *mut c_void>(&hstring_dev);
+            let hr1 = set_fn(factory, pid, eRender, eMultimedia, raw_hstr);
+            let hr2 = set_fn(factory, pid, eRender, eConsole, raw_hstr);
+            drop(hstring_dev);
+            com_release(factory);
+
+            if hr1.is_err() && hr2.is_err() {
+                return Err(format!(
+                    "SetPersistedDefaultAudioEndpoint(pid={pid}) failed: {hr1:?} / {hr2:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use super::RenderEndpointInfo;
+
+    pub fn list_active_render_endpoints() -> Vec<RenderEndpointInfo> {
+        Vec::new()
+    }
+
+    pub fn find_render_device_id_by_name(_query: &str) -> Result<(String, String), String> {
+        Err("Not supported on this OS".to_string())
+    }
+
+    pub fn set_system_default_render_device_by_id(_device_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn set_system_default_render_device(_device_name: &str) -> Result<String, String> {
+        Err("Not supported on this OS".to_string())
+    }
+
+    pub fn set_process_render_device(_pid: u32, _device_name: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+pub use imp::{
+    find_render_device_id_by_name, list_active_render_endpoints, set_process_render_device,
+    set_system_default_render_device, set_system_default_render_device_by_id,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_list_render_endpoints_disambiguates_duplicates() {
+        let eps = list_active_render_endpoints();
+        println!("Active Windows render endpoints ({}):", eps.len());
+        for ep in &eps {
+            println!(
+                "  default={} display='{}' id={}",
+                ep.is_default, ep.display_name, ep.id
+            );
+        }
+        // Ensure every display_name is unique so duplicate monitors are selectable individually
+        let mut uniq = std::collections::HashSet::new();
+        for ep in &eps {
+            assert!(
+                uniq.insert(ep.display_name.clone()),
+                "Duplicate display_name found: {}",
+                ep.display_name
+            );
+        }
+    }
+}

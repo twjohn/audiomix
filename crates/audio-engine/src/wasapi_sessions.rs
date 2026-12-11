@@ -1,0 +1,486 @@
+use serde::{Deserialize, Serialize};
+
+use crate::protocol::{ChannelId, NUM_CHANNELS};
+
+/// Live linear stereo peak snapshot sampled from Windows WASAPI (`IAudioMeterInformation`)
+/// for active routed playback apps, default microphone capture, and master output endpoints.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowsPeakSnapshot {
+    pub channels_l: [f32; NUM_CHANNELS],
+    pub channels_r: [f32; NUM_CHANNELS],
+    pub master_l: f32,
+    pub master_r: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionKind {
+    Playback,
+    Capture,
+}
+
+/// Represents a running OS audio session discovered via Windows WASAPI (`IAudioSessionManager2`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppAudioSession {
+    pub pid: u32,
+    #[serde(default)]
+    pub all_pids: Vec<u32>,
+    pub process_name: String,
+    pub display_name: String,
+    pub kind: SessionKind,
+    pub is_active: bool,
+    pub volume: f32,
+    pub muted: bool,
+    pub peak: f32,
+    pub assigned_channel: Option<ChannelId>,
+}
+
+/// Desired effective gain (0.0..=1.0) and mute for each mixer channel to sync onto routed Windows apps.
+#[derive(Debug, Clone, Copy)]
+pub struct ChannelSessionTargets {
+    pub gains: [f32; 5],
+    pub mutes: [bool; 5],
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    use windows::core::{Interface, PWSTR};
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+    use windows::Win32::Media::Audio::{
+        eCapture, eCommunications, eMultimedia, eRender, AudioSessionStateActive,
+        AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2,
+        IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    use super::{AppAudioSession, ChannelSessionTargets, SessionKind, WindowsPeakSnapshot};
+    use crate::protocol::ChannelId;
+
+    const EXCLUDED_PROCESSES: &[&str] = &[
+        "audiodg.exe",
+        "steelseriessonar.exe",
+        "steelseriesggclient.exe",
+        "steelseriescapturesvc.exe",
+        "steelseriesengine.exe",
+        "steelseriesprism.exe",
+        "steelseriescvgamesense.exe",
+        "systemsettings.exe",
+        "searchapp.exe",
+        "rundll32.exe",
+        "shellexperiencehost.exe",
+        "audiomix.exe",
+    ];
+
+    struct ComGuard(bool);
+
+    impl ComGuard {
+        fn init() -> Self {
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            Self(hr.is_ok())
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    fn process_name_from_pid(pid: u32) -> String {
+        if pid == 0 {
+            return "System Sounds".to_string();
+        }
+        unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return format!("PID {pid}");
+            };
+            let mut buf = [0u16; 512];
+            let mut size = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut size,
+            );
+            let _ = CloseHandle(handle);
+            if ok.is_ok() && size > 0 {
+                let full = String::from_utf16_lossy(&buf[..size as usize]);
+                Path::new(&full)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&full)
+                    .to_string()
+            } else {
+                format!("PID {pid}")
+            }
+        }
+    }
+
+    fn pretty_name(process_name: &str, raw_display: &str) -> String {
+        let trimmed = raw_display.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('@') && !trimmed.contains('%') {
+            return trimmed.to_string();
+        }
+        process_name
+            .strip_suffix(".exe")
+            .or_else(|| process_name.strip_suffix(".EXE"))
+            .unwrap_or(process_name)
+            .to_string()
+    }
+
+    fn is_excluded(process_name: &str) -> bool {
+        let lower = process_name.to_ascii_lowercase();
+        lower == "system sounds" || EXCLUDED_PROCESSES.iter().any(|&ex| ex == lower)
+    }
+
+    unsafe fn scan_flow(
+        enumerator: &IMMDeviceEnumerator,
+        flow: windows::Win32::Media::Audio::EDataFlow,
+        kind: SessionKind,
+        my_pid: u32,
+        routes: &HashMap<String, ChannelId>,
+        targets: Option<&ChannelSessionTargets>,
+        out: &mut Vec<AppAudioSession>,
+    ) {
+        let Ok(collection) = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else {
+            return;
+        };
+        let dev_count = collection.GetCount().unwrap_or(0);
+
+        for d_idx in 0..dev_count {
+            let Ok(device) = collection.Item(d_idx) else {
+                continue;
+            };
+            let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+                continue;
+            };
+            let Ok(session_enum) = manager.GetSessionEnumerator() else {
+                continue;
+            };
+
+            let count = session_enum.GetCount().unwrap_or(0);
+            for i in 0..count {
+                let Ok(ctrl) = session_enum.GetSession(i) else {
+                    continue;
+                };
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+
+                let state = ctrl.GetState().unwrap_or(AudioSessionStateExpired);
+                if state == AudioSessionStateExpired {
+                    continue;
+                }
+                let is_active = state == AudioSessionStateActive;
+
+                let pid = ctrl2.GetProcessId().unwrap_or(0);
+                if pid == 0 || pid == my_pid {
+                    continue;
+                }
+
+                let process_name = process_name_from_pid(pid);
+                if is_excluded(&process_name) {
+                    continue;
+                }
+
+                let raw_display = ctrl
+                    .GetDisplayName()
+                    .ok()
+                    .and_then(|p| p.to_string().ok())
+                    .unwrap_or_default();
+                let display_name = pretty_name(&process_name, &raw_display);
+
+                let assigned_channel = match kind {
+                    SessionKind::Capture => Some(ChannelId::Mic),
+                    SessionKind::Playback => {
+                        routes.get(&process_name.to_ascii_lowercase()).copied()
+                    }
+                };
+
+                let mut volume = 1.0_f32;
+                let mut muted = false;
+
+                if let Ok(simple_vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                    if kind == SessionKind::Playback {
+                        if let (Some(ch), Some(tgt)) = (assigned_channel, targets) {
+                            let desired_vol = tgt.gains[ch.index()].clamp(0.0, 1.0);
+                            let desired_mute = tgt.mutes[ch.index()];
+                            let _ = simple_vol.SetMasterVolume(desired_vol, std::ptr::null());
+                            let _ = simple_vol.SetMute(desired_mute, std::ptr::null());
+                        }
+                    }
+                    volume = simple_vol.GetMasterVolume().unwrap_or(1.0);
+                    muted = simple_vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                }
+
+                let peak = ctrl
+                    .cast::<IAudioMeterInformation>()
+                    .ok()
+                    .and_then(|m| m.GetPeakValue().ok())
+                    .unwrap_or(0.0);
+
+                out.push(AppAudioSession {
+                    pid,
+                    all_pids: vec![pid],
+                    process_name,
+                    display_name,
+                    kind,
+                    is_active,
+                    volume,
+                    muted,
+                    peak,
+                    assigned_channel,
+                });
+            }
+        }
+    }
+
+    pub fn enumerate_and_sync(
+        routes: &HashMap<String, ChannelId>,
+        targets: Option<&ChannelSessionTargets>,
+    ) -> Vec<AppAudioSession> {
+        let _com = ComGuard::init();
+        let my_pid = std::process::id();
+        let mut sessions = Vec::new();
+
+        unsafe {
+            let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            else {
+                return sessions;
+            };
+
+            // Scan ALL active playback (render) AND microphone (capture) endpoints
+            scan_flow(
+                &enumerator,
+                eRender,
+                SessionKind::Playback,
+                my_pid,
+                routes,
+                targets,
+                &mut sessions,
+            );
+            scan_flow(
+                &enumerator,
+                eCapture,
+                SessionKind::Capture,
+                my_pid,
+                routes,
+                None,
+                &mut sessions,
+            );
+        }
+
+        // Deduplicate by (lowercase process_name, session kind) while preserving ALL PIDs for multi-process apps
+        let mut dedup: HashMap<(String, SessionKind), AppAudioSession> = HashMap::new();
+        for s in sessions {
+            let key = (s.process_name.to_ascii_lowercase(), s.kind);
+            match dedup.get_mut(&key) {
+                Some(existing) => {
+                    if !existing.all_pids.contains(&s.pid) {
+                        existing.all_pids.push(s.pid);
+                    }
+                    if s.is_active {
+                        existing.is_active = true;
+                    }
+                    if s.peak > existing.peak {
+                        existing.peak = s.peak;
+                    }
+                }
+                None => {
+                    dedup.insert(key, s);
+                }
+            }
+        }
+
+        let mut list: Vec<AppAudioSession> = dedup.into_values().collect();
+        // Deterministic, stable sort so rows never jump or flip-flop across polls:
+        // alphabetical by display name, then process name, then Playback before Capture.
+        list.sort_by(|a, b| {
+            let kind_rank = |k: SessionKind| match k {
+                SessionKind::Playback => 0u8,
+                SessionKind::Capture => 1u8,
+            };
+            a.display_name
+                .to_ascii_lowercase()
+                .cmp(&b.display_name.to_ascii_lowercase())
+                .then_with(|| {
+                    a.process_name
+                        .to_ascii_lowercase()
+                        .cmp(&b.process_name.to_ascii_lowercase())
+                })
+                .then_with(|| kind_rank(a.kind).cmp(&kind_rank(b.kind)))
+        });
+        list
+    }
+
+    unsafe fn read_meter_lr(meter: &IAudioMeterInformation) -> (f32, f32) {
+        let ch_count = meter.GetMeteringChannelCount().unwrap_or(0) as usize;
+        if (2..=16).contains(&ch_count) {
+            let mut peaks = [0.0_f32; 16];
+            if meter.GetChannelsPeakValues(&mut peaks[..ch_count]).is_ok() {
+                return (peaks[0].clamp(0.0, 2.0), peaks[1].clamp(0.0, 2.0));
+            }
+        }
+        let p = meter.GetPeakValue().unwrap_or(0.0).clamp(0.0, 2.0);
+        (p, p)
+    }
+
+    /// Lightweight non-real-time WASAPI peak sampler with PID->process-name caching so
+    /// 30 Hz VU metering across all routed Windows apps, Mic, and Master Bus has minimal CPU overhead.
+    pub struct WindowsMeterSampler {
+        pid_cache: HashMap<u32, String>,
+        my_pid: u32,
+        sample_count: u64,
+    }
+
+    impl WindowsMeterSampler {
+        pub fn new() -> Self {
+            Self {
+                pid_cache: HashMap::new(),
+                my_pid: std::process::id(),
+                sample_count: 0,
+            }
+        }
+
+        pub fn sample(&mut self, routes: &HashMap<String, ChannelId>) -> WindowsPeakSnapshot {
+            let _com = ComGuard::init();
+            let mut snap = WindowsPeakSnapshot::default();
+            self.sample_count = self.sample_count.wrapping_add(1);
+            // Periodically prune PID cache so long-running sessions stay bounded
+            if self.sample_count % 900 == 0 && self.pid_cache.len() > 256 {
+                self.pid_cache.clear();
+            }
+
+            unsafe {
+                let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                else {
+                    return snap;
+                };
+
+                // 1. Active render endpoints: Master peak + per-session routed channel peaks
+                if let Ok(render_col) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+                {
+                    let dev_count = render_col.GetCount().unwrap_or(0);
+                    for d_idx in 0..dev_count {
+                        let Ok(device) = render_col.Item(d_idx) else {
+                            continue;
+                        };
+
+                        // Endpoint-level master peak (stereo L/R)
+                        if let Ok(meter) = device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
+                        {
+                            let (ml, mr) = read_meter_lr(&meter);
+                            snap.master_l = snap.master_l.max(ml);
+                            snap.master_r = snap.master_r.max(mr);
+                        }
+
+                        // Per-app session peaks mapped into assigned mixer channels
+                        let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)
+                        else {
+                            continue;
+                        };
+                        let Ok(session_enum) = manager.GetSessionEnumerator() else {
+                            continue;
+                        };
+                        let count = session_enum.GetCount().unwrap_or(0);
+                        for i in 0..count {
+                            let Ok(ctrl) = session_enum.GetSession(i) else {
+                                continue;
+                            };
+                            if ctrl.GetState().unwrap_or(AudioSessionStateExpired)
+                                != AudioSessionStateActive
+                            {
+                                continue;
+                            }
+                            let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                                continue;
+                            };
+                            let pid = ctrl2.GetProcessId().unwrap_or(0);
+                            if pid == 0 || pid == self.my_pid {
+                                continue;
+                            }
+                            let proc_lower = self
+                                .pid_cache
+                                .entry(pid)
+                                .or_insert_with(|| process_name_from_pid(pid).to_ascii_lowercase());
+                            let Some(&ch) = routes.get(proc_lower.as_str()) else {
+                                continue;
+                            };
+                            if let Ok(meter) = ctrl.cast::<IAudioMeterInformation>() {
+                                let (sl, sr) = read_meter_lr(&meter);
+                                let idx = ch.index();
+                                snap.channels_l[idx] = snap.channels_l[idx].max(sl);
+                                snap.channels_r[idx] = snap.channels_r[idx].max(sr);
+                            }
+                        }
+                    }
+                }
+
+                // 2. Default capture endpoint + active capture endpoints for MIC VU meter
+                if let Ok(cap_dev) = enumerator
+                    .GetDefaultAudioEndpoint(eCapture, eCommunications)
+                    .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eMultimedia))
+                {
+                    if let Ok(meter) = cap_dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) {
+                        let (cl, cr) = read_meter_lr(&meter);
+                        let mic_idx = ChannelId::Mic.index();
+                        snap.channels_l[mic_idx] = snap.channels_l[mic_idx].max(cl);
+                        snap.channels_r[mic_idx] = snap.channels_r[mic_idx].max(cr);
+                    }
+                }
+            }
+
+            snap
+        }
+    }
+
+    impl Default for WindowsMeterSampler {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use std::collections::HashMap;
+
+    use super::{AppAudioSession, ChannelSessionTargets, WindowsPeakSnapshot};
+    use crate::protocol::ChannelId;
+
+    pub fn enumerate_and_sync(
+        _routes: &HashMap<String, ChannelId>,
+        _targets: Option<&ChannelSessionTargets>,
+    ) -> Vec<AppAudioSession> {
+        Vec::new()
+    }
+
+    #[derive(Default)]
+    pub struct WindowsMeterSampler;
+
+    impl WindowsMeterSampler {
+        pub fn new() -> Self {
+            Self
+        }
+
+        pub fn sample(&mut self, _routes: &HashMap<String, ChannelId>) -> WindowsPeakSnapshot {
+            WindowsPeakSnapshot::default()
+        }
+    }
+}
+
+pub use imp::{enumerate_and_sync, WindowsMeterSampler};

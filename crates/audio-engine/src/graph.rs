@@ -1,0 +1,640 @@
+use std::f32::consts::TAU;
+
+use ringbuf::traits::{Consumer, Producer};
+use ringbuf::{HeapCons, HeapProd};
+
+use crate::dsp::biquad::{compute_biquad_coeffs, ParametricEq};
+use crate::dsp::denoise::MicDenoiser;
+use crate::dsp::dynamics::{Compressor, Limiter, NoiseGate};
+use crate::dsp::meter::MeterAccumulator;
+use crate::dsp::smoother::{
+    chatmix_gains, db_to_linear, fader_to_linear, pan_gains, OnePoleSmoother,
+};
+use crate::protocol::{
+    BusId, ChannelId, EngineCommand, MeterFrame, MixerPreset, TestSignalType, NUM_CHANNELS,
+};
+
+/// Pre-allocated stereo scratch buffer; never resized on the audio thread.
+pub struct AudioBuffer {
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+}
+
+impl AudioBuffer {
+    pub fn new(max_frames: usize) -> Self {
+        Self {
+            left: vec![0.0; max_frames],
+            right: vec![0.0; max_frames],
+        }
+    }
+
+    #[inline]
+    pub fn clear(&mut self, frames: usize) {
+        let n = frames.min(self.left.len());
+        self.left[..n].fill(0.0);
+        self.right[..n].fill(0.0);
+    }
+}
+
+/// Signal generator for live auditioning & automated testing (zero allocations).
+#[derive(Debug, Clone)]
+struct SignalGenerator {
+    mode: TestSignalType,
+    phase: f32,
+    phase2: f32,
+    phase3: f32,
+    rng: u32,
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    b3: f32,
+    b4: f32,
+    b5: f32,
+    b6: f32,
+}
+
+impl SignalGenerator {
+    fn new(seed: u32) -> Self {
+        Self {
+            mode: TestSignalType::Off,
+            phase: 0.0,
+            phase2: 0.0,
+            phase3: 0.0,
+            rng: seed.max(1),
+            b0: 0.0,
+            b1: 0.0,
+            b2: 0.0,
+            b3: 0.0,
+            b4: 0.0,
+            b5: 0.0,
+            b6: 0.0,
+        }
+    }
+
+    #[inline]
+    fn next_white(&mut self) -> f32 {
+        // Xorshift32 PRNG -> [-1.0, 1.0]
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        ((x as f32) / (u32::MAX as f32)) * 2.0 - 1.0
+    }
+
+    #[inline]
+    fn next_sample(&mut self, sample_rate: f32) -> (f32, f32) {
+        match self.mode {
+            TestSignalType::Off => (0.0, 0.0),
+            TestSignalType::Sine440 => {
+                let s = (self.phase * TAU).sin() * 0.28;
+                self.phase += 440.0 / sample_rate;
+                if self.phase >= 1.0 {
+                    self.phase -= 1.0;
+                }
+                (s, s)
+            }
+            TestSignalType::PinkNoise => {
+                // Paul Kellet's refined pink noise filter
+                let white = self.next_white();
+                self.b0 = 0.99886 * self.b0 + white * 0.0555179;
+                self.b1 = 0.99332 * self.b1 + white * 0.0750759;
+                self.b2 = 0.96900 * self.b2 + white * 0.1538520;
+                self.b3 = 0.86650 * self.b3 + white * 0.3104856;
+                self.b4 = 0.55000 * self.b4 + white * 0.5329522;
+                self.b5 = -0.7616 * self.b5 - white * 0.0168980;
+                let pink =
+                    (self.b0 + self.b1 + self.b2 + self.b3 + self.b4 + self.b5 + self.b6 + white * 0.5362)
+                        * 0.045;
+                self.b6 = white * 0.115926;
+                (pink, pink)
+            }
+            TestSignalType::Chord => {
+                // Warm A-minor9 chord for rich EQ & compressor auditioning
+                let s1 = (self.phase * TAU).sin();
+                let s2 = (self.phase2 * TAU).sin();
+                let s3 = (self.phase3 * TAU).sin();
+                self.phase = (self.phase + 220.0 / sample_rate) % 1.0;
+                self.phase2 = (self.phase2 + 261.63 / sample_rate) % 1.0;
+                self.phase3 = (self.phase3 + 329.63 / sample_rate) % 1.0;
+                let l = (s1 * 0.5 + s2 * 0.35 + s3 * 0.25) * 0.22;
+                let r = (s1 * 0.5 + s2 * 0.25 + s3 * 0.35) * 0.22;
+                (l, r)
+            }
+        }
+    }
+}
+
+/// Per-channel deterministic DSP strip:
+/// Input Gain -> Noise Suppression (Mic only) -> Noise Gate -> Parametric EQ -> Compressor -> Limiter -> Pan -> Dual-Bus Faders.
+pub struct ChannelStrip {
+    pub id: ChannelId,
+    input_gain: OnePoleSmoother,
+    denoiser: Option<MicDenoiser>,
+    gate: NoiseGate,
+    eq: ParametricEq,
+    compressor: Compressor,
+    limiter: Limiter,
+    pan_l: OnePoleSmoother,
+    pan_r: OnePoleSmoother,
+    personal_fader_pos: f32,
+    personal_mute: bool,
+    personal_gain: OnePoleSmoother,
+    stream_fader_pos: f32,
+    stream_mute: bool,
+    stream_gain: OnePoleSmoother,
+    solo: bool,
+    signal_gen: SignalGenerator,
+    meter: MeterAccumulator,
+}
+
+impl ChannelStrip {
+    pub fn new(id: ChannelId, sample_rate: f32) -> Self {
+        let is_mic = id == ChannelId::Mic;
+        Self {
+            id,
+            input_gain: OnePoleSmoother::new(1.0, 10.0, sample_rate),
+            denoiser: if is_mic {
+                Some(MicDenoiser::new())
+            } else {
+                None
+            },
+            gate: NoiseGate::new(sample_rate),
+            eq: ParametricEq::new(sample_rate),
+            compressor: Compressor::new(sample_rate),
+            limiter: Limiter::new(sample_rate),
+            pan_l: OnePoleSmoother::new(1.0, 10.0, sample_rate),
+            pan_r: OnePoleSmoother::new(1.0, 10.0, sample_rate),
+            personal_fader_pos: 0.75,
+            personal_mute: is_mic,
+            personal_gain: OnePoleSmoother::new(if is_mic { 0.0 } else { 1.0 }, 10.0, sample_rate),
+            stream_fader_pos: 0.75,
+            stream_mute: false,
+            stream_gain: OnePoleSmoother::new(1.0, 10.0, sample_rate),
+            solo: false,
+            signal_gen: SignalGenerator::new(0xA0D1_0001 + id.index() as u32),
+            meter: MeterAccumulator::new(),
+        }
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        self.input_gain.set_time_ms(10.0, sample_rate);
+        self.gate.set_sample_rate(sample_rate);
+        self.eq.set_sample_rate(sample_rate);
+        self.compressor.set_sample_rate(sample_rate);
+        self.limiter.set_sample_rate(sample_rate);
+        self.pan_l.set_time_ms(10.0, sample_rate);
+        self.pan_r.set_time_ms(10.0, sample_rate);
+        self.personal_gain.set_time_ms(10.0, sample_rate);
+        self.stream_gain.set_time_ms(10.0, sample_rate);
+    }
+
+    fn update_bus_targets(&mut self, any_solo: bool, chatmix_mult: f32, streamer_mode: bool) {
+        let solo_blocked = any_solo && !self.solo;
+        let personal_lin = if self.personal_mute || solo_blocked {
+            0.0
+        } else {
+            fader_to_linear(self.personal_fader_pos) * chatmix_mult
+        };
+        self.personal_gain.set_target(personal_lin);
+
+        let stream_lin = if !streamer_mode {
+            personal_lin
+        } else if self.stream_mute || solo_blocked {
+            0.0
+        } else {
+            fader_to_linear(self.stream_fader_pos)
+        };
+        self.stream_gain.set_target(stream_lin);
+    }
+}
+
+/// Fixed-topology real-time audio mixer graph.
+/// All buffers and DSP objects are allocated once on creation; `process_block` is strictly
+/// lock-free and allocation-free.
+pub struct MixerGraph {
+    sample_rate: f32,
+    channels: [ChannelStrip; NUM_CHANNELS],
+    streamer_mode: bool,
+    chatmix: f32,
+    personal_master_fader: f32,
+    personal_master_mute: bool,
+    personal_master_gain: OnePoleSmoother,
+    personal_master_limiter: Limiter,
+    personal_master_meter: MeterAccumulator,
+    stream_master_fader: f32,
+    stream_master_mute: bool,
+    stream_master_gain: OnePoleSmoother,
+    stream_master_limiter: Limiter,
+    stream_master_meter: MeterAccumulator,
+    meter_frame_counter: u32,
+    meter_interval_frames: u32,
+    xrun_count: u64,
+    last_load_pct: f32,
+    cmd_rx: Option<HeapCons<EngineCommand>>,
+    meter_tx: Option<HeapProd<MeterFrame>>,
+}
+
+impl MixerGraph {
+    pub fn new(
+        sample_rate: u32,
+        preset: &MixerPreset,
+        cmd_rx: Option<HeapCons<EngineCommand>>,
+        meter_tx: Option<HeapProd<MeterFrame>>,
+    ) -> Self {
+        let sr = sample_rate.max(8000) as f32;
+        let channels = core::array::from_fn(|i| ChannelStrip::new(ChannelId::ALL[i], sr));
+        let mut graph = Self {
+            sample_rate: sr,
+            channels,
+            streamer_mode: preset.streamer_mode,
+            chatmix: preset.chatmix,
+            personal_master_fader: preset.personal_master_fader,
+            personal_master_mute: preset.personal_master_mute,
+            personal_master_gain: OnePoleSmoother::new(1.0, 10.0, sr),
+            personal_master_limiter: Limiter::new(sr),
+            personal_master_meter: MeterAccumulator::new(),
+            stream_master_fader: preset.stream_master_fader,
+            stream_master_mute: preset.stream_master_mute,
+            stream_master_gain: OnePoleSmoother::new(1.0, 10.0, sr),
+            stream_master_limiter: Limiter::new(sr),
+            stream_master_meter: MeterAccumulator::new(),
+            meter_frame_counter: 0,
+            // Emit meter frames at ~60 Hz (800 samples at 48 kHz)
+            meter_interval_frames: (sr / 60.0).round().max(128.0) as u32,
+            xrun_count: 0,
+            last_load_pct: 0.0,
+            cmd_rx,
+            meter_tx,
+        };
+        graph.apply_preset_immediate(preset);
+        graph
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: u32) {
+        let sr = sample_rate.max(8000) as f32;
+        self.sample_rate = sr;
+        self.meter_interval_frames = (sr / 60.0).round().max(128.0) as u32;
+        for ch in &mut self.channels {
+            ch.set_sample_rate(sr);
+        }
+        self.personal_master_gain.set_time_ms(10.0, sr);
+        self.personal_master_limiter.set_sample_rate(sr);
+        self.stream_master_gain.set_time_ms(10.0, sr);
+        self.stream_master_limiter.set_sample_rate(sr);
+    }
+
+    pub fn apply_preset_immediate(&mut self, preset: &MixerPreset) {
+        self.streamer_mode = preset.streamer_mode;
+        self.chatmix = preset.chatmix.clamp(-1.0, 1.0);
+        self.personal_master_fader = preset.personal_master_fader.clamp(0.0, 1.0);
+        self.personal_master_mute = preset.personal_master_mute;
+        self.stream_master_fader = preset.stream_master_fader.clamp(0.0, 1.0);
+        self.stream_master_mute = preset.stream_master_mute;
+
+        for (i, st) in preset.channels.iter().enumerate() {
+            let strip = &mut self.channels[i];
+            strip.input_gain.snap(db_to_linear(st.input_gain_db.clamp(-24.0, 24.0)));
+            if let Some(d) = &mut strip.denoiser {
+                d.set_config(st.denoise);
+            }
+            strip.gate.set_config(st.gate);
+            strip.eq.enabled = st.eq_enabled;
+            for (b_idx, band) in st.eq_bands.iter().enumerate() {
+                let coeffs = compute_biquad_coeffs(band, self.sample_rate);
+                strip.eq.snap_band(b_idx, band.enabled, coeffs);
+            }
+            strip.compressor.set_config(st.compressor);
+            strip.limiter.set_config(st.limiter);
+            let (pl, pr) = pan_gains(st.pan);
+            strip.pan_l.snap(pl);
+            strip.pan_r.snap(pr);
+            strip.personal_fader_pos = st.personal_fader.clamp(0.0, 1.0);
+            strip.personal_mute = st.personal_mute;
+            strip.stream_fader_pos = st.stream_fader.clamp(0.0, 1.0);
+            strip.stream_mute = st.stream_mute;
+            strip.solo = st.solo;
+            strip.signal_gen.mode = st.test_signal;
+        }
+        self.refresh_all_gains();
+    }
+
+    #[inline]
+    fn refresh_all_gains(&mut self) {
+        let any_solo = self.channels.iter().any(|c| c.solo);
+        let (game_cm, chat_cm) = chatmix_gains(self.chatmix);
+
+        for ch in &mut self.channels {
+            let cm = match ch.id {
+                ChannelId::Game => game_cm,
+                ChannelId::Chat => chat_cm,
+                _ => 1.0,
+            };
+            ch.update_bus_targets(any_solo, cm, self.streamer_mode);
+        }
+
+        let pm = if self.personal_master_mute {
+            0.0
+        } else {
+            fader_to_linear(self.personal_master_fader)
+        };
+        self.personal_master_gain.set_target(pm);
+
+        let sm = if self.stream_master_mute {
+            0.0
+        } else {
+            fader_to_linear(self.stream_master_fader)
+        };
+        self.stream_master_gain.set_target(sm);
+    }
+
+    /// Apply a single real-time command (wait-free, zero alloc).
+    #[inline]
+    pub fn apply_command(&mut self, cmd: EngineCommand) {
+        match cmd {
+            EngineCommand::SetInputGain { ch, db } => {
+                self.channels[ch.index()]
+                    .input_gain
+                    .set_target(db_to_linear(db.clamp(-24.0, 24.0)));
+            }
+            EngineCommand::SetBusFader { ch, bus, fader } => {
+                let strip = &mut self.channels[ch.index()];
+                match bus {
+                    BusId::Personal => strip.personal_fader_pos = fader.clamp(0.0, 1.0),
+                    BusId::Stream => strip.stream_fader_pos = fader.clamp(0.0, 1.0),
+                }
+                self.refresh_all_gains();
+            }
+            EngineCommand::SetBusMute { ch, bus, muted } => {
+                let strip = &mut self.channels[ch.index()];
+                match bus {
+                    BusId::Personal => strip.personal_mute = muted,
+                    BusId::Stream => strip.stream_mute = muted,
+                }
+                self.refresh_all_gains();
+            }
+            EngineCommand::SetPan { ch, pan } => {
+                let (pl, pr) = pan_gains(pan);
+                let strip = &mut self.channels[ch.index()];
+                strip.pan_l.set_target(pl);
+                strip.pan_r.set_target(pr);
+            }
+            EngineCommand::SetSolo { ch, solo } => {
+                self.channels[ch.index()].solo = solo;
+                self.refresh_all_gains();
+            }
+            EngineCommand::SetMasterFader { bus, fader } => {
+                match bus {
+                    BusId::Personal => self.personal_master_fader = fader.clamp(0.0, 1.0),
+                    BusId::Stream => self.stream_master_fader = fader.clamp(0.0, 1.0),
+                }
+                self.refresh_all_gains();
+            }
+            EngineCommand::SetMasterMute { bus, muted } => {
+                match bus {
+                    BusId::Personal => self.personal_master_mute = muted,
+                    BusId::Stream => self.stream_master_mute = muted,
+                }
+                self.refresh_all_gains();
+            }
+            EngineCommand::SetChatMix { value } => {
+                self.chatmix = value.clamp(-1.0, 1.0);
+                self.refresh_all_gains();
+            }
+            EngineCommand::SetStreamerMode { enabled } => {
+                self.streamer_mode = enabled;
+                self.refresh_all_gains();
+            }
+            EngineCommand::SetEqEnabled { ch, enabled } => {
+                self.channels[ch.index()].eq.enabled = enabled;
+            }
+            EngineCommand::SetEqBand {
+                ch,
+                band,
+                enabled,
+                coeffs,
+            } => {
+                self.channels[ch.index()].eq.set_band(band, enabled, coeffs);
+            }
+            EngineCommand::SetGate { ch, config } => {
+                self.channels[ch.index()].gate.set_config(config);
+            }
+            EngineCommand::SetCompressor { ch, config } => {
+                self.channels[ch.index()].compressor.set_config(config);
+            }
+            EngineCommand::SetLimiter { ch, config } => {
+                self.channels[ch.index()].limiter.set_config(config);
+            }
+            EngineCommand::SetDenoise { ch, config } => {
+                if let Some(d) = &mut self.channels[ch.index()].denoiser {
+                    d.set_config(config);
+                }
+            }
+            EngineCommand::SetTestSignal { ch, signal } => {
+                self.channels[ch.index()].signal_gen.mode = signal;
+            }
+        }
+    }
+
+    #[inline]
+    pub fn drain_commands(&mut self) {
+        if let Some(mut rx) = self.cmd_rx.take() {
+            while let Some(cmd) = rx.try_pop() {
+                self.apply_command(cmd);
+            }
+            self.cmd_rx = Some(rx);
+        }
+    }
+
+    #[inline]
+    pub fn record_telemetry(&mut self, load_pct: f32, deadline_exceeded: bool) {
+        self.last_load_pct = self.last_load_pct * 0.85 + load_pct * 0.15;
+        if deadline_exceeded {
+            self.xrun_count = self.xrun_count.saturating_add(1);
+        }
+    }
+
+    /// Core real-time audio processing block:
+    /// - `channel_inputs`: 5 stereo input slices `(left, right)` of length `frames`
+    /// - `personal_out_l/r`: Personal Mix output bus (primary device)
+    /// - `stream_out_l/r`: Stream Mix output bus
+    ///
+    /// Strictly ZERO heap allocations, ZERO locks, ZERO syscalls/I/O.
+    #[inline]
+    pub fn process_block(
+        &mut self,
+        channel_inputs: &[(&[f32], &[f32]); NUM_CHANNELS],
+        personal_out_l: &mut [f32],
+        personal_out_r: &mut [f32],
+        stream_out_l: &mut [f32],
+        stream_out_r: &mut [f32],
+    ) {
+        self.process_block_routed(
+            channel_inputs,
+            &[0; NUM_CHANNELS],
+            personal_out_l,
+            personal_out_r,
+            &mut [],
+            stream_out_l,
+            stream_out_r,
+        );
+    }
+
+    /// Extended real-time processing block supporting per-channel independent output devices:
+    /// - `channel_output_bus[ch] == 0` sums into the primary `personal_out_l/r` bus.
+    /// - `channel_output_bus[ch] == k` (1..=aux_outs.len()) sums into `aux_outs[k - 1]`.
+    /// Strictly ZERO heap allocations, ZERO locks, ZERO syscalls/I/O.
+    #[inline]
+    pub fn process_block_routed(
+        &mut self,
+        channel_inputs: &[(&[f32], &[f32]); NUM_CHANNELS],
+        channel_output_bus: &[u8; NUM_CHANNELS],
+        personal_out_l: &mut [f32],
+        personal_out_r: &mut [f32],
+        aux_outs: &mut [AudioBuffer],
+        stream_out_l: &mut [f32],
+        stream_out_r: &mut [f32],
+    ) {
+        self.drain_commands();
+
+        let frames = personal_out_l
+            .len()
+            .min(personal_out_r.len())
+            .min(stream_out_l.len())
+            .min(stream_out_r.len());
+
+        let sr = self.sample_rate;
+        let num_aux = aux_outs.len();
+        for buf in aux_outs.iter_mut() {
+            buf.clear(frames);
+        }
+
+        for i in 0..frames {
+            let mut sum_personal_l = 0.0_f32;
+            let mut sum_personal_r = 0.0_f32;
+            let mut sum_stream_l = 0.0_f32;
+            let mut sum_stream_r = 0.0_f32;
+
+            for ch_idx in 0..NUM_CHANNELS {
+                let (in_l_slice, in_r_slice) = channel_inputs[ch_idx];
+                let ch = &mut self.channels[ch_idx];
+
+                let (gen_l, gen_r) = ch.signal_gen.next_sample(sr);
+                let mut l = in_l_slice.get(i).copied().unwrap_or(0.0) + gen_l;
+                let mut r = in_r_slice.get(i).copied().unwrap_or(0.0) + gen_r;
+
+                // 1. Input Gain
+                let in_g = ch.input_gain.next_sample();
+                l *= in_g;
+                r *= in_g;
+
+                // 2. Noise Suppression (Mic only, RNNoise)
+                if let Some(denoiser) = &mut ch.denoiser {
+                    (l, r) = denoiser.process_sample(l, r);
+                }
+
+                // 3. Noise Gate
+                (l, r) = ch.gate.process_sample(l, r);
+
+                // 4. Parametric EQ (10-band Biquad TDF-II)
+                (l, r) = ch.eq.process_sample(l, r);
+
+                // 5. Compressor
+                (l, r) = ch.compressor.process_sample(l, r);
+
+                // 6. Brickwall Limiter
+                (l, r) = ch.limiter.process_sample(l, r);
+
+                // 7. Pan
+                let pl = ch.pan_l.next_sample();
+                let pr = ch.pan_r.next_sample();
+                let panned_l = l * pl;
+                let panned_r = r * pr;
+
+                // 8. Dual-Bus Output Faders (Personal + Stream)
+                let p_gain = ch.personal_gain.next_sample();
+                let s_gain = ch.stream_gain.next_sample();
+
+                let post_p_l = panned_l * p_gain;
+                let post_p_r = panned_r * p_gain;
+                let post_s_l = panned_l * s_gain;
+                let post_s_r = panned_r * s_gain;
+
+                // Meter reflects audible strip level (and pre-monitoring mic level when MON is muted)
+                let (meter_l, meter_r) = if ch_idx == ChannelId::Mic.index()
+                    && ch.personal_mute
+                    && !ch.stream_mute
+                {
+                    if self.streamer_mode {
+                        (post_s_l, post_s_r)
+                    } else {
+                        let mic_g = fader_to_linear(ch.personal_fader_pos);
+                        (panned_l * mic_g, panned_r * mic_g)
+                    }
+                } else if ch.personal_mute && !ch.stream_mute {
+                    (post_s_l, post_s_r)
+                } else {
+                    (post_p_l, post_p_r)
+                };
+                ch.meter.push(
+                    meter_l,
+                    meter_r,
+                    ch.compressor.gain_reduction_db(),
+                    ch.gate.is_open(),
+                );
+
+                let bus_idx = channel_output_bus[ch_idx] as usize;
+                if bus_idx > 0 && bus_idx <= num_aux {
+                    aux_outs[bus_idx - 1].left[i] += post_p_l;
+                    aux_outs[bus_idx - 1].right[i] += post_p_r;
+                } else {
+                    sum_personal_l += post_p_l;
+                    sum_personal_r += post_p_r;
+                }
+                sum_stream_l += post_s_l;
+                sum_stream_r += post_s_r;
+            }
+
+            // Personal Master Bus (applies master gain to primary + any independent per-channel output buses)
+            let pm_g = self.personal_master_gain.next_sample();
+            let (out_pl, out_pr) = self
+                .personal_master_limiter
+                .process_sample(sum_personal_l * pm_g, sum_personal_r * pm_g);
+            personal_out_l[i] = out_pl;
+            personal_out_r[i] = out_pr;
+            self.personal_master_meter.push(out_pl, out_pr, 0.0, true);
+
+            for buf in aux_outs.iter_mut() {
+                buf.left[i] = (buf.left[i] * pm_g).clamp(-1.0, 1.0);
+                buf.right[i] = (buf.right[i] * pm_g).clamp(-1.0, 1.0);
+            }
+
+            // Stream Master Bus
+            let sm_g = self.stream_master_gain.next_sample();
+            let (out_sl, out_sr) = self
+                .stream_master_limiter
+                .process_sample(sum_stream_l * sm_g, sum_stream_r * sm_g);
+            stream_out_l[i] = out_sl;
+            stream_out_r[i] = out_sr;
+            self.stream_master_meter.push(out_sl, out_sr, 0.0, true);
+
+            // Publish meter frame at ~60 Hz (never per audio buffer)
+            self.meter_frame_counter += 1;
+            if self.meter_frame_counter >= self.meter_interval_frames {
+                self.meter_frame_counter = 0;
+                if let Some(tx) = &mut self.meter_tx {
+                    let frame = MeterFrame {
+                        channels: core::array::from_fn(|idx| self.channels[idx].meter.take_snapshot()),
+                        personal_master: self.personal_master_meter.take_snapshot(),
+                        stream_master: self.stream_master_meter.take_snapshot(),
+                        callback_load_pct: self.last_load_pct,
+                        xrun_count: self.xrun_count,
+                        sample_rate: self.sample_rate as u32,
+                        buffer_frames: frames as u32,
+                    };
+                    let _ = tx.try_push(frame);
+                }
+            }
+        }
+    }
+}

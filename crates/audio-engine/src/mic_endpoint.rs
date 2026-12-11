@@ -1,0 +1,220 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HardwareMicStatus {
+    pub device_name: String,
+    pub muted: bool,
+    pub available: bool,
+}
+
+impl Default for HardwareMicStatus {
+    fn default() -> Self {
+        Self {
+            device_name: "Default Microphone".to_string(),
+            muted: false,
+            available: false,
+        }
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{
+        eCapture, eCommunications, eMultimedia, IMMDevice, IMMDeviceEnumerator,
+        MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+        STGM_READ,
+    };
+
+    use super::HardwareMicStatus;
+
+    struct ComGuard(bool);
+
+    impl ComGuard {
+        fn init() -> Self {
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            Self(hr.is_ok())
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    unsafe fn device_friendly_name(dev: &IMMDevice) -> String {
+        let Ok(store) = dev.OpenPropertyStore(STGM_READ) else {
+            return "Microphone".to_string();
+        };
+        let Ok(val) = store.GetValue(&PKEY_Device_FriendlyName) else {
+            return "Microphone".to_string();
+        };
+        let s = val.to_string();
+        if s.trim().is_empty() {
+            "Microphone".to_string()
+        } else {
+            s
+        }
+    }
+
+    unsafe fn find_target_mic(
+        enumerator: &IMMDeviceEnumerator,
+        preferred_name: Option<&str>,
+    ) -> Option<(IMMDevice, String)> {
+        let pref = preferred_name
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        if let Ok(collection) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) {
+            let count = collection.GetCount().unwrap_or(0);
+            let mut all: Vec<(IMMDevice, String)> = Vec::new();
+            for i in 0..count {
+                if let Ok(dev) = collection.Item(i) {
+                    let name = device_friendly_name(&dev);
+                    all.push((dev, name));
+                }
+            }
+
+            // 1. Exact or substring match against user's configured Mic input device
+            if let Some(ref target) = pref {
+                if let Some(exact) = all
+                    .iter()
+                    .find(|(_, n)| n.to_ascii_lowercase() == *target)
+                {
+                    return Some(exact.clone());
+                }
+                if let Some(partial) = all
+                    .iter()
+                    .find(|(_, n)| n.to_ascii_lowercase().contains(target))
+                {
+                    return Some(partial.clone());
+                }
+            }
+
+            // 2. If default capture is a virtual Sonar mic, prefer a real hardware mic (e.g. SteelSeries Alias)
+            if let Ok(def) = enumerator
+                .GetDefaultAudioEndpoint(eCapture, eCommunications)
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eMultimedia))
+            {
+                let def_name = device_friendly_name(&def);
+                let def_lower = def_name.to_ascii_lowercase();
+                if def_lower.contains("sonar") {
+                    if let Some(hw) = all.iter().find(|(_, n)| {
+                        let l = n.to_ascii_lowercase();
+                        l.contains("steelseries") && !l.contains("sonar")
+                    }) {
+                        return Some(hw.clone());
+                    }
+                }
+                return Some((def, def_name));
+            }
+
+            if let Some(first) = all.into_iter().next() {
+                return Some(first);
+            }
+        }
+
+        // Direct default fallback
+        let dev = enumerator
+            .GetDefaultAudioEndpoint(eCapture, eCommunications)
+            .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eMultimedia))
+            .ok()?;
+        let name = device_friendly_name(&dev);
+        Some((dev, name))
+    }
+
+    pub fn get_hardware_mic_status(preferred_name: Option<&str>) -> HardwareMicStatus {
+        let _com = ComGuard::init();
+        unsafe {
+            let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            else {
+                return HardwareMicStatus::default();
+            };
+            let Some((dev, name)) = find_target_mic(&enumerator, preferred_name) else {
+                return HardwareMicStatus::default();
+            };
+            let Ok(vol) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else {
+                return HardwareMicStatus {
+                    device_name: name,
+                    muted: false,
+                    available: false,
+                };
+            };
+            let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            HardwareMicStatus {
+                device_name: name,
+                muted,
+                available: true,
+            }
+        }
+    }
+
+    pub fn set_hardware_mic_mute(
+        preferred_name: Option<&str>,
+        muted: bool,
+    ) -> Result<HardwareMicStatus, String> {
+        let _com = ComGuard::init();
+        unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .map_err(|e| format!("Failed to create MMDeviceEnumerator: {e}"))?;
+            let (dev, name) = find_target_mic(&enumerator, preferred_name)
+                .ok_or_else(|| "No active Windows microphone endpoint found".to_string())?;
+            let vol = dev
+                .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+                .map_err(|e| format!("Failed to activate IAudioEndpointVolume on '{name}': {e}"))?;
+            vol.SetMute(muted, std::ptr::null())
+                .map_err(|e| format!("Failed to set hardware mute on '{name}': {e}"))?;
+            let actual = vol.GetMute().map(|b| b.as_bool()).unwrap_or(muted);
+            Ok(HardwareMicStatus {
+                device_name: name,
+                muted: actual,
+                available: true,
+            })
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use super::HardwareMicStatus;
+
+    pub fn get_hardware_mic_status(_preferred_name: Option<&str>) -> HardwareMicStatus {
+        HardwareMicStatus::default()
+    }
+
+    pub fn set_hardware_mic_mute(
+        _preferred_name: Option<&str>,
+        muted: bool,
+    ) -> Result<HardwareMicStatus, String> {
+        Ok(HardwareMicStatus {
+            device_name: "Microphone".to_string(),
+            muted,
+            available: false,
+        })
+    }
+}
+
+pub use imp::{get_hardware_mic_status, set_hardware_mic_mute};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_detect_hardware_mic_readonly() {
+        let status = get_hardware_mic_status(None);
+        println!(
+            "Detected hardware mic endpoint: '{}' (available={}, muted={})",
+            status.device_name, status.available, status.muted
+        );
+    }
+}

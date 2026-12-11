@@ -1,0 +1,200 @@
+import React, { useEffect, useRef } from "react";
+import { ChannelMeter, MeterFrame } from "../types/mixer";
+
+interface MeterCanvasProps {
+  meterRef: React.MutableRefObject<MeterFrame>;
+  selector: (frame: MeterFrame) => ChannelMeter;
+  width?: number;
+  accentColor?: string;
+}
+
+const MIN_DB = -60;
+const MAX_DB = 6;
+
+function dbToRatio(db: number): number {
+  if (!Number.isFinite(db) || db <= MIN_DB) return 0;
+  return Math.max(0, Math.min(1, (db - MIN_DB) / (MAX_DB - MIN_DB)));
+}
+
+/**
+ * 60 FPS HTML5 Canvas stereo peak/RMS + peak-hold meter.
+ * Automatically fills its container height so it stays 1:1 aligned with adjacent faders,
+ * and reads directly from `meterRef` inside `requestAnimationFrame` (zero React re-renders).
+ */
+export const MeterCanvas: React.FC<MeterCanvasProps> = ({
+  meterRef,
+  selector,
+  width = 26,
+  accentColor = "#22d3ee",
+}) => {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const canvas = canvasRef.current;
+    if (!wrap || !canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let cssW = width;
+    let cssH = Math.max(80, wrap.clientHeight || 160);
+    let gradient: CanvasGradient;
+
+    const resize = () => {
+      cssW = Math.max(18, wrap.clientWidth || width);
+      cssH = Math.max(80, wrap.clientHeight || 160);
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      gradient = ctx.createLinearGradient(0, cssH, 0, 0);
+      gradient.addColorStop(0.0, "#059669");
+      gradient.addColorStop(0.55, "#10b981");
+      gradient.addColorStop(0.78, "#facc15");
+      gradient.addColorStop(0.91, "#f97316");
+      gradient.addColorStop(1.0, "#f43f5e");
+    };
+
+    resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(wrap);
+
+    // Ballistic state (fast attack, ~300 ms / 20 dB decay = 66.7 dB/sec)
+    let dispL = -96;
+    let dispR = -96;
+    let rmsL = -96;
+    let rmsR = -96;
+    let holdL = -96;
+    let holdR = -96;
+    let holdTimeL = 0;
+    let holdTimeR = 0;
+    let clipHold = 0;
+    let lastTs = performance.now();
+    let rafId = 0;
+
+    const draw = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+
+      const m = selectorRef.current(meterRef.current);
+      const decayRateDbPerSec = 20.0 / 0.3;
+
+      if (m.peak_l_db >= dispL) {
+        dispL = m.peak_l_db;
+      } else {
+        dispL = Math.max(m.peak_l_db, dispL - decayRateDbPerSec * dt);
+      }
+      if (m.peak_r_db >= dispR) {
+        dispR = m.peak_r_db;
+      } else {
+        dispR = Math.max(m.peak_r_db, dispR - decayRateDbPerSec * dt);
+      }
+
+      rmsL += (m.rms_l_db - rmsL) * Math.min(1, dt * 18);
+      rmsR += (m.rms_r_db - rmsR) * Math.min(1, dt * 18);
+
+      if (m.peak_l_db >= holdL) {
+        holdL = m.peak_l_db;
+        holdTimeL = 1.5;
+      } else if (holdTimeL > 0) {
+        holdTimeL -= dt;
+      } else {
+        holdL = Math.max(-96, holdL - 32 * dt);
+      }
+
+      if (m.peak_r_db >= holdR) {
+        holdR = m.peak_r_db;
+        holdTimeR = 1.5;
+      } else if (holdTimeR > 0) {
+        holdTimeR -= dt;
+      } else {
+        holdR = Math.max(-96, holdR - 32 * dt);
+      }
+
+      if (m.clipping) {
+        clipHold = 1.2;
+      } else if (clipHold > 0) {
+        clipHold -= dt;
+      }
+
+      ctx.clearRect(0, 0, cssW, cssH);
+      ctx.fillStyle = "#080b10";
+      ctx.fillRect(0, 0, cssW, cssH);
+
+      const topClipH = 5;
+      const barTop = topClipH + 3;
+      const barH = Math.max(10, cssH - barTop - 2);
+      const barW = Math.max(4, Math.floor((cssW - 7) / 2));
+      const xL = 2;
+      const xR = xL + barW + 3;
+
+      // Clip LED header
+      ctx.fillStyle = clipHold > 0 ? "#f43f5e" : "#1e293b";
+      ctx.fillRect(xL, 1, cssW - 4, topClipH);
+
+      // Recessed stereo meter tracks
+      ctx.fillStyle = "#111723";
+      ctx.fillRect(xL, barTop, barW, barH);
+      ctx.fillRect(xR, barTop, barW, barH);
+
+      // Peak bars
+      const hL = dbToRatio(dispL) * barH;
+      const hR = dbToRatio(dispR) * barH;
+      ctx.fillStyle = gradient;
+      if (hL > 0.5) {
+        ctx.fillRect(xL, barTop + barH - hL, barW, hL);
+      }
+      if (hR > 0.5) {
+        ctx.fillRect(xR, barTop + barH - hR, barW, hR);
+      }
+
+      // RMS hairline indicator
+      const rHL = dbToRatio(rmsL) * barH;
+      const rHR = dbToRatio(rmsR) * barH;
+      ctx.fillStyle = "rgba(255, 255, 255, 0.24)";
+      if (rHL > 1) ctx.fillRect(xL, barTop + barH - rHL, barW, 1.5);
+      if (rHR > 1) ctx.fillRect(xR, barTop + barH - rHR, barW, 1.5);
+
+      // Peak-hold ticks
+      const holdYL = barTop + barH - dbToRatio(holdL) * barH;
+      const holdYR = barTop + barH - dbToRatio(holdR) * barH;
+      ctx.fillStyle = holdL > -1 ? "#fda4af" : accentColor;
+      if (holdL > MIN_DB + 0.5) {
+        ctx.fillRect(xL, Math.max(barTop, holdYL - 1), barW, 2);
+      }
+      ctx.fillStyle = holdR > -1 ? "#fda4af" : accentColor;
+      if (holdR > MIN_DB + 0.5) {
+        ctx.fillRect(xR, Math.max(barTop, holdYR - 1), barW, 2);
+      }
+
+      // Segment grid lines
+      ctx.fillStyle = "rgba(8, 11, 16, 0.65)";
+      for (const tickDb of [0, -6, -12, -24, -36, -48]) {
+        const ty = Math.round(barTop + barH - dbToRatio(tickDb) * barH);
+        ctx.fillRect(xL, ty, cssW - 4, tickDb === 0 ? 1.5 : 1);
+      }
+
+      rafId = requestAnimationFrame(draw);
+    };
+
+    rafId = requestAnimationFrame(draw);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
+  }, [meterRef, width, accentColor]);
+
+  return (
+    <div
+      ref={wrapRef}
+      className="meter-canvas-wrap"
+      style={{ width }}
+    >
+      <canvas ref={canvasRef} className="meter-canvas-el" />
+    </div>
+  );
+};

@@ -1,0 +1,751 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Headphones, Radio, VolumeX } from "lucide-react";
+import {
+  AppAudioSession,
+  AudioDeviceList,
+  BusId,
+  CHANNEL_ORDER,
+  ChannelId,
+  CompressorConfig,
+  DenoiseConfig,
+  emptyMeterFrame,
+  EqBandConfig,
+  faderToDb,
+  formatDb,
+  GateConfig,
+  HardwareMicStatus,
+  LimiterConfig,
+  MeterFrame,
+  MixerPreset,
+  PresetSummary,
+  TestSignalType,
+} from "./types/mixer";
+import { fallbackPreset, mixerApi } from "./utils/tauriBridge";
+import { TopBar } from "./components/TopBar";
+import { ChannelStrip } from "./components/ChannelStrip";
+import { MeterCanvas } from "./components/MeterCanvas";
+import { ChatMixControl } from "./components/ChatMixControl";
+import { DspPanel } from "./components/DspPanel";
+import { AppRouterModal } from "./components/AppRouterModal";
+import { SonarImportModal } from "./components/SonarImportModal";
+import { AppDropZone, DropTargetId } from "./components/AppDropZone";
+
+export default function App() {
+  const [preset, setPreset] = useState<MixerPreset>(fallbackPreset);
+  const [presets, setPresets] = useState<PresetSummary[]>([]);
+  const [devices, setDevices] = useState<AudioDeviceList>({
+    inputs: [],
+    outputs: [],
+    engine_sample_rate: 48000,
+    active_personal_output: null,
+    active_stream_output: null,
+    stream_healthy: true,
+  });
+  const [sessions, setSessions] = useState<AppAudioSession[]>([]);
+  const [micHwStatus, setMicHwStatus] = useState<HardwareMicStatus>({
+    device_name: "Microphone",
+    muted: false,
+    available: false,
+  });
+  const [selectedChannel, setSelectedChannel] = useState<ChannelId>("game");
+  const [routerOpen, setRouterOpen] = useState(false);
+  const [sonarImportOpen, setSonarImportOpen] = useState(false);
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [dragState, setDragState] = useState<{
+    session: AppAudioSession;
+    x: number;
+    y: number;
+    overTarget: DropTargetId | null;
+  } | null>(null);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(
+    null
+  );
+
+  // Mutable ref updated directly from Tauri `mixer://meters` event -> read by 60 FPS Canvas meters
+  const meterRef = useRef<MeterFrame>(emptyMeterFrame());
+
+  const showToast = useCallback((text: string, isError = false) => {
+    setToast({ text, isError });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 3200);
+  }, []);
+
+  const refreshDevicesAndSessions = useCallback(async () => {
+    try {
+      const [devList, sessList, hwMic] = await Promise.all([
+        mixerApi.listAudioDevices(),
+        mixerApi.listAppSessions(),
+        mixerApi.getMicHardwareStatus(),
+      ]);
+      setDevices(devList);
+      setSessions(sessList);
+      setMicHwStatus(hwMic);
+    } catch (err) {
+      showToast(`Failed to query audio devices: ${String(err)}`, true);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    let unlistenMeters: (() => void) | null = null;
+    let unlistenDevices: (() => void) | null = null;
+    let unlistenSessions: (() => void) | null = null;
+    let unlistenMicHw: (() => void) | null = null;
+
+    (async () => {
+      const [initialState, presetList, bootEnabled] = await Promise.all([
+        mixerApi.getMixerState(),
+        mixerApi.listPresets(),
+        mixerApi.getAutostartEnabled(),
+      ]);
+      setPreset(initialState);
+      setPresets(presetList);
+      setAutostartEnabled(bootEnabled);
+      await refreshDevicesAndSessions();
+
+      unlistenMeters = await mixerApi.subscribeMeters((frame) => {
+        meterRef.current = frame;
+      });
+      unlistenDevices = await mixerApi.subscribeDevicesChanged(() => {
+        void refreshDevicesAndSessions();
+      });
+      unlistenSessions = await mixerApi.subscribeSessions((list) => {
+        setSessions(list);
+      });
+      unlistenMicHw = await mixerApi.subscribeMicHwStatus((status) => {
+        setMicHwStatus(status);
+      });
+    })();
+
+    return () => {
+      unlistenMeters?.();
+      unlistenDevices?.();
+      unlistenSessions?.();
+      unlistenMicHw?.();
+    };
+  }, [refreshDevicesAndSessions]);
+
+  const updateChannelLocal = useCallback(
+    (chId: ChannelId, patch: (c: MixerPreset["channels"][number]) => MixerPreset["channels"][number]) => {
+      setPreset((prev) => ({
+        ...prev,
+        channels: prev.channels.map((c) => (c.id === chId ? patch(c) : c)),
+      }));
+    },
+    []
+  );
+
+  const selectedIndex = Math.max(0, CHANNEL_ORDER.indexOf(selectedChannel));
+  const activeChannel = preset.channels[selectedIndex] ?? preset.channels[0];
+
+  const handleFaderChange = (ch: ChannelId, bus: BusId, fader: number) => {
+    mixerApi.setChannelFader(ch, bus, fader);
+    updateChannelLocal(ch, (c) =>
+      bus === "personal" ? { ...c, personal_fader: fader } : { ...c, stream_fader: fader }
+    );
+  };
+
+  const handleMuteToggle = (ch: ChannelId, bus: BusId, muted: boolean) => {
+    mixerApi.setChannelMute(ch, bus, muted);
+    updateChannelLocal(ch, (c) =>
+      bus === "personal" ? { ...c, personal_mute: muted } : { ...c, stream_mute: muted }
+    );
+  };
+
+  const handleMicHardwareMuteToggle = async (muted: boolean) => {
+    setMicHwStatus((prev) => ({ ...prev, muted }));
+    try {
+      const updated = await mixerApi.setMicHardwareMute(muted);
+      setMicHwStatus(updated);
+      updateChannelLocal("mic", (c) => ({ ...c, stream_mute: updated.muted }));
+      showToast(
+        `${updated.device_name} ${updated.muted ? "muted" : "unmuted"}`
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleSoloToggle = (ch: ChannelId, solo: boolean) => {
+    mixerApi.setChannelSolo(ch, solo);
+    updateChannelLocal(ch, (c) => ({ ...c, solo }));
+  };
+
+  const handlePanChange = (ch: ChannelId, pan: number) => {
+    mixerApi.setChannelPan(ch, pan);
+    updateChannelLocal(ch, (c) => ({ ...c, pan }));
+  };
+
+  const handleTestSignal = (ch: ChannelId, signal: TestSignalType) => {
+    mixerApi.setTestSignal(ch, signal);
+    updateChannelLocal(ch, (c) => ({ ...c, test_signal: signal }));
+  };
+
+  const handleMasterFader = (bus: BusId, fader: number) => {
+    mixerApi.setMasterFader(bus, fader);
+    setPreset((prev) =>
+      bus === "personal"
+        ? { ...prev, personal_master_fader: fader }
+        : { ...prev, stream_master_fader: fader }
+    );
+  };
+
+  const handleMasterMute = (bus: BusId, muted: boolean) => {
+    mixerApi.setMasterMute(bus, muted);
+    setPreset((prev) =>
+      bus === "personal"
+        ? { ...prev, personal_master_mute: muted }
+        : { ...prev, stream_master_mute: muted }
+    );
+  };
+
+  const handleChatMix = (value: number) => {
+    mixerApi.setChatMix(value);
+    setPreset((prev) => ({ ...prev, chatmix: value }));
+  };
+
+  const handleToggleStreamerMode = () => {
+    const next = !preset.streamer_mode;
+    mixerApi.setStreamerMode(next);
+    setPreset((prev) => ({ ...prev, streamer_mode: next }));
+  };
+
+  const handleToggleAutostart = async () => {
+    const next = !autostartEnabled;
+    try {
+      const actual = await mixerApi.setAutostart(next);
+      setAutostartEnabled(actual);
+      showToast(
+        actual
+          ? "AudioMix will start minimized in the tray on Windows boot"
+          : "Disabled launch on Windows boot"
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleInputGain = (db: number) => {
+    mixerApi.setChannelInputGain(selectedChannel, db);
+    updateChannelLocal(selectedChannel, (c) => ({ ...c, input_gain_db: db }));
+  };
+
+  const handleDenoise = (cfg: DenoiseConfig) => {
+    mixerApi.setDenoise(selectedChannel, cfg);
+    updateChannelLocal(selectedChannel, (c) => ({ ...c, denoise: cfg }));
+  };
+
+  const handleGate = (cfg: GateConfig) => {
+    mixerApi.setGate(selectedChannel, cfg);
+    updateChannelLocal(selectedChannel, (c) => ({ ...c, gate: cfg }));
+  };
+
+  const handleEqEnabled = (enabled: boolean) => {
+    mixerApi.setEqEnabled(selectedChannel, enabled);
+    updateChannelLocal(selectedChannel, (c) => ({ ...c, eq_enabled: enabled }));
+  };
+
+  const handleEqBand = (bandIdx: number, cfg: EqBandConfig) => {
+    mixerApi.setEqBand(selectedChannel, bandIdx, cfg);
+    updateChannelLocal(selectedChannel, (c) => {
+      const eq_bands = [...c.eq_bands];
+      eq_bands[bandIdx] = cfg;
+      return { ...c, eq_bands };
+    });
+  };
+
+  const handleCompressor = (cfg: CompressorConfig) => {
+    mixerApi.setCompressor(selectedChannel, cfg);
+    updateChannelLocal(selectedChannel, (c) => ({ ...c, compressor: cfg }));
+  };
+
+  const handleLimiter = (cfg: LimiterConfig) => {
+    mixerApi.setLimiter(selectedChannel, cfg);
+    updateChannelLocal(selectedChannel, (c) => ({ ...c, limiter: cfg }));
+  };
+
+  const handleApplyPreset = async (name: string) => {
+    try {
+      const loaded = await mixerApi.applyPreset(name);
+      setPreset(loaded);
+      showToast(`Loaded preset "${loaded.name}"`);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleSavePreset = async (name: string) => {
+    try {
+      await mixerApi.savePreset(name);
+      setPreset((prev) => ({ ...prev, name }));
+      setPresets(await mixerApi.listPresets());
+      showToast(`Saved preset "${name}"`);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleDeletePreset = async (name: string) => {
+    try {
+      await mixerApi.deletePreset(name);
+      const updated = await mixerApi.listPresets();
+      setPresets(updated);
+      showToast(`Deleted preset "${name}"`);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleExportJson = async () => {
+    try {
+      const json = await mixerApi.exportPresetJson();
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${preset.name.toLowerCase().replace(/\s+/g, "_")}.audiomix.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("Exported versioned JSON preset");
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleImportJson = async (json: string) => {
+    try {
+      const imported = await mixerApi.importPresetJson(json);
+      setPreset(imported);
+      showToast(`Imported preset "${imported.name}"`);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleAssignApp = useCallback(
+    async (processName: string, channel: ChannelId | null) => {
+      // Optimistic local update for instant drag-and-drop feel
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.kind === "playback" &&
+          s.process_name.toLowerCase() === processName.toLowerCase()
+            ? { ...s, assigned_channel: channel }
+            : s
+        )
+      );
+      try {
+        const updated = await mixerApi.setAppRoute(processName, channel);
+        setSessions(updated);
+        setPreset(await mixerApi.getMixerState());
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    },
+    [showToast]
+  );
+
+  // Pointer-based drag-and-drop controller (immune to Tauri WebView2 native file-drop interception)
+  const handleStartAppDrag = useCallback(
+    (session: AppAudioSession, e: React.PointerEvent) => {
+      e.preventDefault();
+      setDragState({
+        session,
+        x: e.clientX,
+        y: e.clientY,
+        overTarget: null,
+      });
+
+      const findDropTarget = (x: number, y: number): DropTargetId | null => {
+        const els = document.elementsFromPoint(x, y);
+        for (const el of els) {
+          const target = (el as HTMLElement).dataset?.dropTarget as
+            | DropTargetId
+            | undefined;
+          if (target) return target;
+        }
+        return null;
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        const over = findDropTarget(ev.clientX, ev.clientY);
+        setDragState({
+          session,
+          x: ev.clientX,
+          y: ev.clientY,
+          overTarget: over,
+        });
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        const over = findDropTarget(ev.clientX, ev.clientY);
+        setDragState(null);
+        if (over === "unassigned") {
+          void handleAssignApp(session.process_name, null);
+        } else if (over && over !== "mic") {
+          void handleAssignApp(session.process_name, over);
+        }
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    },
+    [handleAssignApp]
+  );
+
+  const draggingKey = dragState
+    ? `${dragState.session.process_name.toLowerCase()}-${dragState.session.kind}`
+    : null;
+  const unassignedSessions = sessions.filter(
+    (s) => s.kind === "playback" && s.assigned_channel === null
+  );
+
+  const handleSetOutputDevice = async (bus: BusId, device: string | null) => {
+    try {
+      const updated = await mixerApi.setOutputDevice(bus, device);
+      setDevices(updated);
+      setPreset(await mixerApi.getMixerState());
+      showToast(`Updated ${bus} master output device`);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleSetChannelInputDevice = async (
+    channel: ChannelId,
+    device: string | null
+  ) => {
+    try {
+      const updated = await mixerApi.setChannelInputDevice(channel, device);
+      setDevices(updated);
+      setPreset(await mixerApi.getMixerState());
+      if (channel === "mic") {
+        setMicHwStatus(await mixerApi.getMicHardwareStatus());
+      }
+      showToast(`Updated ${channel.toUpperCase()} input device`);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleSetChannelOutputDevice = async (
+    channel: ChannelId,
+    device: string | null
+  ) => {
+    try {
+      const updatedPreset = await mixerApi.setChannelOutputDevice(channel, device);
+      setPreset(updatedPreset);
+      setDevices(await mixerApi.listAudioDevices());
+      showToast(
+        updatedPreset.link_output_devices
+          ? `Linked playback outputs → ${device ?? "System Default"}`
+          : `${channel.toUpperCase()} output → ${device ?? "System Default"}`
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleToggleLinkOutputs = async () => {
+    const next = !preset.link_output_devices;
+    try {
+      const updatedPreset = await mixerApi.setLinkOutputDevices(next);
+      setPreset(updatedPreset);
+      setDevices(await mixerApi.listAudioDevices());
+      showToast(
+        next
+          ? "Linked Game, Chat, Media & Aux output devices"
+          : "Unlinked playback output devices (independent per channel)"
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  return (
+    <div className="app-shell">
+      <TopBar
+        presetName={preset.name}
+        presets={presets}
+        streamerMode={preset.streamer_mode}
+        autostartEnabled={autostartEnabled}
+        devices={devices}
+        meterRef={meterRef}
+        onToggleStreamerMode={handleToggleStreamerMode}
+        onToggleAutostart={() => void handleToggleAutostart()}
+        onOpenRouter={() => {
+          void refreshDevicesAndSessions();
+          setRouterOpen(true);
+        }}
+        onOpenSonarImport={() => setSonarImportOpen(true)}
+        onApplyPreset={handleApplyPreset}
+        onSavePreset={handleSavePreset}
+        onDeletePreset={handleDeletePreset}
+        onExportJson={handleExportJson}
+        onImportJson={handleImportJson}
+      />
+
+      <main className="workspace-body">
+        {/* Top Row: 5 Virtual Mixer Strips + Master / ChatMix Bus */}
+        <section className="mixer-deck">
+          {preset.channels.map((ch, idx) => {
+            const assignedSessions = sessions.filter(
+              (s) => s.assigned_channel === ch.id
+            );
+            return (
+              <ChannelStrip
+                key={ch.id}
+                channel={ch}
+                channelIndex={idx}
+                streamerMode={preset.streamer_mode}
+                selected={selectedChannel === ch.id}
+                assignedSessions={assignedSessions}
+                isDraggingAny={dragState !== null}
+                dropHoverTarget={dragState?.overTarget ?? null}
+                draggingKey={draggingKey}
+                micHwStatus={ch.id === "mic" ? micHwStatus : undefined}
+                linkOutputDevices={preset.link_output_devices}
+                defaultOutputDevice={preset.personal_output_device}
+                outputDevices={devices.outputs}
+                inputDevices={devices.inputs}
+                meterRef={meterRef}
+                onSelect={() => setSelectedChannel(ch.id)}
+                onFaderChange={(bus, fader) => handleFaderChange(ch.id, bus, fader)}
+                onMuteToggle={(bus, muted) => handleMuteToggle(ch.id, bus, muted)}
+                onMicHardwareMuteToggle={
+                  ch.id === "mic"
+                    ? (m) => void handleMicHardwareMuteToggle(m)
+                    : undefined
+                }
+                onSoloToggle={(solo) => handleSoloToggle(ch.id, solo)}
+                onPanChange={(pan) => handlePanChange(ch.id, pan)}
+                onTestSignalChange={(sig) => handleTestSignal(ch.id, sig)}
+                onStartAppDrag={handleStartAppDrag}
+                onUnassignApp={(proc) => void handleAssignApp(proc, null)}
+                onOutputDeviceChange={(dev) =>
+                  void handleSetChannelOutputDevice(ch.id, dev)
+                }
+                onInputDeviceChange={(dev) =>
+                  void handleSetChannelInputDevice(ch.id, dev)
+                }
+                onToggleLinkOutputs={() => void handleToggleLinkOutputs()}
+              />
+            );
+          })}
+
+          {/* Master Bus + ChatMix */}
+          <div className="master-strip">
+            <div className="channel-header" style={{ cursor: "default" }}>
+              <div className="channel-badge">
+                <div
+                  className="channel-accent-bar"
+                  style={{
+                    background: "linear-gradient(180deg, #38bdf8, #c084fc)",
+                  }}
+                />
+                <div>
+                  <div className="channel-name">MASTER BUS</div>
+                  <div className="channel-sub">
+                    {devices.active_personal_output
+                      ? devices.active_personal_output.slice(0, 26)
+                      : "Default Output"}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <ChatMixControl value={preset.chatmix} onChange={handleChatMix} />
+
+            <div className="strip-fader-area">
+              {/* Personal Master */}
+              <div className="fader-column">
+                <span className="fader-bus-tag personal">PERSONAL</span>
+                <div className="vertical-fader-wrap">
+                  <div className="fader-track-bg" />
+                  <div className="fader-unity-mark" />
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.005}
+                    value={preset.personal_master_fader}
+                    onChange={(e) =>
+                      handleMasterFader("personal", parseFloat(e.target.value))
+                    }
+                    onDoubleClick={() => handleMasterFader("personal", 0.75)}
+                    className="vertical-fader"
+                  />
+                </div>
+                <span className="fader-readout">
+                  {formatDb(faderToDb(preset.personal_master_fader))}
+                </span>
+              </div>
+
+              <div className="meter-column">
+                <span className="fader-bus-tag personal">VU-P</span>
+                <MeterCanvas
+                  meterRef={meterRef}
+                  selector={(f) => f.personal_master}
+                  width={24}
+                  accentColor="#38bdf8"
+                />
+                <span className="fader-readout" style={{ opacity: 0.45 }}>
+                  L/R
+                </span>
+              </div>
+
+              {preset.streamer_mode && (
+                <>
+                  <div className="meter-column">
+                    <span className="fader-bus-tag stream">VU-S</span>
+                    <MeterCanvas
+                      meterRef={meterRef}
+                      selector={(f) => f.stream_master}
+                      width={22}
+                      accentColor="#c084fc"
+                    />
+                    <span className="fader-readout" style={{ opacity: 0.45 }}>
+                      L/R
+                    </span>
+                  </div>
+                  <div className="fader-column">
+                    <span className="fader-bus-tag stream">STREAM</span>
+                    <div className="vertical-fader-wrap">
+                      <div className="fader-track-bg" />
+                      <div className="fader-unity-mark" />
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.005}
+                        value={preset.stream_master_fader}
+                        onChange={(e) =>
+                          handleMasterFader("stream", parseFloat(e.target.value))
+                        }
+                        onDoubleClick={() => handleMasterFader("stream", 0.75)}
+                        className="vertical-fader stream-fader"
+                      />
+                    </div>
+                    <span className="fader-readout">
+                      {formatDb(faderToDb(preset.stream_master_fader))}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="strip-actions">
+              <button
+                className={`led-btn ${preset.personal_master_mute ? "muted" : ""}`}
+                onClick={() =>
+                  handleMasterMute("personal", !preset.personal_master_mute)
+                }
+              >
+                {preset.personal_master_mute ? (
+                  <VolumeX size={11} />
+                ) : (
+                  <Headphones size={11} />
+                )}
+                P-MUTE
+              </button>
+              <button
+                className={`led-btn ${preset.stream_master_mute ? "muted" : ""}`}
+                onClick={() =>
+                  handleMasterMute("stream", !preset.stream_master_mute)
+                }
+                disabled={!preset.streamer_mode}
+                style={{ opacity: preset.streamer_mode ? 1 : 0.4 }}
+              >
+                {preset.stream_master_mute ? (
+                  <VolumeX size={11} />
+                ) : (
+                  <Radio size={11} />
+                )}
+                S-MUTE
+              </button>
+            </div>
+
+            {/* Sonar-Style Unassigned Apps Tray */}
+            <AppDropZone
+              dropTarget="unassigned"
+              title="Apps to be routed"
+              accentColor="#94a3b8"
+              sessions={unassignedSessions}
+              isDraggingAny={dragState !== null}
+              isDropHover={dragState?.overTarget === "unassigned"}
+              draggingKey={draggingKey}
+              acceptDrop={true}
+              onStartDrag={handleStartAppDrag}
+            />
+          </div>
+        </section>
+
+        {/* Bottom Row: Selected Channel Deterministic DSP Rack */}
+        <DspPanel
+          channel={activeChannel}
+          channelIndex={selectedIndex}
+          sampleRate={devices.engine_sample_rate}
+          meterRef={meterRef}
+          onInputGainChange={handleInputGain}
+          onDenoiseChange={handleDenoise}
+          onGateChange={handleGate}
+          onEqEnabledChange={handleEqEnabled}
+          onEqBandChange={handleEqBand}
+          onCompressorChange={handleCompressor}
+          onLimiterChange={handleLimiter}
+        />
+      </main>
+
+      {routerOpen && (
+        <AppRouterModal
+          preset={preset}
+          devices={devices}
+          sessions={sessions}
+          onClose={() => setRouterOpen(false)}
+          onRefresh={() => void refreshDevicesAndSessions()}
+          onAssignApp={(p, ch) => void handleAssignApp(p, ch)}
+          onSetOutputDevice={(b, d) => void handleSetOutputDevice(b, d)}
+          onSetChannelOutputDevice={(ch, d) =>
+            void handleSetChannelOutputDevice(ch, d)
+          }
+          onToggleLinkOutputs={() => void handleToggleLinkOutputs()}
+          onSetChannelInputDevice={(ch, d) =>
+            void handleSetChannelInputDevice(ch, d)
+          }
+        />
+      )}
+
+      {sonarImportOpen && (
+        <SonarImportModal
+          onClose={() => setSonarImportOpen(false)}
+          onImported={(imported, msg) => {
+            setPreset(imported);
+            void mixerApi.listPresets().then(setPresets);
+            void refreshDevicesAndSessions();
+            showToast(msg);
+          }}
+        />
+      )}
+
+      {dragState && (
+        <div
+          className="drag-ghost-pill"
+          style={{
+            left: dragState.x + 12,
+            top: dragState.y - 12,
+          }}
+        >
+          <Headphones size={11} />
+          <span>{dragState.session.display_name.toUpperCase()}</span>
+        </div>
+      )}
+
+      {toast && (
+        <div className={`toast-banner ${toast.isError ? "error" : ""}`}>
+          {toast.text}
+        </div>
+      )}
+    </div>
+  );
+}

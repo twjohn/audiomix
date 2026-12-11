@@ -1,0 +1,299 @@
+export type ChannelId = "game" | "chat" | "media" | "aux" | "mic";
+export type BusId = "personal" | "stream";
+export type FilterType =
+  | "high_pass"
+  | "low_shelf"
+  | "peaking"
+  | "high_shelf"
+  | "low_pass";
+export type TestSignalType = "off" | "sine440" | "pink_noise" | "chord";
+
+export interface EqBandConfig {
+  enabled: boolean;
+  filter_type: FilterType;
+  freq_hz: number;
+  gain_db: number;
+  q: number;
+}
+
+export interface GateConfig {
+  enabled: boolean;
+  threshold_db: number;
+  attack_ms: number;
+  hold_ms: number;
+  release_ms: number;
+  range_db: number;
+}
+
+export interface CompressorConfig {
+  enabled: boolean;
+  threshold_db: number;
+  ratio: number;
+  attack_ms: number;
+  release_ms: number;
+  makeup_db: number;
+}
+
+export interface LimiterConfig {
+  enabled: boolean;
+  ceiling_db: number;
+  release_ms: number;
+}
+
+export interface DenoiseConfig {
+  enabled: boolean;
+  strength: number;
+}
+
+export interface ChannelState {
+  id: ChannelId;
+  input_gain_db: number;
+  denoise: DenoiseConfig;
+  gate: GateConfig;
+  eq_enabled: boolean;
+  eq_bands: EqBandConfig[];
+  compressor: CompressorConfig;
+  limiter: LimiterConfig;
+  personal_fader: number;
+  personal_mute: boolean;
+  stream_fader: number;
+  stream_mute: boolean;
+  pan: number;
+  solo: boolean;
+  test_signal: TestSignalType;
+  input_device: string | null;
+  output_device: string | null;
+}
+
+export interface AppRouteEntry {
+  process_name: string;
+  channel: ChannelId;
+}
+
+export interface MixerPreset {
+  schema_version: number;
+  name: string;
+  streamer_mode: boolean;
+  link_output_devices: boolean;
+  chatmix: number;
+  personal_master_fader: number;
+  personal_master_mute: boolean;
+  stream_master_fader: number;
+  stream_master_mute: boolean;
+  personal_output_device: string | null;
+  stream_output_device: string | null;
+  channels: ChannelState[];
+  app_routes: AppRouteEntry[];
+}
+
+export interface ChannelMeter {
+  peak_l_db: number;
+  peak_r_db: number;
+  rms_l_db: number;
+  rms_r_db: number;
+  gain_reduction_db: number;
+  gate_open: boolean;
+  clipping: boolean;
+}
+
+export interface MeterFrame {
+  channels: ChannelMeter[];
+  personal_master: ChannelMeter;
+  stream_master: ChannelMeter;
+  callback_load_pct: number;
+  xrun_count: number;
+  sample_rate: number;
+  buffer_frames: number;
+}
+
+export interface AudioDeviceInfo {
+  name: string;
+  is_default: boolean;
+  is_virtual: boolean;
+  sample_rate: number;
+  channels: number;
+}
+
+export interface AudioDeviceList {
+  inputs: AudioDeviceInfo[];
+  outputs: AudioDeviceInfo[];
+  engine_sample_rate: number;
+  active_personal_output: string | null;
+  active_stream_output: string | null;
+  stream_healthy: boolean;
+}
+
+export type SessionKind = "playback" | "capture";
+
+export interface AppAudioSession {
+  pid: number;
+  process_name: string;
+  display_name: string;
+  kind: SessionKind;
+  is_active: boolean;
+  volume: number;
+  muted: boolean;
+  peak: number;
+  assigned_channel: ChannelId | null;
+}
+
+export interface HardwareMicStatus {
+  device_name: string;
+  muted: boolean;
+  available: boolean;
+}
+
+export interface PresetSummary {
+  name: string;
+  is_factory: boolean;
+  schema_version: number;
+}
+
+export interface SonarChannelPreview {
+  channel: ChannelId;
+  sonar_preset_name: string;
+  classic_volume_pct: number;
+  classic_muted: boolean;
+  stream_volume_pct: number;
+  stream_muted: boolean;
+  eq_enabled: boolean;
+  active_eq_bands: number;
+  denoise_enabled: boolean;
+  denoise_pct: number;
+  gate_enabled: boolean;
+  compressor_enabled: boolean;
+}
+
+export interface SonarPreview {
+  db_path: string;
+  found: boolean;
+  mode: string;
+  personal_output_device: string | null;
+  mic_input_device: string | null;
+  master_volume_pct: number;
+  master_muted: boolean;
+  channels: SonarChannelPreview[];
+  total_library_presets: number;
+}
+
+export interface SonarImportOptions {
+  db_path: string | null;
+  import_dsp: boolean;
+  import_volumes: boolean;
+  import_devices: boolean;
+  save_as_preset: boolean;
+  preset_name: string | null;
+}
+
+export interface SonarConfigSummary {
+  id: string;
+  name: string;
+  channel: ChannelId;
+  is_favorite: boolean;
+  is_selected: boolean;
+}
+
+export const CHANNEL_META: Record<
+  ChannelId,
+  { label: string; color: string; glow: string; subtitle: string }
+> = {
+  game: {
+    label: "GAME",
+    color: "#22d3ee",
+    glow: "rgba(34, 211, 238, 0.35)",
+    subtitle: "Virtual Game Sink",
+  },
+  chat: {
+    label: "CHAT",
+    color: "#a78bfa",
+    glow: "rgba(167, 139, 250, 0.35)",
+    subtitle: "Voice & Comms",
+  },
+  media: {
+    label: "MEDIA",
+    color: "#34d399",
+    glow: "rgba(52, 211, 153, 0.35)",
+    subtitle: "Music & Browser",
+  },
+  aux: {
+    label: "AUX",
+    color: "#fbbf24",
+    glow: "rgba(251, 191, 36, 0.35)",
+    subtitle: "Alerts & Capture",
+  },
+  mic: {
+    label: "MIC",
+    color: "#fb7185",
+    glow: "rgba(251, 113, 133, 0.35)",
+    subtitle: "RNNoise + Voice DSP",
+  },
+};
+
+export const CHANNEL_ORDER: ChannelId[] = ["game", "chat", "media", "aux", "mic"];
+
+export function faderToDb(pos: number): number {
+  const p = Math.max(0, Math.min(1, pos));
+  if (p <= 0.0005) return -Infinity;
+  if (p <= 0.75) {
+    const norm = p / 0.75;
+    return -60.0 * (1.0 - Math.pow(norm, 0.55));
+  }
+  const norm = (p - 0.75) / 0.25;
+  return 12.0 * norm;
+}
+
+export function formatDb(db: number): string {
+  if (!Number.isFinite(db) || db <= -90) return "-∞ dB";
+  const sign = db > 0.05 ? "+" : "";
+  return `${sign}${db.toFixed(1)} dB`;
+}
+
+export function chatMixAttenuationDb(chatmix: number): {
+  gameDb: number;
+  chatDb: number;
+} {
+  const c = Math.max(-1, Math.min(1, chatmix));
+  const gameDb =
+    c > 0
+      ? 1 - c <= 0.001
+        ? -Infinity
+        : -48.0 * (1.0 - Math.pow(1 - c, 0.6))
+      : 0;
+  const chatDb =
+    c < 0
+      ? 1 + c <= 0.001
+        ? -Infinity
+        : -48.0 * (1.0 - Math.pow(1 + c, 0.6))
+      : 0;
+  return { gameDb, chatDb };
+}
+
+export function emptyMeter(): ChannelMeter {
+  return {
+    peak_l_db: -96,
+    peak_r_db: -96,
+    rms_l_db: -96,
+    rms_r_db: -96,
+    gain_reduction_db: 0,
+    gate_open: true,
+    clipping: false,
+  };
+}
+
+export function emptyMeterFrame(): MeterFrame {
+  return {
+    channels: [
+      emptyMeter(),
+      emptyMeter(),
+      emptyMeter(),
+      emptyMeter(),
+      emptyMeter(),
+    ],
+    personal_master: emptyMeter(),
+    stream_master: emptyMeter(),
+    callback_load_pct: 0,
+    xrun_count: 0,
+    sample_rate: 48000,
+    buffer_frames: 128,
+  };
+}

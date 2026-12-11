@@ -1,0 +1,524 @@
+use serde::{Deserialize, Serialize};
+
+pub const NUM_CHANNELS: usize = 5;
+pub const NUM_EQ_BANDS: usize = 10;
+pub const PRESET_SCHEMA_VERSION: u32 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChannelId {
+    Game = 0,
+    Chat = 1,
+    Media = 2,
+    Aux = 3,
+    Mic = 4,
+}
+
+impl ChannelId {
+    pub const ALL: [ChannelId; NUM_CHANNELS] = [
+        ChannelId::Game,
+        ChannelId::Chat,
+        ChannelId::Media,
+        ChannelId::Aux,
+        ChannelId::Mic,
+    ];
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            ChannelId::Game => "Game",
+            ChannelId::Chat => "Chat",
+            ChannelId::Media => "Media",
+            ChannelId::Aux => "Aux",
+            ChannelId::Mic => "Mic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BusId {
+    Personal = 0,
+    Stream = 1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterType {
+    HighPass,
+    LowShelf,
+    Peaking,
+    HighShelf,
+    LowPass,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct EqBandConfig {
+    pub enabled: bool,
+    pub filter_type: FilterType,
+    pub freq_hz: f32,
+    pub gain_db: f32,
+    pub q: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BiquadCoeffs {
+    pub b0: f32,
+    pub b1: f32,
+    pub b2: f32,
+    pub a1: f32,
+    pub a2: f32,
+}
+
+impl BiquadCoeffs {
+    pub const BYPASS: Self = Self {
+        b0: 1.0,
+        b1: 0.0,
+        b2: 0.0,
+        a1: 0.0,
+        a2: 0.0,
+    };
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct GateConfig {
+    pub enabled: bool,
+    pub threshold_db: f32,
+    pub attack_ms: f32,
+    pub hold_ms: f32,
+    pub release_ms: f32,
+    pub range_db: f32,
+}
+
+impl Default for GateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            threshold_db: -42.0,
+            attack_ms: 2.0,
+            hold_ms: 45.0,
+            release_ms: 140.0,
+            range_db: -60.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct CompressorConfig {
+    pub enabled: bool,
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    pub makeup_db: f32,
+}
+
+impl Default for CompressorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            threshold_db: -18.0,
+            ratio: 3.5,
+            attack_ms: 8.0,
+            release_ms: 120.0,
+            makeup_db: 2.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct LimiterConfig {
+    pub enabled: bool,
+    pub ceiling_db: f32,
+    pub release_ms: f32,
+}
+
+impl Default for LimiterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            ceiling_db: -0.5,
+            release_ms: 60.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct DenoiseConfig {
+    pub enabled: bool,
+    /// Wet/dry blend: 0.0 = dry, 1.0 = full RNNoise suppression
+    pub strength: f32,
+}
+
+impl Default for DenoiseConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            strength: 0.85,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestSignalType {
+    Off,
+    Sine440,
+    PinkNoise,
+    Chord,
+}
+
+pub fn default_eq_bands(is_mic: bool) -> [EqBandConfig; NUM_EQ_BANDS] {
+    [
+        EqBandConfig {
+            enabled: is_mic,
+            filter_type: FilterType::HighPass,
+            freq_hz: if is_mic { 80.0 } else { 31.25 },
+            gain_db: 0.0,
+            q: 0.707,
+        },
+        EqBandConfig {
+            enabled: true,
+            filter_type: FilterType::LowShelf,
+            freq_hz: 62.0,
+            gain_db: 0.0,
+            q: 0.707,
+        },
+        EqBandConfig {
+            enabled: true,
+            filter_type: FilterType::Peaking,
+            freq_hz: 125.0,
+            gain_db: 0.0,
+            q: 0.707,
+        },
+        EqBandConfig {
+            enabled: true,
+            filter_type: FilterType::Peaking,
+            freq_hz: 250.0,
+            gain_db: 0.0,
+            q: 1.0,
+        },
+        EqBandConfig {
+            enabled: true,
+            filter_type: FilterType::Peaking,
+            freq_hz: 500.0,
+            gain_db: 0.0,
+            q: 1.0,
+        },
+        EqBandConfig {
+            enabled: true,
+            filter_type: FilterType::Peaking,
+            freq_hz: 1000.0,
+            gain_db: 0.0,
+            q: 1.0,
+        },
+        EqBandConfig {
+            enabled: true,
+            filter_type: FilterType::Peaking,
+            freq_hz: 2000.0,
+            gain_db: 0.0,
+            q: 1.2,
+        },
+        EqBandConfig {
+            enabled: true,
+            filter_type: FilterType::Peaking,
+            freq_hz: 4000.0,
+            gain_db: 0.0,
+            q: 1.2,
+        },
+        EqBandConfig {
+            enabled: true,
+            filter_type: FilterType::Peaking,
+            freq_hz: 8000.0,
+            gain_db: 0.0,
+            q: 0.707,
+        },
+        EqBandConfig {
+            enabled: true,
+            filter_type: FilterType::HighShelf,
+            freq_hz: 16000.0,
+            gain_db: 0.0,
+            q: 0.707,
+        },
+    ]
+}
+
+/// Custom deserializer allowing legacy 5-band presets to cleanly expand into 10-band arrays.
+fn deserialize_eq_bands<'de, D>(deserializer: D) -> Result<[EqBandConfig; NUM_EQ_BANDS], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let vec = Vec::<EqBandConfig>::deserialize(deserializer)?;
+    let mut out = default_eq_bands(false);
+    for (i, band) in vec.into_iter().take(NUM_EQ_BANDS).enumerate() {
+        out[i] = band;
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelState {
+    pub id: ChannelId,
+    pub input_gain_db: f32,
+    pub denoise: DenoiseConfig,
+    pub gate: GateConfig,
+    pub eq_enabled: bool,
+    #[serde(deserialize_with = "deserialize_eq_bands")]
+    pub eq_bands: [EqBandConfig; NUM_EQ_BANDS],
+    pub compressor: CompressorConfig,
+    pub limiter: LimiterConfig,
+    /// Fader position 0.0..=1.0 (0.0 = -inf mute, 0.75 = 0 dB, 1.0 = +12 dB)
+    pub personal_fader: f32,
+    pub personal_mute: bool,
+    pub stream_fader: f32,
+    pub stream_mute: bool,
+    /// -1.0 (full left) to +1.0 (full right)
+    pub pan: f32,
+    pub solo: bool,
+    pub test_signal: TestSignalType,
+    pub input_device: Option<String>,
+    #[serde(default)]
+    pub output_device: Option<String>,
+}
+
+impl ChannelState {
+    pub fn default_for(id: ChannelId) -> Self {
+        let is_mic = id == ChannelId::Mic;
+        Self {
+            id,
+            input_gain_db: 0.0,
+            denoise: DenoiseConfig {
+                enabled: is_mic,
+                strength: 0.85,
+            },
+            gate: GateConfig {
+                enabled: is_mic,
+                threshold_db: -42.0,
+                attack_ms: 2.0,
+                hold_ms: 50.0,
+                release_ms: 140.0,
+                range_db: -60.0,
+            },
+            eq_enabled: true,
+            eq_bands: default_eq_bands(is_mic),
+            compressor: CompressorConfig {
+                enabled: is_mic,
+                threshold_db: -18.0,
+                ratio: 3.0,
+                attack_ms: 8.0,
+                release_ms: 120.0,
+                makeup_db: 2.0,
+            },
+            limiter: LimiterConfig::default(),
+            personal_fader: 0.75,
+            personal_mute: is_mic, // Avoid mic self-monitoring feedback by default
+            stream_fader: 0.75,
+            stream_mute: false,
+            pan: 0.0,
+            solo: false,
+            test_signal: TestSignalType::Off,
+            input_device: None,
+            output_device: None,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppRouteEntry {
+    pub process_name: String,
+    pub channel: ChannelId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MixerPreset {
+    pub schema_version: u32,
+    pub name: String,
+    pub streamer_mode: bool,
+    /// When true, changing any playback channel's output device updates Game/Chat/Media/Aux together.
+    #[serde(default = "default_true")]
+    pub link_output_devices: bool,
+    /// -1.0 = full Game (Chat attenuated), 0.0 = balanced, +1.0 = full Chat (Game attenuated)
+    pub chatmix: f32,
+    pub personal_master_fader: f32,
+    pub personal_master_mute: bool,
+    pub stream_master_fader: f32,
+    pub stream_master_mute: bool,
+    pub personal_output_device: Option<String>,
+    pub stream_output_device: Option<String>,
+    pub channels: [ChannelState; NUM_CHANNELS],
+    #[serde(default)]
+    pub app_routes: Vec<AppRouteEntry>,
+}
+
+impl Default for MixerPreset {
+    fn default() -> Self {
+        Self {
+            schema_version: PRESET_SCHEMA_VERSION,
+            name: "Studio Default".to_string(),
+            streamer_mode: true,
+            link_output_devices: true,
+            chatmix: 0.0,
+            personal_master_fader: 0.75,
+            personal_master_mute: false,
+            stream_master_fader: 0.75,
+            stream_master_mute: false,
+            personal_output_device: None,
+            stream_output_device: None,
+            channels: [
+                ChannelState::default_for(ChannelId::Game),
+                ChannelState::default_for(ChannelId::Chat),
+                ChannelState::default_for(ChannelId::Media),
+                ChannelState::default_for(ChannelId::Aux),
+                ChannelState::default_for(ChannelId::Mic),
+            ],
+            app_routes: vec![
+                AppRouteEntry {
+                    process_name: "Discord.exe".to_string(),
+                    channel: ChannelId::Chat,
+                },
+                AppRouteEntry {
+                    process_name: "Spotify.exe".to_string(),
+                    channel: ChannelId::Media,
+                },
+                AppRouteEntry {
+                    process_name: "chrome.exe".to_string(),
+                    channel: ChannelId::Media,
+                },
+                AppRouteEntry {
+                    process_name: "firefox.exe".to_string(),
+                    channel: ChannelId::Media,
+                },
+            ],
+        }
+    }
+}
+
+/// Strictly `Copy` message enum sent over lock-free SPSC ring buffer from UI/control thread to RT audio thread.
+/// Contains ZERO heap-allocated types (`String`, `Vec`, `Box`).
+#[derive(Debug, Clone, Copy)]
+pub enum EngineCommand {
+    SetInputGain {
+        ch: ChannelId,
+        db: f32,
+    },
+    SetBusFader {
+        ch: ChannelId,
+        bus: BusId,
+        fader: f32,
+    },
+    SetBusMute {
+        ch: ChannelId,
+        bus: BusId,
+        muted: bool,
+    },
+    SetPan {
+        ch: ChannelId,
+        pan: f32,
+    },
+    SetSolo {
+        ch: ChannelId,
+        solo: bool,
+    },
+    SetMasterFader {
+        bus: BusId,
+        fader: f32,
+    },
+    SetMasterMute {
+        bus: BusId,
+        muted: bool,
+    },
+    SetChatMix {
+        value: f32,
+    },
+    SetStreamerMode {
+        enabled: bool,
+    },
+    SetEqEnabled {
+        ch: ChannelId,
+        enabled: bool,
+    },
+    SetEqBand {
+        ch: ChannelId,
+        band: usize,
+        enabled: bool,
+        coeffs: BiquadCoeffs,
+    },
+    SetGate {
+        ch: ChannelId,
+        config: GateConfig,
+    },
+    SetCompressor {
+        ch: ChannelId,
+        config: CompressorConfig,
+    },
+    SetLimiter {
+        ch: ChannelId,
+        config: LimiterConfig,
+    },
+    SetDenoise {
+        ch: ChannelId,
+        config: DenoiseConfig,
+    },
+    SetTestSignal {
+        ch: ChannelId,
+        signal: TestSignalType,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ChannelMeter {
+    pub peak_l_db: f32,
+    pub peak_r_db: f32,
+    pub rms_l_db: f32,
+    pub rms_r_db: f32,
+    pub gain_reduction_db: f32,
+    pub gate_open: bool,
+    pub clipping: bool,
+}
+
+impl Default for ChannelMeter {
+    fn default() -> Self {
+        Self {
+            peak_l_db: -96.0,
+            peak_r_db: -96.0,
+            rms_l_db: -96.0,
+            rms_r_db: -96.0,
+            gain_reduction_db: 0.0,
+            gate_open: true,
+            clipping: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct MeterFrame {
+    pub channels: [ChannelMeter; NUM_CHANNELS],
+    pub personal_master: ChannelMeter,
+    pub stream_master: ChannelMeter,
+    pub callback_load_pct: f32,
+    pub xrun_count: u64,
+    pub sample_rate: u32,
+    pub buffer_frames: u32,
+}
+
+impl Default for MeterFrame {
+    fn default() -> Self {
+        Self {
+            channels: [ChannelMeter::default(); NUM_CHANNELS],
+            personal_master: ChannelMeter::default(),
+            stream_master: ChannelMeter::default(),
+            callback_load_pct: 0.0,
+            xrun_count: 0,
+            sample_rate: 48_000,
+            buffer_frames: 128,
+        }
+    }
+}

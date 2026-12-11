@@ -1,0 +1,32 @@
+[package]
+name = "audiomix"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "audiomix_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+audio-engine = { path = "../crates/audio-engine" }
+tauri = { version = "2", features = ["tray-icon"] }
+cpal = "0.15"
+ringbuf = "0.4"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }
