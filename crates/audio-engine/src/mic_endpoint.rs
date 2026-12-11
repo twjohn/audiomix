@@ -181,6 +181,27 @@ mod imp {
             })
         }
     }
+
+    pub fn set_hardware_mic_volume(
+        preferred_name: Option<&str>,
+        scalar: f32,
+    ) -> Result<f32, String> {
+        let _com = ComGuard::init();
+        let clamped = scalar.clamp(0.0, 1.0);
+        unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .map_err(|e| format!("Failed to create MMDeviceEnumerator: {e}"))?;
+            let (dev, name) = find_target_mic(&enumerator, preferred_name)
+                .ok_or_else(|| "No active Windows microphone endpoint found".to_string())?;
+            let vol = dev
+                .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+                .map_err(|e| format!("Failed to activate IAudioEndpointVolume on '{name}': {e}"))?;
+            vol.SetMasterVolumeLevelScalar(clamped, std::ptr::null())
+                .map_err(|e| format!("Failed to set hardware volume on '{name}': {e}"))?;
+            Ok(vol.GetMasterVolumeLevelScalar().unwrap_or(clamped))
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -201,9 +222,16 @@ mod imp {
             available: false,
         })
     }
+
+    pub fn set_hardware_mic_volume(
+        _preferred_name: Option<&str>,
+        scalar: f32,
+    ) -> Result<f32, String> {
+        Ok(scalar.clamp(0.0, 1.0))
+    }
 }
 
-pub use imp::{get_hardware_mic_status, set_hardware_mic_mute};
+pub use imp::{get_hardware_mic_status, set_hardware_mic_mute, set_hardware_mic_volume};
 
 #[cfg(test)]
 mod tests {

@@ -8,9 +8,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use audio_engine::dsp::smoother::{chatmix_gains, fader_to_linear};
+use audio_engine::dsp::smoother::{chatmix_gains, db_to_linear, fader_to_linear};
 use audio_engine::mic_endpoint::{
-    get_hardware_mic_status, set_hardware_mic_mute, HardwareMicStatus,
+    get_hardware_mic_status, set_hardware_mic_mute, set_hardware_mic_volume, HardwareMicStatus,
 };
 use audio_engine::policy_config::{set_process_render_device, set_system_default_render_device};
 use audio_engine::protocol::{
@@ -48,9 +48,22 @@ struct MixerRuntime {
     routes: HashMap<String, ChannelId>,
     applied_pid_devices: HashMap<u32, Option<String>>,
     sessions_dirty: bool,
+    mic_vol_dirty: bool,
+    preset_dirty: bool,
+    last_preset_change: Instant,
 }
 
 impl MixerRuntime {
+    fn mark_preset_dirty(&mut self) {
+        self.preset_dirty = true;
+        self.last_preset_change = Instant::now();
+    }
+
+    fn mic_target_scalar(&self) -> f32 {
+        let mic = &self.preset.channels[ChannelId::Mic.index()];
+        (fader_to_linear(mic.personal_fader) * db_to_linear(mic.input_gain_db)).clamp(0.0, 1.0)
+    }
+
     fn channel_effective_outputs(&self) -> [Option<String>; NUM_CHANNELS] {
         core::array::from_fn(|i| {
             if i == ChannelId::Mic.index() {
@@ -79,6 +92,8 @@ impl MixerRuntime {
 
         let mut gains = [1.0_f32; NUM_CHANNELS];
         let mut mutes = [false; NUM_CHANNELS];
+        let mut pans_l = [1.0_f32; NUM_CHANNELS];
+        let mut pans_r = [1.0_f32; NUM_CHANNELS];
 
         for ch in &self.preset.channels {
             let idx = ch.id.index();
@@ -89,13 +104,25 @@ impl MixerRuntime {
             };
             let solo_blocked = any_solo && !ch.solo;
             let muted = ch.personal_mute || self.preset.personal_master_mute || solo_blocked;
-            // Map console fader linear gain into Windows session 0.0..=1.0 range
-            let lin = (fader_to_linear(ch.personal_fader) * cm * master_lin).clamp(0.0, 1.0);
+            // Combine Input Gain, Personal Fader, ChatMix, and Master into Windows session volume (0.0..=1.0)
+            let in_gain = db_to_linear(ch.input_gain_db.clamp(-24.0, 24.0));
+            let lin = (fader_to_linear(ch.personal_fader) * in_gain * cm * master_lin)
+                .clamp(0.0, 1.0);
             gains[idx] = lin;
             mutes[idx] = muted;
+
+            // Balance taper for Windows IChannelAudioVolume so center (0.0) stays 1.0 / 1.0
+            let pan = ch.pan.clamp(-1.0, 1.0);
+            pans_l[idx] = if pan > 0.0 { (1.0 - pan).clamp(0.0, 1.0) } else { 1.0 };
+            pans_r[idx] = if pan < 0.0 { (1.0 + pan).clamp(0.0, 1.0) } else { 1.0 };
         }
 
-        ChannelSessionTargets { gains, mutes }
+        ChannelSessionTargets {
+            gains,
+            mutes,
+            pans_l,
+            pans_r,
+        }
     }
 
     fn rebuild_routes_map(&mut self) {
@@ -247,6 +274,12 @@ fn set_channel_input_gain(state: State<'_, AppState>, channel: ChannelId, db: f3
     let mut rt = state.runtime.lock().unwrap();
     let clamped = db.clamp(-24.0, 24.0);
     rt.preset.channels[channel.index()].input_gain_db = clamped;
+    if channel == ChannelId::Mic {
+        rt.mic_vol_dirty = true;
+    } else {
+        rt.sessions_dirty = true;
+    }
+    rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetInputGain {
         ch: channel,
         db: clamped,
@@ -261,10 +294,15 @@ fn set_channel_fader(state: State<'_, AppState>, channel: ChannelId, bus: BusId,
     match bus {
         BusId::Personal => {
             ch.personal_fader = clamped;
-            rt.sessions_dirty = true;
+            if channel == ChannelId::Mic {
+                rt.mic_vol_dirty = true;
+            } else {
+                rt.sessions_dirty = true;
+            }
         }
         BusId::Stream => ch.stream_fader = clamped,
     }
+    rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetBusFader {
         ch: channel,
         bus,
@@ -318,6 +356,7 @@ fn set_channel_mute(state: State<'_, AppState>, channel: ChannelId, bus: BusId, 
             bus,
             muted,
         });
+        rt.mark_preset_dirty();
         channel == ChannelId::Mic && bus == BusId::Personal && !rt.preset.streamer_mode
     };
     if rebuild_mic_capture {
@@ -330,6 +369,8 @@ fn set_channel_pan(state: State<'_, AppState>, channel: ChannelId, pan: f32) {
     let mut rt = state.runtime.lock().unwrap();
     let clamped = pan.clamp(-1.0, 1.0);
     rt.preset.channels[channel.index()].pan = clamped;
+    rt.sessions_dirty = true;
+    rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetPan {
         ch: channel,
         pan: clamped,
@@ -341,6 +382,7 @@ fn set_channel_solo(state: State<'_, AppState>, channel: ChannelId, solo: bool) 
     let mut rt = state.runtime.lock().unwrap();
     rt.preset.channels[channel.index()].solo = solo;
     rt.sessions_dirty = true;
+    rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetSolo { ch: channel, solo });
 }
 
@@ -355,6 +397,7 @@ fn set_master_fader(state: State<'_, AppState>, bus: BusId, fader: f32) {
         }
         BusId::Stream => rt.preset.stream_master_fader = clamped,
     }
+    rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetMasterFader {
         bus,
         fader: clamped,
@@ -371,6 +414,7 @@ fn set_master_mute(state: State<'_, AppState>, bus: BusId, muted: bool) {
         }
         BusId::Stream => rt.preset.stream_master_mute = muted,
     }
+    rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetMasterMute { bus, muted });
 }
 
@@ -380,6 +424,7 @@ fn set_chatmix(state: State<'_, AppState>, value: f32) {
     let clamped = value.clamp(-1.0, 1.0);
     rt.preset.chatmix = clamped;
     rt.sessions_dirty = true;
+    rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetChatMix { value: clamped });
 }
 
@@ -398,6 +443,7 @@ fn set_streamer_mode(state: State<'_, AppState>, enabled: bool) {
 fn set_eq_enabled(state: State<'_, AppState>, channel: ChannelId, enabled: bool) {
     let mut rt = state.runtime.lock().unwrap();
     rt.preset.channels[channel.index()].eq_enabled = enabled;
+    rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetEqEnabled {
         ch: channel,
         enabled,
@@ -414,6 +460,7 @@ fn set_eq_band(
     let mut rt = state.runtime.lock().unwrap();
     if band_index < rt.preset.channels[channel.index()].eq_bands.len() {
         rt.preset.channels[channel.index()].eq_bands[band_index] = config;
+        rt.mark_preset_dirty();
         rt.handle.send_eq_band(channel, band_index, &config);
     }
 }
@@ -422,6 +469,7 @@ fn set_eq_band(
 fn set_gate(state: State<'_, AppState>, channel: ChannelId, config: GateConfig) {
     let mut rt = state.runtime.lock().unwrap();
     rt.preset.channels[channel.index()].gate = config;
+    rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetGate {
         ch: channel,
         config,
@@ -432,6 +480,7 @@ fn set_gate(state: State<'_, AppState>, channel: ChannelId, config: GateConfig) 
 fn set_compressor(state: State<'_, AppState>, channel: ChannelId, config: CompressorConfig) {
     let mut rt = state.runtime.lock().unwrap();
     rt.preset.channels[channel.index()].compressor = config;
+    rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetCompressor {
         ch: channel,
         config,
@@ -442,6 +491,7 @@ fn set_compressor(state: State<'_, AppState>, channel: ChannelId, config: Compre
 fn set_limiter(state: State<'_, AppState>, channel: ChannelId, config: LimiterConfig) {
     let mut rt = state.runtime.lock().unwrap();
     rt.preset.channels[channel.index()].limiter = config;
+    rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetLimiter {
         ch: channel,
         config,
@@ -452,6 +502,7 @@ fn set_limiter(state: State<'_, AppState>, channel: ChannelId, config: LimiterCo
 fn set_denoise(state: State<'_, AppState>, channel: ChannelId, config: DenoiseConfig) {
     let mut rt = state.runtime.lock().unwrap();
     rt.preset.channels[channel.index()].denoise = config;
+    rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetDenoise {
         ch: channel,
         config,
@@ -903,6 +954,25 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
             );
             let _ = app.emit("mixer://meters", merged);
 
+            // 1a. Apply pending hardware mic volume updates (from MIC Fader or MIC Input Gain)
+            let mic_vol_update = {
+                let mut rt = state.runtime.lock().unwrap();
+                if rt.mic_vol_dirty {
+                    rt.mic_vol_dirty = false;
+                    Some((
+                        rt.preset.channels[ChannelId::Mic.index()]
+                            .input_device
+                            .clone(),
+                        rt.mic_target_scalar(),
+                    ))
+                } else {
+                    None
+                }
+            };
+            if let Some((mic_dev, scalar)) = mic_vol_update {
+                let _ = set_hardware_mic_volume(mic_dev.as_deref(), scalar);
+            }
+
             // 1b. Poll Windows hardware microphone mute state every 250 ms so physical mic button taps stay synced
             if last_mic_poll.elapsed() >= Duration::from_millis(250) {
                 last_mic_poll = Instant::now();
@@ -950,7 +1020,23 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 last_session_sync = Instant::now();
             }
 
-            // 3. Hot-plug recovery if an active WASAPI stream flagged a disconnect error
+            // 3. Debounced auto-save of _last_session.json after fader/gain/pan/DSP tweaks
+            let preset_to_save = {
+                let mut rt = state.runtime.lock().unwrap();
+                if rt.preset_dirty
+                    && rt.last_preset_change.elapsed() >= Duration::from_millis(800)
+                {
+                    rt.preset_dirty = false;
+                    Some(rt.preset.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(p) = preset_to_save {
+                save_last_session(&p);
+            }
+
+            // 4. Hot-plug recovery if an active WASAPI stream flagged a disconnect error
             if last_hotplug_check.elapsed() >= Duration::from_secs(2) {
                 last_hotplug_check = Instant::now();
                 let needs_rebuild = {
@@ -999,6 +1085,9 @@ pub fn run() {
         routes,
         applied_pid_devices: HashMap::new(),
         sessions_dirty: true,
+        mic_vol_dirty: false,
+        preset_dirty: false,
+        last_preset_change: Instant::now(),
     }));
     let meter_rx = Arc::new(Mutex::new(meter_rx));
 
@@ -1058,6 +1147,10 @@ pub fn run() {
                         }
                     }
                     "tray_quit" => {
+                        if let Some(state) = app.try_state::<AppState>() {
+                            let p = state.runtime.lock().unwrap().preset.clone();
+                            save_last_session(&p);
+                        }
                         app.exit(0);
                     }
                     _ => {}

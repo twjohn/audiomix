@@ -35,11 +35,14 @@ pub struct AppAudioSession {
     pub assigned_channel: Option<ChannelId>,
 }
 
-/// Desired effective gain (0.0..=1.0) and mute for each mixer channel to sync onto routed Windows apps.
+/// Desired effective gain (0.0..=1.0), mute, and stereo pan balance for each mixer channel
+/// to sync onto routed Windows apps (`ISimpleAudioVolume` + `IChannelAudioVolume`).
 #[derive(Debug, Clone, Copy)]
 pub struct ChannelSessionTargets {
     pub gains: [f32; 5],
     pub mutes: [bool; 5],
+    pub pans_l: [f32; 5],
+    pub pans_r: [f32; 5],
 }
 
 #[cfg(windows)]
@@ -53,7 +56,8 @@ mod imp {
     use windows::Win32::Media::Audio::{
         eCapture, eCommunications, eMultimedia, eRender, AudioSessionStateActive,
         AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2,
-        IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+        IChannelAudioVolume, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+        DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -223,6 +227,21 @@ mod imp {
                     }
                     volume = simple_vol.GetMasterVolume().unwrap_or(1.0);
                     muted = simple_vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                }
+
+                // Sync stereo L/R Pan balance onto routed Windows playback sessions
+                if kind == SessionKind::Playback {
+                    if let (Some(ch), Some(tgt)) = (assigned_channel, targets) {
+                        if let Ok(chan_vol) = ctrl.cast::<IChannelAudioVolume>() {
+                            let ch_count = chan_vol.GetChannelCount().unwrap_or(0);
+                            if ch_count >= 2 {
+                                let pl = tgt.pans_l[ch.index()].clamp(0.0, 1.0);
+                                let pr = tgt.pans_r[ch.index()].clamp(0.0, 1.0);
+                                let _ = chan_vol.SetChannelVolume(0, pl, std::ptr::null());
+                                let _ = chan_vol.SetChannelVolume(1, pr, std::ptr::null());
+                            }
+                        }
+                    }
                 }
 
                 let peak = ctrl
