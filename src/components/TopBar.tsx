@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   Cable,
+  Check,
   Download,
+  Palette,
   Power,
   Radio,
   Save,
@@ -12,16 +14,19 @@ import {
   Upload,
 } from "lucide-react";
 import { AudioDeviceList, MeterFrame, PresetSummary } from "../types/mixer";
+import { THEMES, ThemeId } from "../themes";
 
 interface TopBarProps {
   presetName: string;
   presets: PresetSummary[];
   streamerMode: boolean;
   autostartEnabled: boolean;
+  theme: ThemeId;
   devices: AudioDeviceList;
   meterRef: React.MutableRefObject<MeterFrame>;
   onToggleStreamerMode: () => void;
   onToggleAutostart: () => void;
+  onChangeTheme: (theme: ThemeId) => void;
   onOpenRouter: () => void;
   onOpenSonarImport: () => void;
   onApplyPreset: (name: string) => void;
@@ -36,10 +41,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   presets,
   streamerMode,
   autostartEnabled,
+  theme,
   devices,
   meterRef,
   onToggleStreamerMode,
   onToggleAutostart,
+  onChangeTheme,
   onOpenRouter,
   onOpenSonarImport,
   onApplyPreset,
@@ -49,6 +56,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onImportJson,
 }) => {
   const [saving, setSaving] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
   const [draftName, setDraftName] = useState(presetName);
   const [telemetry, setTelemetry] = useState({
     load: 0,
@@ -57,6 +65,28 @@ export const TopBar: React.FC<TopBarProps> = ({
     buf: 128,
   });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const themePickerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!themeOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (
+        themePickerRef.current &&
+        !themePickerRef.current.contains(e.target as Node)
+      ) {
+        setThemeOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setThemeOpen(false);
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [themeOpen]);
 
   useEffect(() => {
     setDraftName(presetName);
@@ -224,6 +254,62 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button className="btn" onClick={onOpenRouter}>
           <Cable size={13} /> Apps &amp; Devices
         </button>
+
+        {/* Console Theme Switcher */}
+        <div className="theme-picker-wrap" ref={themePickerRef}>
+          <button
+            className={`btn small ${themeOpen ? "active" : ""}`}
+            onClick={() => setThemeOpen((o) => !o)}
+            title="Switch console color theme"
+          >
+            <Palette size={13} />
+          </button>
+          {themeOpen && (
+            <div className="theme-popover">
+              <div className="theme-popover-title">Console Theme</div>
+              {THEMES.map((t) => {
+                const isSelected = t.id === theme;
+                return (
+                  <button
+                    key={t.id}
+                    className={`theme-option-btn ${isSelected ? "selected" : ""}`}
+                    onClick={() => {
+                      onChangeTheme(t.id);
+                      setThemeOpen(false);
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 5,
+                        }}
+                      >
+                        {t.name}
+                        {isSelected && <Check size={11} />}
+                      </div>
+                      <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                        {t.description}
+                      </div>
+                    </div>
+                    <span className="theme-swatches">
+                      {t.swatches.map((hex, i) => (
+                        <span
+                          key={i}
+                          className="theme-swatch-dot"
+                          style={{ background: hex }}
+                        />
+                      ))}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         {/* Live RT Engine Telemetry */}
         <div

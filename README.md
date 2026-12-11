@@ -29,6 +29,7 @@ A Sonar-style desktop digital audio mixer built with a **lock-free, zero-allocat
 - **Import GG:** Opens the read-only SteelSeries GG (Sonar) importer & preset library browser (see [§6](#6-import-gg-modal-steelseries-gg-sonar-importer)).
 - **Boot (`ON / OFF`):** Registers or removes AudioMix in Windows startup (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`) using `--minimized` so it starts silently in the system tray on boot and keeps all routing, volumes, and hardware mute sync active.
 - **Apps & Devices:** Opens the WASAPI device routing, running app sessions, hidden apps, and `Test Gen` toggle modal (see [§5](#5-apps--devices-modal)).
+- **Console Theme Picker (Palette Icon):** Switch live between 6 hardware-inspired themes — **Midnight Studio**, **Pitch Black OLED**, **Synthwave Neon**, **Vintage Analog**, **Broadcast Emerald**, and **Studio Light** — with automatic persistence across restarts and live repainting of all panels, faders, VU meters, and the 10-band EQ canvas.
 - **Live Telemetry Pill (`48.0kHz · DSP X.X% · XRUN 0`):**
   - Displays the engine sample rate, percentage of the real-time audio callback deadline consumed by DSP (~2.67 ms budget per 128-sample block at 48 kHz), and `XRUN` (buffer dropout counter). The status dot turns amber if stream health degrades or DSP load exceeds 50%.
 

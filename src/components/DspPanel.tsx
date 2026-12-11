@@ -364,7 +364,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
                 B{selectedBand + 1}
               </label>
               <span>{FILTER_LABELS[activeBand.filter_type]}</span>
-              <span style={{ fontFamily: "Consolas, monospace", color: "#f1f5f9" }}>
+              <span style={{ fontFamily: "Consolas, monospace", color: "var(--text-primary)" }}>
                 {activeBand.freq_hz >= 1000
                   ? `${(activeBand.freq_hz / 1000).toFixed(2)} kHz`
                   : `${Math.round(activeBand.freq_hz)} Hz`}
@@ -408,7 +408,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
                   {band.enabled ? "●" : "○"}
                 </span>
               </div>
-              <div style={{ color: "#94a3b8", fontFamily: "Consolas, monospace" }}>
+              <div style={{ color: "var(--text-secondary)", fontFamily: "Consolas, monospace" }}>
                 {band.freq_hz >= 1000
                   ? `${(band.freq_hz / 1000).toFixed(1)}k`
                   : `${Math.round(band.freq_hz)}Hz`}{" "}
@@ -450,9 +450,9 @@ export const DspPanel: React.FC<DspPanelProps> = ({
             style={{
               height: 6,
               borderRadius: 3,
-              background: "#090c12",
+              background: "var(--bg-well)",
               overflow: "hidden",
-              border: "1px solid rgba(148,163,184,0.16)",
+              border: "1px solid var(--border-subtle)",
             }}
           >
             <div

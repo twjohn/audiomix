@@ -66,22 +66,35 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+      const styles = getComputedStyle(document.documentElement);
+      const cssVar = (name: string, fallback: string) =>
+        styles.getPropertyValue(name).trim() || fallback;
+
+      const bgCol = cssVar("--canvas-eq-bg", "#080b11");
+      const gridCol = cssVar("--canvas-eq-grid", "rgba(148, 163, 184, 0.1)");
+      const zeroCol = cssVar("--canvas-eq-zero", "rgba(226, 232, 240, 0.25)");
+      const labelCol = cssVar("--canvas-eq-label", "rgba(148, 163, 184, 0.5)");
+      const fillCol = cssVar("--canvas-eq-fill", "rgba(56, 189, 248, 0.09)");
+      const nodeRing = cssVar("--canvas-eq-node-ring", "#0b0f17");
+      const nodeSel = cssVar("--canvas-eq-node-sel", "#ffffff");
+      const nodeText = cssVar("--canvas-eq-node-text", "#0b0f17");
+
       // Background
-      ctx.fillStyle = "#080b11";
+      ctx.fillStyle = bgCol;
       ctx.fillRect(0, 0, w, h);
 
       // Vertical logarithmic frequency grid
       ctx.font = "10px Consolas, monospace";
       for (const f of GRID_FREQS) {
         const x = Math.round(freqToNormX(f) * w) + 0.5;
-        ctx.strokeStyle = "rgba(148, 163, 184, 0.1)";
+        ctx.strokeStyle = gridCol;
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(x, 0);
         ctx.lineTo(x, h);
         ctx.stroke();
 
-        ctx.fillStyle = "rgba(148, 163, 184, 0.5)";
+        ctx.fillStyle = labelCol;
         const label = f >= 1000 ? `${f / 1000}k` : `${f}`;
         ctx.fillText(label, x + 3, h - 5);
       }
@@ -89,15 +102,14 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
       // Horizontal dB grid
       for (const db of GRID_DBS) {
         const y = Math.round(dbToNormY(db) * h) + 0.5;
-        ctx.strokeStyle =
-          db === 0 ? "rgba(226, 232, 240, 0.25)" : "rgba(148, 163, 184, 0.09)";
+        ctx.strokeStyle = db === 0 ? zeroCol : gridCol;
         ctx.lineWidth = db === 0 ? 1.2 : 1;
         ctx.beginPath();
         ctx.moveTo(0, y);
         ctx.lineTo(w, y);
         ctx.stroke();
 
-        ctx.fillStyle = "rgba(148, 163, 184, 0.5)";
+        ctx.fillStyle = labelCol;
         ctx.fillText(`${db > 0 ? "+" : ""}${db}`, 4, y - 3);
       }
 
@@ -115,7 +127,7 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
         }
         ctx.lineTo(w, zeroY);
         ctx.closePath();
-        ctx.fillStyle = "rgba(56, 189, 248, 0.09)";
+        ctx.fillStyle = fillCol;
         ctx.fill();
       }
 
@@ -137,9 +149,7 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
       ctx.lineTo(w, zeroY);
       ctx.lineTo(0, zeroY);
       ctx.closePath();
-      ctx.fillStyle = enabled
-        ? "rgba(56, 189, 248, 0.08)"
-        : "rgba(148, 163, 184, 0.03)";
+      ctx.fillStyle = enabled ? fillCol : "rgba(148, 163, 184, 0.03)";
       ctx.fill();
 
       // Draggable band control nodes
@@ -154,13 +164,13 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
 
         ctx.beginPath();
         ctx.arc(x, y, isSel ? 7.5 : 5.5, 0, Math.PI * 2);
-        ctx.fillStyle = band.enabled && enabled ? col : "#334155";
+        ctx.fillStyle = band.enabled && enabled ? col : "#64748b";
         ctx.fill();
         ctx.lineWidth = isSel ? 2.5 : 1.5;
-        ctx.strokeStyle = isSel ? "#ffffff" : "#0b0f17";
+        ctx.strokeStyle = isSel ? nodeSel : nodeRing;
         ctx.stroke();
 
-        ctx.fillStyle = "#0b0f17";
+        ctx.fillStyle = nodeText;
         ctx.font = "bold 9px Inter, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
@@ -173,7 +183,15 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
     render();
     const ro = new ResizeObserver(render);
     ro.observe(box);
-    return () => ro.disconnect();
+    const mo = new MutationObserver(render);
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+    };
   }, [bands, enabled, sampleRate, accentColor, selectedBand]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {

@@ -21,6 +21,9 @@ All notable changes to **AudioMix** are documented in this file.
 - **Post-Fader / Post-Mute Windows Session VU Meters:** Scaled per-session `IAudioMeterInformation` peaks by each session's `ISimpleAudioVolume` (returning `0.0` when muted) so channel VU meters accurately reflect mute and fader attenuation.
 
 ### Added
+- **6 Console Color Themes & Live Theme Switcher:**
+  - Added 6 cohesive themes (**Midnight Studio**, **Pitch Black OLED**, **Synthwave Neon**, **Vintage Analog**, **Broadcast Emerald**, and **Studio Light**) via semantic CSS variables (`src/themes.ts`, `src/index.css`) with a Top Bar palette popover showing live preview swatches and `localStorage` persistence (applied before first paint).
+  - Wired `EqCanvas` and `MeterCanvas` to read theme variables dynamically and repaint instantaneously via `MutationObserver` whenever the theme changes.
 - **Smarter System Tray Menu & Dynamic Muted-Mic Tray Icon:**
   - Added **Output Device** and **Presets** submenus directly to the Windows system tray right-click menu with `✓` checkmarks for the active playback device and active preset, updating both Windows routing and the open UI (`mixer://preset-changed`) live.
   - Added a dynamic tray icon & tooltip indicator that composites a high-contrast crimson badge with a white mute slash onto the bottom-right corner of the tray icon whenever the microphone is muted (synced with UI toggles, tray toggles, Windows hardware mute, and SteelSeries Alias physical button taps).

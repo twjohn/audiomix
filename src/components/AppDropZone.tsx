@@ -66,10 +66,10 @@ export const AppDropZone: React.FC<AppDropZoneProps> = ({
             const shortName = s.display_name.toUpperCase();
             const pillBg =
               dropTarget === "unassigned"
-                ? "rgba(100, 116, 139, 0.3)"
+                ? "var(--unassigned-pill-bg)"
                 : accentColor;
             const pillText =
-              dropTarget === "unassigned" ? "#e2e8f0" : "#070b12";
+              dropTarget === "unassigned" ? "var(--unassigned-pill-text)" : "#070b12";
 
             return (
               <div

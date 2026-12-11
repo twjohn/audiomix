@@ -21,6 +21,7 @@ import {
   TestSignalType,
 } from "./types/mixer";
 import { fallbackPreset, mixerApi } from "./utils/tauriBridge";
+import { applyTheme, loadSavedTheme, THEMES, ThemeId } from "./themes";
 import { TopBar } from "./components/TopBar";
 import { ChannelStrip } from "./components/ChannelStrip";
 import { MeterCanvas } from "./components/MeterCanvas";
@@ -51,6 +52,7 @@ export default function App() {
   const [routerOpen, setRouterOpen] = useState(false);
   const [sonarImportOpen, setSonarImportOpen] = useState(false);
   const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [theme, setTheme] = useState<ThemeId>(() => loadSavedTheme());
   const [dragState, setDragState] = useState<{
     session: AppAudioSession;
     x: number;
@@ -215,6 +217,15 @@ export default function App() {
     const next = !preset.streamer_mode;
     mixerApi.setStreamerMode(next);
     setPreset((prev) => ({ ...prev, streamer_mode: next }));
+  };
+
+  const handleChangeTheme = (next: ThemeId) => {
+    setTheme(next);
+    applyTheme(next);
+    const meta = THEMES.find((t) => t.id === next);
+    if (meta) {
+      showToast(`Theme switched to ${meta.name}`);
+    }
   };
 
   const handleToggleAutostart = async () => {
@@ -520,10 +531,12 @@ export default function App() {
         presets={presets}
         streamerMode={preset.streamer_mode}
         autostartEnabled={autostartEnabled}
+        theme={theme}
         devices={devices}
         meterRef={meterRef}
         onToggleStreamerMode={handleToggleStreamerMode}
         onToggleAutostart={() => void handleToggleAutostart()}
+        onChangeTheme={handleChangeTheme}
         onOpenRouter={() => {
           void refreshDevicesAndSessions();
           setRouterOpen(true);

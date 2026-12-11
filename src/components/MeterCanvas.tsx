@@ -42,6 +42,24 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
     let cssW = width;
     let cssH = Math.max(80, wrap.clientHeight || 160);
     let gradient: CanvasGradient;
+    let themeColors = {
+      bg: "#080b10",
+      track: "#111723",
+      clipIdle: "#1e293b",
+      grid: "rgba(8, 11, 16, 0.65)",
+    };
+
+    const readThemeColors = () => {
+      const s = getComputedStyle(document.documentElement);
+      themeColors = {
+        bg: s.getPropertyValue("--canvas-meter-bg").trim() || "#080b10",
+        track: s.getPropertyValue("--canvas-meter-track").trim() || "#111723",
+        clipIdle: s.getPropertyValue("--canvas-meter-clip-idle").trim() || "#1e293b",
+        grid: s.getPropertyValue("--canvas-meter-grid").trim() || "rgba(8, 11, 16, 0.65)",
+      };
+    };
+
+    readThemeColors();
 
     const resize = () => {
       cssW = Math.max(18, wrap.clientWidth || width);
@@ -62,6 +80,11 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(wrap);
+    const mo = new MutationObserver(readThemeColors);
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
 
     // Ballistic state (fast attack, ~300 ms / 20 dB decay = 66.7 dB/sec)
     let dispL = -96;
@@ -122,7 +145,7 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
       }
 
       ctx.clearRect(0, 0, cssW, cssH);
-      ctx.fillStyle = "#080b10";
+      ctx.fillStyle = themeColors.bg;
       ctx.fillRect(0, 0, cssW, cssH);
 
       const topClipH = 5;
@@ -133,11 +156,11 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
       const xR = xL + barW + 3;
 
       // Clip LED header
-      ctx.fillStyle = clipHold > 0 ? "#f43f5e" : "#1e293b";
+      ctx.fillStyle = clipHold > 0 ? "#f43f5e" : themeColors.clipIdle;
       ctx.fillRect(xL, 1, cssW - 4, topClipH);
 
       // Recessed stereo meter tracks
-      ctx.fillStyle = "#111723";
+      ctx.fillStyle = themeColors.track;
       ctx.fillRect(xL, barTop, barW, barH);
       ctx.fillRect(xR, barTop, barW, barH);
 
@@ -172,7 +195,7 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
       }
 
       // Segment grid lines
-      ctx.fillStyle = "rgba(8, 11, 16, 0.65)";
+      ctx.fillStyle = themeColors.grid;
       for (const tickDb of [0, -6, -12, -24, -36, -48]) {
         const ty = Math.round(barTop + barH - dbToRatio(tickDb) * barH);
         ctx.fillRect(xL, ty, cssW - 4, tickDb === 0 ? 1.5 : 1);
@@ -185,6 +208,7 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      mo.disconnect();
     };
   }, [meterRef, width, accentColor]);
 
