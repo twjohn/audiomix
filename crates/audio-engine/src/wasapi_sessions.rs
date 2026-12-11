@@ -363,6 +363,39 @@ mod imp {
         (p, p)
     }
 
+    fn approx_eq_peak(a: f32, b: f32, rel_tol: f32) -> bool {
+        let scale = a.abs().max(b.abs()).max(1e-5);
+        (a - b).abs() <= scale * rel_tol + 1e-4
+    }
+
+    /// Processes known to open WASAPI Loopback (`AUDCLNT_STREAMFLAGS_LOOPBACK`) streams on render
+    /// endpoints for acoustic echo cancellation or screen-share audio capture.
+    fn is_loopback_capable_app(proc_lower: &str) -> bool {
+        matches!(
+            proc_lower,
+            "discord.exe"
+                | "discordptb.exe"
+                | "discordcanary.exe"
+                | "teams.exe"
+                | "ms-teams.exe"
+                | "zoom.exe"
+                | "obs64.exe"
+                | "obs32.exe"
+                | "streamlabs obs.exe"
+        )
+    }
+
+    struct RawSessionPeak {
+        ch: ChannelId,
+        proc_lower: String,
+        raw_l: f32,
+        raw_r: f32,
+        vol: f32,
+        pan_l: f32,
+        pan_r: f32,
+        muted: bool,
+    }
+
     /// Lightweight non-real-time WASAPI peak sampler with PID->process-name caching so
     /// 30 Hz VU metering across all routed Windows apps, Mic, and Master Bus has minimal CPU overhead.
     pub struct WindowsMeterSampler {
@@ -400,20 +433,22 @@ mod imp {
                 if let Ok(render_col) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
                 {
                     let dev_count = render_col.GetCount().unwrap_or(0);
+                    let mut dev_sessions: Vec<RawSessionPeak> = Vec::with_capacity(8);
                     for d_idx in 0..dev_count {
                         let Ok(device) = render_col.Item(d_idx) else {
                             continue;
                         };
 
                         // Endpoint-level master peak (stereo L/R)
-                        if let Ok(meter) = device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
-                        {
-                            let (ml, mr) = read_meter_lr(&meter);
-                            snap.master_l = snap.master_l.max(ml);
-                            snap.master_r = snap.master_r.max(mr);
-                        }
+                        let (ep_l, ep_r) = device
+                            .Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
+                            .ok()
+                            .map(|meter| read_meter_lr(&meter))
+                            .unwrap_or((0.0, 0.0));
+                        snap.master_l = snap.master_l.max(ep_l);
+                        snap.master_r = snap.master_r.max(ep_r);
 
-                        // Per-app session peaks mapped into assigned mixer channels
+                        // Collect active routed session meters on this render endpoint
                         let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)
                         else {
                             continue;
@@ -421,6 +456,7 @@ mod imp {
                         let Ok(session_enum) = manager.GetSessionEnumerator() else {
                             continue;
                         };
+                        dev_sessions.clear();
                         let count = session_enum.GetCount().unwrap_or(0);
                         for i in 0..count {
                             let Ok(ctrl) = session_enum.GetSession(i) else {
@@ -439,43 +475,100 @@ mod imp {
                             if pid == self.my_pid {
                                 continue;
                             }
-                            let ch = if is_sys {
+                            let (ch, proc_lower) = if is_sys {
                                 let Some(&c) = routes.get("system sounds") else {
                                     continue;
                                 };
-                                c
+                                (c, "system sounds".to_string())
                             } else {
-                                let proc_lower = self.pid_cache.entry(pid).or_insert_with(|| {
+                                let name = self.pid_cache.entry(pid).or_insert_with(|| {
                                     process_name_from_pid(pid).to_ascii_lowercase()
                                 });
-                                let Some(&c) = routes.get(proc_lower.as_str()) else {
+                                let Some(&c) = routes.get(name.as_str()) else {
                                     continue;
                                 };
-                                c
+                                (c, name.clone())
                             };
-                            // Windows per-session IAudioMeterInformation is pre-volume/pre-mute;
-                            // scale by ISimpleAudioVolume so channel VU reflects fader & mute state.
-                            let session_scale = ctrl
+                            let (vol, muted) = ctrl
                                 .cast::<ISimpleAudioVolume>()
                                 .ok()
                                 .map(|sv| {
-                                    if sv.GetMute().map(|b| b.as_bool()).unwrap_or(false) {
-                                        0.0
+                                    (
+                                        sv.GetMasterVolume().unwrap_or(1.0).clamp(0.0, 1.0),
+                                        sv.GetMute().map(|b| b.as_bool()).unwrap_or(false),
+                                    )
+                                })
+                                .unwrap_or((1.0, false));
+                            let (pan_l, pan_r) = ctrl
+                                .cast::<IChannelAudioVolume>()
+                                .ok()
+                                .and_then(|cv| {
+                                    if cv.GetChannelCount().unwrap_or(0) >= 2 {
+                                        Some((
+                                            cv.GetChannelVolume(0).unwrap_or(1.0).clamp(0.0, 1.0),
+                                            cv.GetChannelVolume(1).unwrap_or(1.0).clamp(0.0, 1.0),
+                                        ))
                                     } else {
-                                        sv.GetMasterVolume().unwrap_or(1.0).clamp(0.0, 1.0)
+                                        None
                                     }
                                 })
-                                .unwrap_or(1.0);
-                            if session_scale > 0.0 {
-                                if let Ok(meter) = ctrl.cast::<IAudioMeterInformation>() {
-                                    let (sl, sr) = read_meter_lr(&meter);
-                                    let idx = ch.index();
-                                    snap.channels_l[idx] =
-                                        snap.channels_l[idx].max(sl * session_scale);
-                                    snap.channels_r[idx] =
-                                        snap.channels_r[idx].max(sr * session_scale);
+                                .unwrap_or((1.0, 1.0));
+                            let (raw_l, raw_r) = ctrl
+                                .cast::<IAudioMeterInformation>()
+                                .ok()
+                                .map(|meter| read_meter_lr(&meter))
+                                .unwrap_or((0.0, 0.0));
+                            dev_sessions.push(RawSessionPeak {
+                                ch,
+                                proc_lower,
+                                raw_l,
+                                raw_r,
+                                vol,
+                                pan_l,
+                                pan_r,
+                                muted,
+                            });
+                        }
+
+                        // Filter out WASAPI Loopback mirror sessions (e.g. Discord Echo Cancellation /
+                        // Go Live loopback on eRender, whose meter reports `EP * vol * pan` even when
+                        // Discord itself is silent) before committing post-fader channel peaks.
+                        let ep_peak = ep_l.max(ep_r);
+                        for s in &dev_sessions {
+                            if s.muted || s.vol <= 0.0 || (s.raw_l <= 1e-6 && s.raw_r <= 1e-6) {
+                                continue;
+                            }
+                            if ep_peak > 1e-5 {
+                                let exp_l = ep_l * s.vol * s.pan_l;
+                                let exp_r = ep_r * s.vol * s.pan_r;
+                                let mirrors_ep = approx_eq_peak(s.raw_l, exp_l, 0.05)
+                                    && approx_eq_peak(s.raw_r, exp_r, 0.05);
+                                if mirrors_ep {
+                                    let other_explains_ep = dev_sessions.iter().any(|o| {
+                                        o.ch != s.ch
+                                            && !o.muted
+                                            && o.vol > 0.0
+                                            && ((approx_eq_peak(o.raw_l, ep_l, 0.05)
+                                                && approx_eq_peak(o.raw_r, ep_r, 0.05))
+                                                || (approx_eq_peak(o.raw_l * o.vol * o.pan_l, ep_l, 0.05)
+                                                    && approx_eq_peak(
+                                                        o.raw_r * o.vol * o.pan_r,
+                                                        ep_r,
+                                                        0.05,
+                                                    )))
+                                    });
+                                    let is_loopback_echo = other_explains_ep
+                                        && (s.vol < 0.96 || is_loopback_capable_app(&s.proc_lower));
+                                    if is_loopback_echo {
+                                        continue;
+                                    }
                                 }
                             }
+                            let idx = s.ch.index();
+                            snap.channels_l[idx] =
+                                snap.channels_l[idx].max(s.raw_l * s.vol * s.pan_l);
+                            snap.channels_r[idx] =
+                                snap.channels_r[idx].max(s.raw_r * s.vol * s.pan_r);
                         }
                     }
                 }
@@ -534,3 +627,30 @@ mod imp {
 }
 
 pub use imp::{enumerate_and_sync, WindowsMeterSampler};
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn test_windows_meter_sampler_filters_loopback_mirrors() {
+        let mut routes = HashMap::new();
+        routes.insert("discord.exe".to_string(), ChannelId::Chat);
+        routes.insert("firefox.exe".to_string(), ChannelId::Media);
+        routes.insert("system sounds".to_string(), ChannelId::Aux);
+        let mut sampler = WindowsMeterSampler::new();
+        let snap = sampler.sample(&routes);
+        println!(
+            "Live WindowsMeterSampler -> MASTER=({:.5},{:.5}) CHAT=({:.5},{:.5}) MEDIA=({:.5},{:.5}) AUX=({:.5},{:.5})",
+            snap.master_l,
+            snap.master_r,
+            snap.channels_l[ChannelId::Chat.index()],
+            snap.channels_r[ChannelId::Chat.index()],
+            snap.channels_l[ChannelId::Media.index()],
+            snap.channels_r[ChannelId::Media.index()],
+            snap.channels_l[ChannelId::Aux.index()],
+            snap.channels_r[ChannelId::Aux.index()],
+        );
+    }
+}

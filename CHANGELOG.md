@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Discord / WASAPI Loopback Mirror VU Isolation:** Filtered out Windows WASAPI Loopback mirror sessions (such as Discord's Echo Cancellation / screen-share loopback on `eRender`, whose `IAudioMeterInformation` reports `EP * vol * pan` whenever another app plays) so `CHAT` and `MEDIA` VU meters stay strictly independent when only media audio is playing.
+
 ### Changed
 - **Post-Fader / Post-Mute Windows Session VU Meters:** Scaled per-session `IAudioMeterInformation` peaks by each session's `ISimpleAudioVolume` (returning `0.0` when muted) so channel VU meters accurately reflect mute and fader attenuation.
 
