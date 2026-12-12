@@ -2346,6 +2346,26 @@ pub fn run() {
             }
             let _ = tray_builder.build(app)?;
 
+            // On Windows 11 cold boot (`--minimized`), `HKCU\...\Run` often executes before
+            // `explorer.exe`'s system tray is fully settled, causing early `NIM_ADD` icons to disappear.
+            // Re-assert tray visibility on the main thread after shell startup settles.
+            if start_minimized {
+                let boot_app = app.handle().clone();
+                std::thread::spawn(move || {
+                    for delay_secs in [4u64, 10u64] {
+                        std::thread::sleep(Duration::from_secs(delay_secs));
+                        let handle_inner = boot_app.clone();
+                        let _ = boot_app.run_on_main_thread(move || {
+                            if let Some(tray) = handle_inner.tray_by_id("audiomix-tray") {
+                                let _ = tray.set_visible(false);
+                                let _ = tray.set_visible(true);
+                            }
+                            refresh_tray_ui(&handle_inner, None);
+                        });
+                    }
+                });
+            }
+
             spawn_telemetry_and_session_worker(app.handle().clone());
             let focus_handle = app.handle().clone();
             spawn_focus_listener(move || {
