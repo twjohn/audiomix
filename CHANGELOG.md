@@ -23,6 +23,7 @@ All notable changes to **AudioMix** are documented in this file.
 - **Discord / WASAPI Loopback Mirror VU Isolation:** Filtered out Windows WASAPI Loopback mirror sessions (such as Discord's Echo Cancellation / screen-share loopback on `eRender`, whose `IAudioMeterInformation` reports `EP * vol * pan` whenever another app plays) so `CHAT` and `MEDIA` VU meters stay strictly independent when only media audio is playing.
 
 ### Changed
+- **Adaptive Horizontal Faders & Stereo VU Meters on Compact Windows (`<= 800px` Height):** Automatically switches all channel strips (`GAME`, `CHAT`, `MEDIA`, `AUX`, `MIC`) and `MASTER BUS` from tall vertical faders to sleek full-width horizontal faders (with `0 dB` unity tick at 75%) and horizontal stereo L/R VU meters (`MeterCanvas` `orientation="horizontal"`) whenever the window is resized shorter (`<= 800px`), seamlessly returning to classic vertical console faders when maximized or taller.
 - **Comprehensive Feature Documentation (`README.md`):** Expanded `README.md` into a full section-by-section feature reference covering the Top Control Bar, Channel Strips, Master Bus & ChatMix, DSP Rack (RNNoise, Gate, 10-Band EQ + A/B Compare, Compressor, Limiter), `Apps & Devices` Modal, SteelSeries GG Importer, System Tray & Persistence, and Real-Time Audio Architecture.
 - **Post-Fader / Post-Mute Windows Session VU Meters:** Scaled per-session `IAudioMeterInformation` peaks by each session's `ISimpleAudioVolume` (returning `0.0` when muted) so channel VU meters accurately reflect mute and fader attenuation.
 

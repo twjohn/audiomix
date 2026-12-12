@@ -30,6 +30,7 @@ interface ChannelStripProps {
   channelIndex: number;
   channelColor?: { color: string; glow: string };
   streamerMode: boolean;
+  horizontalFaders?: boolean;
   showTestGen: boolean;
   selected: boolean;
   assignedSessions: AppAudioSession[];
@@ -61,6 +62,7 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
   channelIndex,
   channelColor,
   streamerMode,
+  horizontalFaders = false,
   showTestGen,
   selected,
   assignedSessions,
@@ -232,57 +234,99 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
         </span>
       </div>
 
-      {/* Faders + 60 FPS Canvas VU Meter */}
-      <div className="strip-fader-area">
-        <div className="fader-column">
-          <span className="fader-bus-tag personal">
-            {streamerMode ? "PERS" : "MIX"}
-          </span>
-          <div className="vertical-fader-wrap">
-            <div className="fader-track-bg" />
-            <div className="fader-unity-mark" title="0 dB Unity" />
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.005}
-              value={channel.personal_fader}
-              onChange={(e) =>
-                onFaderChange("personal", parseFloat(e.target.value))
-              }
-              onWheel={(e) => {
-                e.preventDefault();
-                const delta = e.deltaY < 0 ? 0.025 : -0.025;
-                const next = Math.max(
-                  0,
-                  Math.min(1, Math.round((channel.personal_fader + delta) * 200) / 200)
-                );
-                onFaderChange("personal", next);
-              }}
-              onDoubleClick={() => onFaderChange("personal", 0.75)}
-              className="vertical-fader"
-              title="Scroll to fine-tune · Double-click to reset to 0.0 dB"
+      {/* Faders + 60 FPS Canvas VU Meter (Horizontal on compact windows, Vertical on tall windows) */}
+      {horizontalFaders ? (
+        <div
+          className="strip-fader-area horizontal"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="h-fader-block">
+            <div className="h-fader-head">
+              <span className="fader-bus-tag personal">
+                {streamerMode ? "PERS" : "MIX"}
+              </span>
+              <span className="h-fader-readout">{formatDb(personalDb)}</span>
+            </div>
+            <div className="horizontal-fader-wrap">
+              <div className="h-fader-track-bg" />
+              <div className="h-fader-unity-mark" title="0 dB Unity" />
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.005}
+                value={channel.personal_fader}
+                onChange={(e) =>
+                  onFaderChange("personal", parseFloat(e.target.value))
+                }
+                onWheel={(e) => {
+                  e.preventDefault();
+                  const delta = e.deltaY < 0 ? 0.025 : -0.025;
+                  const next = Math.max(
+                    0,
+                    Math.min(1, Math.round((channel.personal_fader + delta) * 200) / 200)
+                  );
+                  onFaderChange("personal", next);
+                }}
+                onDoubleClick={() => onFaderChange("personal", 0.75)}
+                className="horizontal-fader"
+                title="Scroll to fine-tune · Double-click to reset to 0.0 dB"
+              />
+            </div>
+          </div>
+
+          <div className="h-meter-row">
+            <span className="fader-bus-tag">VU</span>
+            <MeterCanvas
+              meterRef={meterRef}
+              selector={(frame) => frame.channels[channelIndex]}
+              orientation="horizontal"
+              height={16}
+              accentColor={accentColor}
             />
           </div>
-          <span className="fader-readout">{formatDb(personalDb)}</span>
-        </div>
 
-        <div className="meter-column">
-          <span className="fader-bus-tag">VU</span>
-          <MeterCanvas
-            meterRef={meterRef}
-            selector={(frame) => frame.channels[channelIndex]}
-            width={24}
-            accentColor={accentColor}
-          />
-          <span className="fader-readout" style={{ opacity: 0.45 }}>
-            dBFS
-          </span>
+          {streamerMode && (
+            <div className="h-fader-block">
+              <div className="h-fader-head">
+                <span className="fader-bus-tag stream">STRM</span>
+                <span className="h-fader-readout">{formatDb(streamDb)}</span>
+              </div>
+              <div className="horizontal-fader-wrap">
+                <div className="h-fader-track-bg" />
+                <div className="h-fader-unity-mark" title="0 dB Unity" />
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.005}
+                  value={channel.stream_fader}
+                  onChange={(e) =>
+                    onFaderChange("stream", parseFloat(e.target.value))
+                  }
+                  onWheel={(e) => {
+                    e.preventDefault();
+                    const delta = e.deltaY < 0 ? 0.025 : -0.025;
+                    const next = Math.max(
+                      0,
+                      Math.min(1, Math.round((channel.stream_fader + delta) * 200) / 200)
+                    );
+                    onFaderChange("stream", next);
+                  }}
+                  onDoubleClick={() => onFaderChange("stream", 0.75)}
+                  className="horizontal-fader stream-fader"
+                  title="Scroll to fine-tune · Double-click to reset Stream fader to 0.0 dB"
+                />
+              </div>
+            </div>
+          )}
         </div>
-
-        {streamerMode && (
+      ) : (
+        <div className="strip-fader-area">
           <div className="fader-column">
-            <span className="fader-bus-tag stream">STRM</span>
+            <span className="fader-bus-tag personal">
+              {streamerMode ? "PERS" : "MIX"}
+            </span>
             <div className="vertical-fader-wrap">
               <div className="fader-track-bg" />
               <div className="fader-unity-mark" title="0 dB Unity" />
@@ -291,28 +335,74 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
                 min={0}
                 max={1}
                 step={0.005}
-                value={channel.stream_fader}
+                value={channel.personal_fader}
                 onChange={(e) =>
-                  onFaderChange("stream", parseFloat(e.target.value))
+                  onFaderChange("personal", parseFloat(e.target.value))
                 }
                 onWheel={(e) => {
                   e.preventDefault();
                   const delta = e.deltaY < 0 ? 0.025 : -0.025;
                   const next = Math.max(
                     0,
-                    Math.min(1, Math.round((channel.stream_fader + delta) * 200) / 200)
+                    Math.min(1, Math.round((channel.personal_fader + delta) * 200) / 200)
                   );
-                  onFaderChange("stream", next);
+                  onFaderChange("personal", next);
                 }}
-                onDoubleClick={() => onFaderChange("stream", 0.75)}
-                className="vertical-fader stream-fader"
-                title="Scroll to fine-tune · Double-click to reset Stream fader to 0.0 dB"
+                onDoubleClick={() => onFaderChange("personal", 0.75)}
+                className="vertical-fader"
+                title="Scroll to fine-tune · Double-click to reset to 0.0 dB"
               />
             </div>
-            <span className="fader-readout">{formatDb(streamDb)}</span>
+            <span className="fader-readout">{formatDb(personalDb)}</span>
           </div>
-        )}
-      </div>
+
+          <div className="meter-column">
+            <span className="fader-bus-tag">VU</span>
+            <MeterCanvas
+              meterRef={meterRef}
+              selector={(frame) => frame.channels[channelIndex]}
+              width={24}
+              accentColor={accentColor}
+            />
+            <span className="fader-readout" style={{ opacity: 0.45 }}>
+              dBFS
+            </span>
+          </div>
+
+          {streamerMode && (
+            <div className="fader-column">
+              <span className="fader-bus-tag stream">STRM</span>
+              <div className="vertical-fader-wrap">
+                <div className="fader-track-bg" />
+                <div className="fader-unity-mark" title="0 dB Unity" />
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.005}
+                  value={channel.stream_fader}
+                  onChange={(e) =>
+                    onFaderChange("stream", parseFloat(e.target.value))
+                  }
+                  onWheel={(e) => {
+                    e.preventDefault();
+                    const delta = e.deltaY < 0 ? 0.025 : -0.025;
+                    const next = Math.max(
+                      0,
+                      Math.min(1, Math.round((channel.stream_fader + delta) * 200) / 200)
+                    );
+                    onFaderChange("stream", next);
+                  }}
+                  onDoubleClick={() => onFaderChange("stream", 0.75)}
+                  className="vertical-fader stream-fader"
+                  title="Scroll to fine-tune · Double-click to reset Stream fader to 0.0 dB"
+                />
+              </div>
+              <span className="fader-readout">{formatDb(streamDb)}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Pan Slider */}
       <div className="pan-row" onClick={(e) => e.stopPropagation()}>

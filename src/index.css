@@ -754,6 +754,111 @@ input[type="text"]:focus {
   overflow: hidden;
 }
 
+.meter-canvas-wrap.horizontal {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* Horizontal Studio Fader & VU Layout (active automatically on compact/short windows <= 800px) */
+.strip-fader-area.horizontal {
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  gap: 6px;
+  padding: 2px 1px;
+}
+
+.h-fader-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.h-fader-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.h-fader-readout {
+  font-family: "Consolas", monospace;
+  font-size: 10px;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.horizontal-fader-wrap {
+  position: relative;
+  width: 100%;
+  height: 22px;
+  display: flex;
+  align-items: center;
+}
+
+.h-fader-track-bg {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  height: 6px;
+  border-radius: 4px;
+  background: var(--bg-fader-track);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.42);
+  pointer-events: none;
+}
+
+.h-fader-unity-mark {
+  position: absolute;
+  left: 75%;
+  top: 2px;
+  bottom: 2px;
+  width: 1.5px;
+  background: var(--fader-unity);
+  pointer-events: none;
+}
+
+.horizontal-fader {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  background: transparent;
+  cursor: ew-resize;
+  z-index: 2;
+}
+
+.horizontal-fader::-webkit-slider-runnable-track {
+  background: transparent;
+  height: 6px;
+}
+
+.horizontal-fader::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 20px;
+  margin-top: -7px;
+  border-radius: 3px;
+  background: var(--fader-thumb-bg);
+  border: 1px solid var(--fader-thumb-border);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.72);
+}
+
+.horizontal-fader.stream-fader::-webkit-slider-thumb {
+  background: linear-gradient(90deg, #4c1d95 0%, #7c3aed 42%, #f5d0fe 50%, #7c3aed 58%, #4c1d95 100%);
+}
+
+.h-meter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .meter-canvas-el {
   position: absolute;
   inset: 0;
