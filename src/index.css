@@ -1037,6 +1037,15 @@ input[type="text"]:focus {
   gap: 14px;
 }
 
+.modal-body > * {
+  flex-shrink: 0;
+}
+
+.modal-body .dsp-module-card {
+  height: auto;
+  overflow: visible;
+}
+
 .device-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);

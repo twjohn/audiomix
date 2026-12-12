@@ -5,6 +5,7 @@ All notable changes to **AudioMix** are documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Modal Card Height Collapse in `Apps & Devices`:** Overrode `.modal-body > *` (`flex-shrink: 0`) and `.modal-body .dsp-module-card` (`height: auto; overflow: visible`) so the **Auto-Ducking** and **Full Settings Backup & Restore** cards render at full height and scroll cleanly instead of squishing at the bottom of the modal.
 - **Windows 11 Toast Notification Sounds Grouped Under `System Sounds` (`AUX`):** Pre-syncs Windows 11's cross-process notification/alert audio session GUIDs (`{1E8A0100..0600-A28B-41C0-9BAF-328F7BEF863A}`) via `IAudioSessionManager::GetSimpleAudioVolume(&guid, 1)` and groups `ShellExperienceHost.exe` + `|#` system sessions under `System Sounds` so desktop toast banner chimes (like Antigravity / Action Center alerts) obey `AUX` volume & mute from millisecond zero, while freeing COM `PWSTR` allocations cleanly.
 - **Duplicate-Monitor `cpal` Ordinal Selection:** `find_output_device()` now respects `#1`/`#2` suffixes when selecting the N-th matching `cpal` output device so `MON` and `Gen:` audio follow the exact selected monitor.
 - **JSON Preset Import Parity:** `import_preset_json()` now preserves local device bindings (and existing `app_routes` if omitted), syncs hardware mic volume, and rebuilds audio capture if `Streamer Mode` or `MON` changes.
