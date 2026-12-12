@@ -25,7 +25,9 @@ use audio_engine::protocol::{
     TestSignalType, NUM_CHANNELS,
 };
 use audio_engine::usbip_audio::{
-    native_speaker_channel_index, NativeVirtualAudioHost, USBIP_DEFAULT_PORT,
+    launch_downloaded_usbip_installer, native_speaker_channel_index,
+    open_usbip_download_page as open_usbip_releases_browser, NativeVirtualAudioHost,
+    USBIP_DEFAULT_PORT,
 };
 use audio_engine::wasapi_loopback::spawn_wasapi_loopback_analyzer;
 use audio_engine::wasapi_sessions::{
@@ -991,6 +993,16 @@ fn discover_native_speaker_sinks() -> [Option<String>; 4] {
         }
     }
     sinks
+}
+
+#[tauri::command]
+fn open_usbip_download_page() -> Result<(), String> {
+    open_usbip_releases_browser()
+}
+
+#[tauri::command]
+fn launch_usbip_installer() -> Result<String, String> {
+    launch_downloaded_usbip_installer()
 }
 
 #[tauri::command]
@@ -2690,6 +2702,8 @@ pub fn run() {
             set_show_test_gen,
             set_virtual_dsp_mode,
             set_native_virtual_speakers,
+            open_usbip_download_page,
+            launch_usbip_installer,
             set_selected_channel,
             set_channel_input_gain,
             set_channel_fader,

@@ -136,6 +136,10 @@ export const mixerApi = {
         native_virtual: {
           usbip_installed: false,
           usbip_path: null,
+          is_elevated: false,
+          downloaded_installer_path: null,
+          audiomix_exe_path: null,
+          releases_url: "https://github.com/vadimgrn/usbip-win2/releases/latest",
           server_running: false,
           server_port: 3240,
           attached_mask: [false, false, false, false],
@@ -431,6 +435,21 @@ export const mixerApi = {
   async setNativeVirtualSpeakers(enabled: boolean): Promise<MixerPreset> {
     if (!isTauriRuntime()) return fallbackPreset();
     return invoke<MixerPreset>("set_native_virtual_speakers", { enabled });
+  },
+
+  async openUsbipDownloadPage(): Promise<void> {
+    if (!isTauriRuntime()) {
+      window.open("https://github.com/vadimgrn/usbip-win2/releases/latest", "_blank");
+      return;
+    }
+    return invoke("open_usbip_download_page");
+  },
+
+  async launchUsbipInstaller(): Promise<string> {
+    if (!isTauriRuntime()) {
+      throw new Error("Installer launch requires the desktop app.");
+    }
+    return invoke<string>("launch_usbip_installer");
   },
 
   async getAutostartEnabled(): Promise<boolean> {

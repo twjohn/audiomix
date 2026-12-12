@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   Headphones,
@@ -12,6 +13,8 @@ import {
   Power,
   Radio,
   RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
   Speaker,
   Unlink,
   Upload,
@@ -45,18 +48,26 @@ interface AppRouterModalProps {
   onSetDucking: (cfg: DuckingConfig) => void;
   onToggleVirtualDspMode: () => void;
   onToggleNativeVirtualSpeakers: () => void;
+  onOpenUsbipDownload: () => void;
+  onLaunchUsbipInstaller: () => void;
   onExportFullBackup: () => void;
   onImportFullBackup: (json: string) => void;
 }
 
 const APP_CHANNELS: ChannelId[] = ["game", "chat", "media", "aux"];
 
-const ADMIN_BOOT_TASK_CMD =
-  '$exe = "$env:USERPROFILE\\OneDrive\\Desktop\\AudioMix\\target\\release\\audiomix.exe"; ' +
-  '$act = New-ScheduledTaskAction -Execute $exe -Argument "--minimized"; ' +
-  '$trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; ' +
-  '$set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); ' +
-  'Register-ScheduledTask -TaskName "AudioMixAutostart" -Action $act -Trigger $trg -Settings $set -RunLevel Highest -Force';
+function buildAdminBootTaskCmd(exePath: string | null): string {
+  const safePath = (
+    exePath ?? "$env:USERPROFILE\\OneDrive\\Desktop\\AudioMix\\target\\release\\audiomix.exe"
+  ).replace(/"/g, '`"');
+  return (
+    `$exe = "${safePath}"; ` +
+    '$act = New-ScheduledTaskAction -Execute $exe -Argument "--minimized"; ' +
+    '$trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; ' +
+    '$set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); ' +
+    'Register-ScheduledTask -TaskName "AudioMixAutostart" -Action $act -Trigger $trg -Settings $set -RunLevel Highest -Force'
+  );
+}
 
 export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   preset,
@@ -74,6 +85,8 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onSetDucking,
   onToggleVirtualDspMode,
   onToggleNativeVirtualSpeakers,
+  onOpenUsbipDownload,
+  onLaunchUsbipInstaller,
   onExportFullBackup,
   onImportFullBackup,
 }) => {
@@ -83,15 +96,23 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   const native = devices.native_virtual ?? {
     usbip_installed: false,
     usbip_path: null,
+    is_elevated: false,
+    downloaded_installer_path: null,
+    audiomix_exe_path: null,
+    releases_url: "https://github.com/vadimgrn/usbip-win2/releases/latest",
     server_running: false,
     server_port: 3240,
     attached_mask: [false, false, false, false],
     last_error: null,
   };
   const attachedCount = native.attached_mask.filter(Boolean).length;
+  const installerFileName = native.downloaded_installer_path
+    ? native.downloaded_installer_path.split(/[\\/]/).pop() ?? "USBip installer"
+    : null;
+  const adminBootTaskCmd = buildAdminBootTaskCmd(native.audiomix_exe_path);
 
   const handleCopyBootTask = () => {
-    void navigator.clipboard?.writeText(ADMIN_BOOT_TASK_CMD);
+    void navigator.clipboard?.writeText(adminBootTaskCmd);
     setCopiedTask(true);
     window.setTimeout(() => setCopiedTask(false), 2400);
   };
@@ -157,8 +178,8 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                 : "var(--border-subtle)",
             }}
           >
-            <div className="dsp-module-header">
-              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <div className="dsp-module-header" style={{ flexWrap: "wrap", gap: 6 }}>
+              <span style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                 <Speaker
                   size={13}
                   color={preset.native_virtual_speakers ? "#34d399" : "var(--accent-personal)"}
@@ -178,8 +199,35 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                 >
                   {native.usbip_installed
                     ? `usbip-win2 Ready (${attachedCount}/4 attached)`
-                    : "usbip-win2 Driver Needed"}
+                    : "1-Time Driver Setup Required"}
                 </span>
+                {native.usbip_installed && (
+                  <span
+                    style={{
+                      fontSize: 9.5,
+                      padding: "1px 6px",
+                      borderRadius: 4,
+                      fontWeight: 700,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 3,
+                      background: native.is_elevated
+                        ? "rgba(52, 211, 153, 0.14)"
+                        : "rgba(251, 191, 36, 0.14)",
+                      color: native.is_elevated ? "#34d399" : "#fbbf24",
+                    }}
+                  >
+                    {native.is_elevated ? (
+                      <>
+                        <ShieldCheck size={10} /> Admin Ready
+                      </>
+                    ) : (
+                      <>
+                        <ShieldAlert size={10} /> Run as Admin to Attach
+                      </>
+                    )}
+                  </span>
+                )}
               </span>
               <button
                 className={`btn small ${preset.native_virtual_speakers ? "active" : ""}`}
@@ -187,7 +235,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                 disabled={!preset.native_virtual_speakers && !native.usbip_installed}
                 title={
                   !native.usbip_installed && !preset.native_virtual_speakers
-                    ? "Install the official signed usbip-win2 driver once, then click Refresh"
+                    ? "Complete Step 1 below to install usbip-win2 first, then click Refresh"
                     : preset.native_virtual_speakers
                       ? "Detach AudioMix native speakers and restore direct physical output"
                       : "Spawn 4 playback-only AudioMix speakers (Game, Chat, Media, Aux) directly into our RT DSP engine"
@@ -238,51 +286,163 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                   background: "rgba(244, 63, 94, 0.1)",
                   border: "1px solid rgba(244, 63, 94, 0.3)",
                   borderRadius: 6,
-                  padding: "5px 8px",
+                  padding: "6px 8px",
+                  lineHeight: 1.45,
                 }}
               >
                 {native.last_error}
               </div>
             )}
 
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                padding: "6px 8px",
-                borderRadius: 6,
-                background: "var(--bg-well)",
-                border: "1px solid var(--border-subtle)",
-                fontSize: 10.5,
-                color: "var(--text-secondary)",
-              }}
-            >
-              <span>
-                {!native.usbip_installed ? (
-                  <>
-                    <b>1-Time Driver Setup:</b> Install official EV-signed{" "}
-                    <code style={{ color: "var(--text-primary)" }}>USBip-0.9.8.1-x64.exe</code>{" "}
-                    (usbip-win2), then click <b>Refresh</b>.
-                  </>
-                ) : (
-                  <>
-                    <b>Auto-Start on Boot (Zero UAC Prompts):</b> Run this once in Admin PowerShell so
-                    AudioMix spawns all 4 speakers silently at login.
-                  </>
-                )}
-              </span>
-              <button
-                className="btn small"
-                onClick={handleCopyBootTask}
-                title="Copy PowerShell command to register an elevated AudioMix boot task (zero UAC prompts on startup)"
-                style={{ flexShrink: 0 }}
+            {!native.usbip_installed ? (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                  padding: "8px 10px",
+                  borderRadius: 6,
+                  background: "var(--bg-well)",
+                  border: "1px solid rgba(251, 191, 36, 0.32)",
+                  fontSize: 11,
+                  color: "var(--text-secondary)",
+                  lineHeight: 1.5,
+                }}
               >
-                {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
-                {copiedTask ? "Copied!" : "Copy Boot Task"}
-              </button>
-            </div>
+                <div style={{ fontWeight: 700, color: "var(--text-primary)", fontSize: 11.5 }}>
+                  How to Set Up Native Virtual Speakers (1-Time Free Setup)
+                </div>
+                <div>
+                  <b>1. Install the official signed <code>usbip-win2</code> USB bus driver:</b>{" "}
+                  Windows requires a signed kernel driver to expose virtual USB audio devices. AudioMix uses
+                  the free open-source <b>usbip-win2</b> driver together with Windows' built-in{" "}
+                  <code>usbaudio.sys</code> — no 3rd-party mixer app needed.
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                  {installerFileName && (
+                    <button
+                      className="btn small active"
+                      onClick={onLaunchUsbipInstaller}
+                      title={`Run ${native.downloaded_installer_path}`}
+                    >
+                      <Download size={11} /> Run Downloaded {installerFileName}
+                    </button>
+                  )}
+                  <button
+                    className={`btn small ${installerFileName ? "" : "active"}`}
+                    onClick={onOpenUsbipDownload}
+                    title={`Open ${native.releases_url}`}
+                  >
+                    <ExternalLink size={11} /> Download usbip-win2 (GitHub Releases)
+                  </button>
+                  <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                    Download <code>USBip-*-x64.exe</code> from Releases and run it.
+                  </span>
+                </div>
+                <div>
+                  <b>2. Finish the installer &amp; click Refresh:</b> Accept the Windows security prompt
+                  (reboot if Windows asks), then click <b>Refresh</b> at the top-right of this window.
+                </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <span>
+                    <b>3. Activate &amp; Auto-Start (Zero UAC):</b> Mounting virtual USB speakers requires
+                    Administrator rights. Run AudioMix as Administrator once, or register our elevated boot
+                    task in Admin PowerShell so all 4 speakers attach silently on every login.
+                  </span>
+                  <button
+                    className="btn small"
+                    onClick={handleCopyBootTask}
+                    title="Copy PowerShell command to register an elevated AudioMix boot task"
+                    style={{ flexShrink: 0 }}
+                  >
+                    {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
+                    {copiedTask ? "Copied!" : "Copy Boot Task"}
+                  </button>
+                </div>
+              </div>
+            ) : !preset.native_virtual_speakers && !native.is_elevated ? (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                  padding: "8px 10px",
+                  borderRadius: 6,
+                  background: "var(--bg-well)",
+                  border: "1px solid rgba(251, 191, 36, 0.32)",
+                  fontSize: 10.5,
+                  color: "var(--text-secondary)",
+                  lineHeight: 1.5,
+                }}
+              >
+                <div style={{ color: "#fbbf24", fontWeight: 700, display: "flex", alignItems: "center", gap: 5 }}>
+                  <ShieldAlert size={12} /> usbip-win2 is installed, but AudioMix isn&apos;t running as Administrator yet
+                </div>
+                <div>
+                  Windows requires Administrator privileges to call <code>usbip.exe attach</code> and mount
+                  your 4 virtual speakers. Choose either option:
+                </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <span>
+                    • <b>Recommended (Zero UAC Prompts on Boot):</b> Click <b>Copy Boot Task</b>, paste once
+                    in <b>PowerShell (Administrator)</b>, then run{" "}
+                    <code>Start-ScheduledTask -TaskName &quot;AudioMixAutostart&quot;</code>.<br />
+                    • <b>Quick 1-Time Test:</b> Quit AudioMix from the system tray, right-click{" "}
+                    <code>audiomix.exe</code> → <b>Run as administrator</b>, then click{" "}
+                    <b>Enable Native Speakers (4-Ch)</b>.
+                  </span>
+                  <button
+                    className="btn small active"
+                    onClick={handleCopyBootTask}
+                    title="Copy PowerShell command to register an elevated AudioMix boot task (zero UAC prompts)"
+                    style={{ flexShrink: 0 }}
+                  >
+                    {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
+                    {copiedTask ? "Copied!" : "Copy Boot Task"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  padding: "6px 8px",
+                  borderRadius: 6,
+                  background: "var(--bg-well)",
+                  border: "1px solid var(--border-subtle)",
+                  fontSize: 10.5,
+                  color: "var(--text-secondary)",
+                }}
+              >
+                <span>
+                  {preset.native_virtual_speakers ? (
+                    <>
+                      <b>Active:</b> Drag apps onto <b>GAME</b>, <b>CHAT</b>, <b>MEDIA</b>, or <b>AUX</b> to
+                      route them into each speaker&apos;s live 10-band EQ &amp; DSP. Quitting AudioMix restores
+                      your physical speakers automatically.
+                    </>
+                  ) : (
+                    <>
+                      <b>Admin Ready:</b> Click <b>Enable Native Speakers (4-Ch)</b> above to create all 4
+                      speakers now. Want silent startup on boot? Register the elevated Boot Task once in Admin
+                      PowerShell.
+                    </>
+                  )}
+                </span>
+                <button
+                  className="btn small"
+                  onClick={handleCopyBootTask}
+                  title="Copy PowerShell command to register an elevated AudioMix boot task (zero UAC prompts on startup)"
+                  style={{ flexShrink: 0 }}
+                >
+                  {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
+                  {copiedTask ? "Copied!" : "Copy Boot Task"}
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Optional External Virtual Cable Fallback (only prominent if external cables are installed or active) */}

@@ -25,6 +25,7 @@ use crate::resample::AdaptiveInputProducer;
 
 pub const USBIP_VERSION: u16 = 0x0111;
 pub const USBIP_DEFAULT_PORT: u16 = 3240;
+pub const USBIP_RELEASES_URL: &str = "https://github.com/vadimgrn/usbip-win2/releases/latest";
 
 const OP_REQ_DEVLIST: u16 = 0x8005;
 const OP_REP_DEVLIST: u16 = 0x0005;
@@ -56,10 +57,120 @@ pub fn native_speaker_product_name(ch_idx: usize) -> Option<&'static str> {
 pub struct NativeVirtualStatus {
     pub usbip_installed: bool,
     pub usbip_path: Option<String>,
+    pub is_elevated: bool,
+    pub downloaded_installer_path: Option<String>,
+    pub audiomix_exe_path: Option<String>,
+    pub releases_url: String,
     pub server_running: bool,
     pub server_port: u16,
     pub attached_mask: [bool; 4],
     pub last_error: Option<String>,
+}
+
+/// Check whether the current AudioMix process is running with Windows Administrator privileges
+/// (required by `usbip.exe attach` to mount virtual USB audio speakers).
+#[cfg(windows)]
+pub fn is_process_elevated() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elev as *mut TOKEN_ELEVATION).cast()),
+            core::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elev.TokenIsElevated != 0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_process_elevated() -> bool {
+    false
+}
+
+/// Scan the user's Downloads folder for an already-downloaded `usbip-win2` installer (`USBip-*.exe`).
+pub fn find_downloaded_usbip_installer() -> Option<PathBuf> {
+    let profile = std::env::var_os("USERPROFILE")?;
+    let downloads = PathBuf::from(profile).join("Downloads");
+    let entries = std::fs::read_dir(downloads).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("usbip") && (lower.ends_with(".exe") || lower.ends_with(".msi")) {
+            let mtime = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            if best.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true) {
+                best = Some((mtime, path));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Open the official EV-signed `usbip-win2` GitHub Releases page in the user's default browser.
+pub fn open_usbip_download_page() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", USBIP_RELEASES_URL])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Only supported on Windows".to_string())
+    }
+}
+
+/// Launch a downloaded `USBip-*.exe` installer from Downloads via Windows Shell (triggers standard UAC).
+pub fn launch_downloaded_usbip_installer() -> Result<String, String> {
+    let installer = find_downloaded_usbip_installer().ok_or_else(|| {
+        "No downloaded USBip installer found in Downloads. Click Download usbip-win2 to get the official release."
+            .to_string()
+    })?;
+    let path_str = installer.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path_str])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to launch installer: {e}"))?;
+        Ok(path_str)
+    }
+    #[cfg(not(windows))]
+    {
+        Err(format!("Unsupported platform for {path_str}"))
+    }
 }
 
 /// Locate the official `usbip-win2` CLI executable (`usbip.exe`) if installed.
@@ -127,6 +238,13 @@ impl NativeVirtualAudioHost {
         NativeVirtualStatus {
             usbip_installed: exe.is_some(),
             usbip_path: exe.map(|p| p.to_string_lossy().into_owned()),
+            is_elevated: is_process_elevated(),
+            downloaded_installer_path: find_downloaded_usbip_installer()
+                .map(|p| p.to_string_lossy().into_owned()),
+            audiomix_exe_path: std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned()),
+            releases_url: USBIP_RELEASES_URL.to_string(),
             server_running: self.server_running.load(Ordering::Relaxed),
             server_port: self.port,
             attached_mask: core::array::from_fn(|i| {

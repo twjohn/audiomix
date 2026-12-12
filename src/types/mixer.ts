@@ -165,6 +165,10 @@ export interface VirtualCablePair {
 export interface NativeVirtualStatus {
   usbip_installed: boolean;
   usbip_path: string | null;
+  is_elevated: boolean;
+  downloaded_installer_path: string | null;
+  audiomix_exe_path: string | null;
+  releases_url: string;
   server_running: boolean;
   server_port: number;
   attached_mask: boolean[];

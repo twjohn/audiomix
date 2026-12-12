@@ -88,6 +88,10 @@ export default function App() {
     native_virtual: {
       usbip_installed: false,
       usbip_path: null,
+      is_elevated: false,
+      downloaded_installer_path: null,
+      audiomix_exe_path: null,
+      releases_url: "https://github.com/vadimgrn/usbip-win2/releases/latest",
       server_running: false,
       server_port: 3240,
       attached_mask: [false, false, false, false],
@@ -689,6 +693,25 @@ export default function App() {
     }
   };
 
+  const handleOpenUsbipDownload = async () => {
+    try {
+      await mixerApi.openUsbipDownloadPage();
+      showToast("Opened official usbip-win2 GitHub Releases page — download & run USBip-*-x64.exe");
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleLaunchUsbipInstaller = async () => {
+    try {
+      const path = await mixerApi.launchUsbipInstaller();
+      const name = path.split(/[\\/]/).pop() ?? "USBip installer";
+      showToast(`Launched ${name} — finish install (reboot if prompted), then click Refresh`);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
   const handleSetOutputDevice = async (bus: BusId, device: string | null) => {
     try {
       const updated = await mixerApi.setOutputDevice(bus, device);
@@ -1084,6 +1107,8 @@ export default function App() {
           onToggleNativeVirtualSpeakers={() =>
             void handleToggleNativeVirtualSpeakers()
           }
+          onOpenUsbipDownload={() => void handleOpenUsbipDownload()}
+          onLaunchUsbipInstaller={() => void handleLaunchUsbipInstaller()}
           onExportFullBackup={() => void handleExportFullBackup()}
           onImportFullBackup={(json) => void handleImportFullBackup(json)}
         />
