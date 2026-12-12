@@ -116,6 +116,7 @@ export function fallbackPreset(): MixerPreset {
       min_trigger_ms: 150,
     },
     virtual_dsp_mode: false,
+    native_virtual_speakers: false,
     channel_virtual_sinks: [null, null, null, null],
   };
 }
@@ -132,6 +133,14 @@ export const mixerApi = {
         inputs: [],
         outputs: [],
         virtual_cables: [],
+        native_virtual: {
+          usbip_installed: false,
+          usbip_path: null,
+          server_running: false,
+          server_port: 3240,
+          attached_mask: [false, false, false, false],
+          last_error: null,
+        },
         engine_sample_rate: 48000,
         active_personal_output: "Browser Preview Mode",
         active_stream_output: null,
@@ -417,6 +426,11 @@ export const mixerApi = {
   async setVirtualDspMode(enabled: boolean): Promise<MixerPreset> {
     if (!isTauriRuntime()) return fallbackPreset();
     return invoke<MixerPreset>("set_virtual_dsp_mode", { enabled });
+  },
+
+  async setNativeVirtualSpeakers(enabled: boolean): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("set_native_virtual_speakers", { enabled });
   },
 
   async getAutostartEnabled(): Promise<boolean> {

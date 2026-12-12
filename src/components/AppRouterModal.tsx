@@ -1,7 +1,9 @@
-import React, { useRef } from "react";
+import React, { useRef, useState } from "react";
 import {
   AudioLines,
   Cable,
+  Check,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -10,6 +12,7 @@ import {
   Power,
   Radio,
   RefreshCw,
+  Speaker,
   Unlink,
   Upload,
   Waves,
@@ -41,11 +44,19 @@ interface AppRouterModalProps {
   onToggleShowTestGen: () => void;
   onSetDucking: (cfg: DuckingConfig) => void;
   onToggleVirtualDspMode: () => void;
+  onToggleNativeVirtualSpeakers: () => void;
   onExportFullBackup: () => void;
   onImportFullBackup: (json: string) => void;
 }
 
 const APP_CHANNELS: ChannelId[] = ["game", "chat", "media", "aux"];
+
+const ADMIN_BOOT_TASK_CMD =
+  '$exe = "$env:USERPROFILE\\OneDrive\\Desktop\\AudioMix\\src-tauri\\target\\release\\audiomix.exe"; ' +
+  '$act = New-ScheduledTaskAction -Execute $exe -Argument "--minimized"; ' +
+  '$trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; ' +
+  '$set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); ' +
+  'Register-ScheduledTask -TaskName "AudioMixAutostart" -Action $act -Trigger $trg -Settings $set -RunLevel Highest -Force';
 
 export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   preset,
@@ -62,11 +73,28 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onToggleShowTestGen,
   onSetDucking,
   onToggleVirtualDspMode,
+  onToggleNativeVirtualSpeakers,
   onExportFullBackup,
   onImportFullBackup,
 }) => {
   const hiddenSet = new Set(preset.hidden_apps.map((h) => h.toLowerCase()));
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const [copiedTask, setCopiedTask] = useState(false);
+  const native = devices.native_virtual ?? {
+    usbip_installed: false,
+    usbip_path: null,
+    server_running: false,
+    server_port: 3240,
+    attached_mask: [false, false, false, false],
+    last_error: null,
+  };
+  const attachedCount = native.attached_mask.filter(Boolean).length;
+
+  const handleCopyBootTask = () => {
+    void navigator.clipboard?.writeText(ADMIN_BOOT_TASK_CMD);
+    setCopiedTask(true);
+    window.setTimeout(() => setCopiedTask(false), 2400);
+  };
   const duck = preset.ducking ?? {
     enabled: false,
     trigger_chat: true,
@@ -119,98 +147,184 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
         </div>
 
         <div className="modal-body">
-          {/* Sonar-Style Virtual DSP Mode (Live 10-Band EQ / Compressor / Bass / Width for Windows Apps) */}
+          {/* Built-In AudioMix Native Virtual Speakers (Zero 3rd-Party Virtual Cable Apps) */}
           <div
             className="dsp-module-card"
             style={{
               gap: 8,
-              borderColor: preset.virtual_dsp_mode
-                ? "rgba(52, 211, 153, 0.55)"
+              borderColor: preset.native_virtual_speakers
+                ? "rgba(52, 211, 153, 0.65)"
                 : "var(--border-subtle)",
             }}
           >
             <div className="dsp-module-header">
               <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <Waves size={13} color={preset.virtual_dsp_mode ? "#34d399" : "var(--accent-personal)"} />
-                Sonar Virtual DSP Mode (Live 10-Band EQ &amp; Effects on Windows Apps)
+                <Speaker
+                  size={13}
+                  color={preset.native_virtual_speakers ? "#34d399" : "var(--accent-personal)"}
+                />
+                AudioMix Native Virtual Speakers (Built-In 4-Channel Live DSP)
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    padding: "1px 6px",
+                    borderRadius: 4,
+                    fontWeight: 700,
+                    background: native.usbip_installed
+                      ? "rgba(52, 211, 153, 0.16)"
+                      : "rgba(251, 191, 36, 0.16)",
+                    color: native.usbip_installed ? "#34d399" : "#fbbf24",
+                  }}
+                >
+                  {native.usbip_installed
+                    ? `usbip-win2 Ready (${attachedCount}/4 attached)`
+                    : "usbip-win2 Driver Needed"}
+                </span>
               </span>
               <button
-                className={`btn small ${preset.virtual_dsp_mode ? "active" : ""}`}
-                onClick={onToggleVirtualDspMode}
-                disabled={!preset.virtual_dsp_mode && devices.virtual_cables.length === 0}
+                className={`btn small ${preset.native_virtual_speakers ? "active" : ""}`}
+                onClick={onToggleNativeVirtualSpeakers}
+                disabled={!preset.native_virtual_speakers && !native.usbip_installed}
                 title={
-                  devices.virtual_cables.length === 0 && !preset.virtual_dsp_mode
-                    ? "Install VB-Cable (or VoiceMeeter Potato) first, then click Refresh"
-                    : preset.virtual_dsp_mode
-                      ? "Disable Sonar Virtual DSP Mode and restore direct physical output"
-                      : "Automatically wire virtual audio cable(s) to AudioMix's live Rust DSP chain"
+                  !native.usbip_installed && !preset.native_virtual_speakers
+                    ? "Install the official signed usbip-win2 driver once, then click Refresh"
+                    : preset.native_virtual_speakers
+                      ? "Detach AudioMix native speakers and restore direct physical output"
+                      : "Spawn 4 playback-only AudioMix speakers (Game, Chat, Media, Aux) directly into our RT DSP engine"
                 }
               >
                 <Power size={10} />{" "}
-                {preset.virtual_dsp_mode
-                  ? "Sonar DSP: ON"
-                  : devices.virtual_cables.length > 0
-                    ? `Enable Sonar DSP (${devices.virtual_cables.length} Cable${devices.virtual_cables.length === 1 ? "" : "s"})`
-                    : "No Virtual Cables Detected"}
+                {preset.native_virtual_speakers
+                  ? "Native Speakers: ON"
+                  : "Enable Native Speakers (4-Ch)"}
               </button>
             </div>
 
-            {devices.virtual_cables.length === 0 ? (
-              <div style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.45 }}>
-                Windows' built-in per-app mixer controls <b>Volume, Mute, Pan, ChatMix &amp; Ducking</b>,
-                but requires a virtual audio cable to intercept waveforms for <b>live 10-band EQ, Bass Boost,
-                Stereo Width &amp; Compression</b> (just like SteelSeries Sonar's virtual drivers).
-                <div
-                  style={{
-                    marginTop: 6,
-                    padding: "6px 8px",
-                    borderRadius: 6,
-                    background: "var(--bg-well)",
-                    border: "1px solid var(--border-subtle)",
-                    fontFamily: "Consolas, monospace",
-                    fontSize: 10.5,
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  • <b>Quick Live EQ (1–2 Free Cables):</b> Install free <b>VB-Cable</b> + <b>Hi-Fi Cable</b> (vb-audio.com/Cable)<br />
-                  • <b>Full 4-Channel Free Sonar Mode:</b> Install free <b>Virtual Cables</b> (sourceforge.net/projects/virtual-cables) to create 4 virtual pairs, or add VB-Cable A+B<br />
-                  • After installing, click <b>Refresh</b> above and toggle <b>Enable Sonar DSP</b>.
-                </div>
-              </div>
-            ) : (
-              <div style={{ fontSize: 11, color: "var(--text-secondary)", display: "flex", flexDirection: "column", gap: 5 }}>
-                <div>
-                  {preset.virtual_dsp_mode
-                    ? devices.virtual_cables.length === 1
-                      ? "Active (Shared Live DSP): Windows apps route through your virtual cable → live GAME 10-band EQ & DSP → physical speakers. Closing AudioMix restores your physical speakers automatically."
-                      : `Active (Multi-Channel Sonar Mode): ${Math.min(4, devices.virtual_cables.length)} channels process live independent 10-band EQs & DSP before mixing to your physical output.`
-                    : `Detected ${devices.virtual_cables.length} virtual cable pair${devices.virtual_cables.length === 1 ? "" : "s"} (${devices.virtual_cables.map((c) => c.label).join(", ")}). Click Enable Sonar DSP to wire live 10-band EQ automatically.`}
-                </div>
-                {preset.virtual_dsp_mode && (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {APP_CHANNELS.map((chId, i) => {
-                      const sink = preset.channel_virtual_sinks?.[i];
-                      if (!sink) return null;
-                      return (
-                        <span
-                          key={chId}
-                          className="dsp-chip on"
-                          style={{
-                            fontSize: 10,
-                            padding: "2px 6px",
-                            color: CHANNEL_META[chId].color,
-                            borderColor: CHANNEL_META[chId].color,
-                          }}
-                        >
-                          {CHANNEL_META[chId].label} ⇄ {sink.split("(")[0].trim()}
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
+            <div style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+              Spawns <b>4 playback-only virtual USB speakers</b> directly inside AudioMix (zero fake microphones,
+              zero 3rd-party cable apps, ~10 ms direct-to-DSP latency). Each channel runs its own live{" "}
+              <b>10-band EQ, Bass Boost, Stereo Width, Compressor &amp; Limiter</b>.
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {APP_CHANNELS.map((chId, i) => {
+                const isAttached = Boolean(native.attached_mask[i]);
+                const sink = preset.channel_virtual_sinks?.[i];
+                const chColor = CHANNEL_META[chId].color;
+                return (
+                  <span
+                    key={chId}
+                    className={`dsp-chip ${isAttached ? "on" : ""}`}
+                    style={{
+                      fontSize: 10,
+                      padding: "2px 7px",
+                      color: isAttached ? chColor : "var(--text-muted)",
+                      borderColor: isAttached ? chColor : "var(--border-subtle)",
+                    }}
+                  >
+                    {isAttached ? "● " : "○ "}
+                    AudioMix - {CHANNEL_META[chId].label}
+                    {sink ? " (Live)" : ""}
+                  </span>
+                );
+              })}
+            </div>
+
+            {native.last_error && (
+              <div
+                style={{
+                  fontSize: 10.5,
+                  color: "#fda4af",
+                  background: "rgba(244, 63, 94, 0.1)",
+                  border: "1px solid rgba(244, 63, 94, 0.3)",
+                  borderRadius: 6,
+                  padding: "5px 8px",
+                }}
+              >
+                {native.last_error}
               </div>
             )}
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                padding: "6px 8px",
+                borderRadius: 6,
+                background: "var(--bg-well)",
+                border: "1px solid var(--border-subtle)",
+                fontSize: 10.5,
+                color: "var(--text-secondary)",
+              }}
+            >
+              <span>
+                {!native.usbip_installed ? (
+                  <>
+                    <b>1-Time Driver Setup:</b> Install official EV-signed{" "}
+                    <code style={{ color: "var(--text-primary)" }}>USBip-0.9.8.1-x64.exe</code>{" "}
+                    (usbip-win2), then click <b>Refresh</b>.
+                  </>
+                ) : (
+                  <>
+                    <b>Auto-Start on Boot (Zero UAC Prompts):</b> Run this once in Admin PowerShell so
+                    AudioMix spawns all 4 speakers silently at login.
+                  </>
+                )}
+              </span>
+              <button
+                className="btn small"
+                onClick={handleCopyBootTask}
+                title="Copy PowerShell command to register an elevated AudioMix boot task (zero UAC prompts on startup)"
+                style={{ flexShrink: 0 }}
+              >
+                {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
+                {copiedTask ? "Copied!" : "Copy Boot Task"}
+              </button>
+            </div>
           </div>
+
+          {/* Optional External Virtual Cable Fallback (only prominent if external cables are installed or active) */}
+          {(devices.virtual_cables.length > 0 || (preset.virtual_dsp_mode && !preset.native_virtual_speakers)) && (
+            <div
+              className="dsp-module-card"
+              style={{
+                gap: 8,
+                borderColor:
+                  preset.virtual_dsp_mode && !preset.native_virtual_speakers
+                    ? "rgba(52, 211, 153, 0.55)"
+                    : "var(--border-subtle)",
+              }}
+            >
+              <div className="dsp-module-header">
+                <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Waves
+                    size={13}
+                    color={
+                      preset.virtual_dsp_mode && !preset.native_virtual_speakers
+                        ? "#34d399"
+                        : "var(--accent-personal)"
+                    }
+                  />
+                  External Virtual Cable Mode ({devices.virtual_cables.length} detected)
+                </span>
+                <button
+                  className={`btn small ${preset.virtual_dsp_mode && !preset.native_virtual_speakers ? "active" : ""}`}
+                  onClick={onToggleVirtualDspMode}
+                  disabled={!preset.virtual_dsp_mode && devices.virtual_cables.length === 0}
+                >
+                  <Power size={10} />{" "}
+                  {preset.virtual_dsp_mode && !preset.native_virtual_speakers
+                    ? "External Cables: ON"
+                    : `Use External Cables (${devices.virtual_cables.length})`}
+                </button>
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                Detected: {devices.virtual_cables.map((c) => c.label).join(", ")}
+              </div>
+            </div>
+          )}
 
           {/* Output Buses */}
           <div>

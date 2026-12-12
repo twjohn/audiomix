@@ -433,6 +433,10 @@ pub struct MixerPreset {
     /// processes live playback audio before outputting to your physical speakers/headset.
     #[serde(default)]
     pub virtual_dsp_mode: bool,
+    /// Built-in AudioMix Native Virtual Speakers (4 playback-only USB/IP UAC1 speakers:
+    /// `AudioMix - Game / Chat / Media / Aux`) streaming PCM directly into AudioMix's RT DSP engine.
+    #[serde(default)]
+    pub native_virtual_speakers: bool,
     /// Per-playback-channel virtual render sink name (Game/Chat/Media/Aux) when `virtual_dsp_mode` is active.
     #[serde(default)]
     pub channel_virtual_sinks: [Option<String>; 4],
@@ -489,6 +493,7 @@ impl Default for MixerPreset {
             show_test_gen: false,
             ducking: DuckingConfig::default(),
             virtual_dsp_mode: false,
+            native_virtual_speakers: false,
             channel_virtual_sinks: [None, None, None, None],
         }
     }

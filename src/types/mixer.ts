@@ -120,6 +120,7 @@ export interface MixerPreset {
   show_test_gen: boolean;
   ducking: DuckingConfig;
   virtual_dsp_mode: boolean;
+  native_virtual_speakers: boolean;
   channel_virtual_sinks: (string | null)[];
 }
 
@@ -161,10 +162,20 @@ export interface VirtualCablePair {
   capture_name: string;
 }
 
+export interface NativeVirtualStatus {
+  usbip_installed: boolean;
+  usbip_path: string | null;
+  server_running: boolean;
+  server_port: number;
+  attached_mask: boolean[];
+  last_error: string | null;
+}
+
 export interface AudioDeviceList {
   inputs: AudioDeviceInfo[];
   outputs: AudioDeviceInfo[];
   virtual_cables: VirtualCablePair[];
+  native_virtual: NativeVirtualStatus;
   engine_sample_rate: number;
   active_personal_output: string | null;
   active_stream_output: string | null;

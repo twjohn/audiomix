@@ -85,6 +85,14 @@ export default function App() {
     inputs: [],
     outputs: [],
     virtual_cables: [],
+    native_virtual: {
+      usbip_installed: false,
+      usbip_path: null,
+      server_running: false,
+      server_port: 3240,
+      attached_mask: [false, false, false, false],
+      last_error: null,
+    },
     engine_sample_rate: 48000,
     active_personal_output: null,
     active_stream_output: null,
@@ -649,17 +657,34 @@ export default function App() {
   };
 
   const handleToggleVirtualDspMode = async () => {
-    const next = !preset.virtual_dsp_mode;
+    const next = !(preset.virtual_dsp_mode && !preset.native_virtual_speakers);
     try {
       const updated = await mixerApi.setVirtualDspMode(next);
       setPreset(updated);
       await refreshDevicesAndSessions();
       showToast(
         next
-          ? "Sonar Virtual DSP Mode enabled — live 10-band EQ & effects active!"
-          : "Sonar Virtual DSP Mode disabled — restored direct physical output"
+          ? "External Virtual Cable DSP Mode enabled — live 10-band EQ active!"
+          : "External Virtual Cable Mode disabled — restored direct physical output"
       );
     } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleToggleNativeVirtualSpeakers = async () => {
+    const next = !preset.native_virtual_speakers;
+    try {
+      const updated = await mixerApi.setNativeVirtualSpeakers(next);
+      setPreset(updated);
+      await refreshDevicesAndSessions();
+      showToast(
+        next
+          ? "AudioMix Native Virtual Speakers active — 4 independent live DSP channels ready!"
+          : "Detached AudioMix Native Speakers and restored direct physical output"
+      );
+    } catch (err) {
+      await refreshDevicesAndSessions();
       showToast(String(err), true);
     }
   };
@@ -1016,6 +1041,7 @@ export default function App() {
           channelIndex={selectedIndex}
           channelColor={resolveChannelColor(activeChannel.id, customColors)}
           streamerMode={preset.streamer_mode}
+          nativeVirtualSpeakers={preset.native_virtual_speakers ?? false}
           sampleRate={devices.engine_sample_rate}
           meterRef={meterRef}
           spectrumRef={spectrumRef}
@@ -1055,6 +1081,9 @@ export default function App() {
           onToggleShowTestGen={() => void handleToggleShowTestGen()}
           onSetDucking={(cfg) => void handleSetDucking(cfg)}
           onToggleVirtualDspMode={() => void handleToggleVirtualDspMode()}
+          onToggleNativeVirtualSpeakers={() =>
+            void handleToggleNativeVirtualSpeakers()
+          }
           onExportFullBackup={() => void handleExportFullBackup()}
           onImportFullBackup={(json) => void handleImportFullBackup(json)}
         />

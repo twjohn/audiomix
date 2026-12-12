@@ -119,10 +119,11 @@ Each channel processes audio in a fixed, deterministic order:
 
 ## 5. `Apps & Devices` Modal
 
-- **Sonar Virtual DSP Mode (Live 10-Band EQ & Effects on Windows Apps):** Auto-detects installed virtual audio cable pairs (**VB-Cable**, **VB-Cable A/B/C/D**, **Hi-Fi Cable**, **VoiceMeeter VAIO/AUX/VAIO3**, or generic VACs) and wires them with 1 click:
-  - **1 Cable (Shared Live EQ):** Routes Windows playback through the cable → AudioMix's live Rust DSP engine (10-band EQ, Bass Boost, Stereo Width, Compressor, Limiter) → your physical speakers/headset, while keeping per-app Volume/Mute/Pan/ChatMix/Ducking intact with zero double-attenuation.
-  - **2–4 Cables (Full Per-Channel Sonar Mode):** Assigns each channel (`GAME`, `CHAT`, `MEDIA`, `AUX`) its own virtual cable sink and automatically pins dragged Windows apps to their channel's sink for completely independent per-channel 10-band EQ & DSP.
-  - **Safe Clean Exit:** Switching speakers changes AudioMix's live physical output directly (without breaking virtual routing), and disabling Sonar Mode or quitting AudioMix automatically restores your physical speakers as Windows' default output.
+- **AudioMix Native Virtual Speakers (Built-In 4-Channel Live DSP — Zero 3rd-Party Apps):** Spawns 4 **playback-only** virtual USB speakers directly inside AudioMix (`AudioMix - Game`, `AudioMix - Chat`, `AudioMix - Media`, `AudioMix - Aux`) over a pure-Rust USB/IP v0x0111 + UAC1 server using Microsoft's built-in `usbaudio.sys` and the official EV-signed `usbip-win2` kernel bus driver:
+  - **Zero Fake Microphones:** Playback-only Isochronous OUT endpoints mean Windows can never hijack your physical microphone.
+  - **Direct-to-DSP Ultra-Low Latency (~10 ms):** Incoming 48 kHz stereo PCM feeds directly into lock-free SPSC ring buffers (`AdaptiveInputConsumer` → `MixerGraph`), giving all 4 channels independent live 10-band EQ, Bass Boost, Stereo Width, Compressor, Limiter, post-DSP VU metering, and live post-EQ RTA spectrum.
+  - **1-Click Lifecycle & Zero-UAC Boot:** Includes a live 4-channel status bar, 1-click **Enable/Disable**, automatic physical speaker restoration + clean detach on quit, and a 1-click **Copy Boot Task** button to register a Windows Scheduled Task (`RunLevel Highest`) so all 4 native speakers attach silently on boot with zero UAC prompts.
+- **External Virtual Cable Fallback (VB-Cable / VoiceMeeter):** If external virtual audio cable pairs are detected, AudioMix also supports 1-click wiring for single-cable or multi-cable setups.
 - **Test Gen (`ON / OFF`):** Shows or hides the per-channel `Gen:` test-signal dropdown on mixer strip headers.
 - **Master Output Devices:** Select your **Personal Mix Output** and optional **Stream Mix Output** (e.g., OBS / Virtual Cable) in WASAPI Shared Mode.
 - **Playback Channel Output Devices (`GAME` / `CHAT` / `MEDIA` / `AUX`) + `Linked All`:** Manage per-channel output targets from one view.

@@ -24,6 +24,9 @@ use audio_engine::protocol::{
     DuckingConfig, EngineCommand, EqBandConfig, GateConfig, LimiterConfig, MeterFrame, MixerPreset,
     TestSignalType, NUM_CHANNELS,
 };
+use audio_engine::usbip_audio::{
+    native_speaker_channel_index, NativeVirtualAudioHost, USBIP_DEFAULT_PORT,
+};
 use audio_engine::wasapi_loopback::spawn_wasapi_loopback_analyzer;
 use audio_engine::wasapi_sessions::{
     enumerate_and_sync, AppAudioSession, ChannelSessionTargets, SessionKind, WindowsMeterSampler,
@@ -89,8 +92,8 @@ impl MixerRuntime {
         core::array::from_fn(|i| {
             if i == ChannelId::Mic.index() {
                 None
-            } else if self.preset.virtual_dsp_mode {
-                // In Sonar Virtual DSP Mode, route Windows apps to each channel's paired virtual cable sink
+            } else if self.preset.virtual_dsp_mode || self.preset.native_virtual_speakers {
+                // In Sonar Virtual DSP Mode / Native Virtual Speakers, route Windows apps to each channel's virtual sink
                 self.preset
                     .channel_virtual_sinks
                     .get(i)
@@ -112,8 +115,11 @@ impl MixerRuntime {
     fn compute_session_targets(&self) -> ChannelSessionTargets {
         let any_solo = self.preset.channels.iter().any(|c| c.solo);
         let (game_cm, chat_cm) = chatmix_gains(self.preset.chatmix);
-        let virt = self.preset.virtual_dsp_mode;
-        let dedicated_cable_count = if virt {
+        let native_virt = self.preset.native_virtual_speakers;
+        let virt = self.preset.virtual_dsp_mode || native_virt;
+        let dedicated_cable_count = if native_virt {
+            4
+        } else if virt {
             (0..4)
                 .filter(|&i| self.preset.channels[i].input_device.is_some())
                 .count()
@@ -136,9 +142,12 @@ impl MixerRuntime {
 
         for ch in &self.preset.channels {
             let idx = ch.id.index();
-            // When this channel has its own dedicated virtual cable in multi-cable Sonar DSP Mode,
+            // When this channel has its own dedicated virtual cable or native USB/IP speaker,
             // keep Windows session volume at 1.0/unmuted so clean full-scale PCM feeds AudioMix's RT DSP chain!
-            if virt && idx < 4 && dedicated_cable_count >= 2 && ch.input_device.is_some() {
+            if virt
+                && idx < 4
+                && (native_virt || (dedicated_cable_count >= 2 && ch.input_device.is_some()))
+            {
                 gains[idx] = 1.0;
                 mutes[idx] = false;
                 pans_l[idx] = 1.0;
@@ -206,6 +215,7 @@ struct AppState {
     runtime: Arc<Mutex<MixerRuntime>>,
     meter_rx: Arc<Mutex<HeapCons<MeterFrame>>>,
     tap_rx: Arc<Mutex<HeapCons<[f32; 5]>>>,
+    native_host: Arc<NativeVirtualAudioHost>,
 }
 
 impl AppState {
@@ -252,11 +262,13 @@ fn list_audio_devices(state: State<'_, AppState>) -> AudioDeviceList {
     let out_names: Vec<String> = outputs.iter().map(|d| d.name.clone()).collect();
     let in_names: Vec<String> = inputs.iter().map(|d| d.name.clone()).collect();
     let virtual_cables = match_virtual_cable_pairs(&out_names, &in_names);
+    let native_virtual = state.native_host.status();
     let rt = state.runtime.lock().unwrap();
     AudioDeviceList {
         inputs,
         outputs,
         virtual_cables,
+        native_virtual,
         engine_sample_rate: rt.stream_meta.sample_rate,
         active_personal_output: rt.stream_meta.active_personal_output.clone(),
         active_stream_output: rt.stream_meta.active_stream_output.clone(),
@@ -681,11 +693,11 @@ fn set_channel_output_device(
     }
     let (updated, is_linked, is_virt, routes, targets, ch_outputs) = {
         let mut rt = state.runtime.lock().unwrap();
-        if rt.preset.virtual_dsp_mode {
+        if rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers {
             if let Some(d) = device.as_deref() {
                 if is_virtual_audio_device_name(d) {
                     return Err(
-                        "Cannot use a virtual audio cable as the physical output while Sonar Virtual DSP Mode is active (would cause an audio feedback loop)."
+                        "Cannot use a virtual speaker or cable as the physical output while Virtual DSP Mode is active (would cause an audio feedback loop)."
                             .to_string(),
                     );
                 }
@@ -700,7 +712,7 @@ fn set_channel_output_device(
             }
         }
         let linked = rt.preset.link_output_devices;
-        let virt = rt.preset.virtual_dsp_mode;
+        let virt = rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers;
         if linked {
             rt.preset.personal_output_device = device.clone();
             for ch_id in [ChannelId::Game, ChannelId::Chat, ChannelId::Media, ChannelId::Aux] {
@@ -748,7 +760,7 @@ fn set_link_output_devices(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<MixerPreset, String> {
-    let (updated, needs_rebuild, unified_dev, routes, targets, ch_outputs) = {
+    let (updated, needs_rebuild, unified_dev, is_virt, routes, targets, ch_outputs) = {
         let mut rt = state.runtime.lock().unwrap();
         rt.preset.link_output_devices = enabled;
         let mut rebuild = false;
@@ -771,6 +783,7 @@ fn set_link_output_devices(
             rt.preset.clone(),
             rebuild,
             unified,
+            rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers,
             rt.routes.clone(),
             rt.compute_session_targets(),
             rt.channel_effective_outputs(),
@@ -778,8 +791,10 @@ fn set_link_output_devices(
     };
 
     if enabled {
-        if let Some(dev_name) = unified_dev.as_deref() {
-            set_system_default_render_device(dev_name)?;
+        if !is_virt {
+            if let Some(dev_name) = unified_dev.as_deref() {
+                set_system_default_render_device(dev_name)?;
+            }
         }
         let sessions = enumerate_and_sync(&routes, Some(&targets));
         let mut rt = state.runtime.lock().unwrap();
@@ -811,11 +826,11 @@ fn set_output_device(
         let mut sys_def = false;
         match bus {
             BusId::Personal => {
-                if rt.preset.virtual_dsp_mode {
+                if rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers {
                     if let Some(d) = device.as_deref() {
                         if is_virtual_audio_device_name(d) {
                             return Err(
-                                "Cannot set a virtual cable as Personal physical output while Sonar Virtual DSP Mode is active."
+                                "Cannot set a virtual speaker or cable as Personal physical output while Virtual DSP Mode is active."
                                     .to_string(),
                             );
                         }
@@ -823,7 +838,7 @@ fn set_output_device(
                 }
                 rt.preset.personal_output_device = device.clone();
                 if rt.preset.link_output_devices {
-                    sys_def = !rt.preset.virtual_dsp_mode;
+                    sys_def = !(rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers);
                     for ch_id in
                         [ChannelId::Game, ChannelId::Chat, ChannelId::Media, ChannelId::Aux]
                     {
@@ -875,6 +890,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         let show_test_gen = rt.preset.show_test_gen;
         let existing_ducking = rt.preset.ducking;
         let existing_virt_mode = rt.preset.virtual_dsp_mode;
+        let existing_native_virt = rt.preset.native_virtual_speakers;
         let existing_virt_sinks = rt.preset.channel_virtual_sinks.clone();
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
@@ -890,6 +906,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         rt.preset.show_test_gen = show_test_gen;
         rt.preset.ducking = existing_ducking;
         rt.preset.virtual_dsp_mode = existing_virt_mode;
+        rt.preset.native_virtual_speakers = existing_native_virt;
         rt.preset.channel_virtual_sinks = existing_virt_sinks;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
@@ -964,12 +981,169 @@ fn set_app_hidden(
     copy
 }
 
+fn discover_native_speaker_sinks() -> [Option<String>; 4] {
+    let mut sinks: [Option<String>; 4] = [None, None, None, None];
+    for ep in list_active_render_endpoints() {
+        if let Some(ch_idx) = native_speaker_channel_index(&ep.display_name) {
+            if sinks[ch_idx].is_none() {
+                sinks[ch_idx] = Some(ep.display_name);
+            }
+        }
+    }
+    sinks
+}
+
+#[tauri::command]
+fn set_native_virtual_speakers(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<MixerPreset, String> {
+    if enabled {
+        let (_, outputs) = enumerate_devices();
+        let first_physical = outputs
+            .iter()
+            .find(|d| !is_virtual_audio_device_name(&d.name))
+            .map(|d| d.name.clone())
+            .ok_or_else(|| "No physical playback output device found.".to_string())?;
+
+        // Start AudioMix's embedded USB/IP v0x0111 UAC1 server and attach 1-1..1-4
+        state.native_host.attach_all()?;
+
+        // Poll briefly for Windows `usbaudio.sys` PnP enumeration of the 4 virtual speakers
+        let mut discovered = [None, None, None, None];
+        for _ in 0..15 {
+            discovered = discover_native_speaker_sinks();
+            if discovered.iter().all(|s| s.is_some()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(140));
+        }
+
+        let primary_sink = discovered.iter().flatten().next().cloned();
+        let (updated, routes, targets, ch_outputs) = {
+            let mut rt = state.runtime.lock().unwrap();
+            let chosen_physical = rt
+                .preset
+                .personal_output_device
+                .as_deref()
+                .filter(|d| !is_virtual_audio_device_name(d))
+                .map(|s| s.to_string())
+                .unwrap_or(first_physical);
+
+            rt.preset.personal_output_device = Some(chosen_physical.clone());
+            for ch_idx in 0..4 {
+                if rt.preset.channels[ch_idx]
+                    .output_device
+                    .as_deref()
+                    .map(is_virtual_audio_device_name)
+                    .unwrap_or(true)
+                {
+                    rt.preset.channels[ch_idx].output_device = Some(chosen_physical.clone());
+                }
+                if rt.preset.channels[ch_idx]
+                    .input_device
+                    .as_deref()
+                    .map(is_virtual_audio_device_name)
+                    .unwrap_or(false)
+                {
+                    rt.preset.channels[ch_idx].input_device = None;
+                }
+            }
+            rt.preset.native_virtual_speakers = true;
+            rt.preset.virtual_dsp_mode = true;
+            rt.preset.channel_virtual_sinks = discovered;
+            save_last_session(&rt.preset);
+            (
+                rt.preset.clone(),
+                rt.routes.clone(),
+                rt.compute_session_targets(),
+                rt.channel_effective_outputs(),
+            )
+        };
+
+        // Bind lock-free USB/IP -> RT MixerGraph producers first so incoming audio flows immediately
+        state.rebuild_audio();
+
+        if let Some(sink) = primary_sink.as_deref() {
+            let _ = set_system_default_render_device(sink);
+        }
+        // Keep physical microphone locked as Windows default capture endpoint
+        if let Some(mic_dev) = updated.channels[ChannelId::Mic.index()]
+            .input_device
+            .as_deref()
+            .filter(|d| !is_virtual_audio_device_name(d))
+        {
+            let _ = set_system_default_capture_device(mic_dev);
+        }
+        let sessions = enumerate_and_sync(&routes, Some(&targets));
+        {
+            let mut rt = state.runtime.lock().unwrap();
+            sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+        }
+        let _ = app.emit("mixer://devices-changed", ());
+        refresh_tray_ui(&app, None);
+        Ok(updated)
+    } else {
+        let (_, outputs) = enumerate_devices();
+        let (updated, physical_dev, routes, targets, ch_outputs) = {
+            let mut rt = state.runtime.lock().unwrap();
+            rt.preset.native_virtual_speakers = false;
+            rt.preset.virtual_dsp_mode = false;
+            rt.preset.channel_virtual_sinks = [None, None, None, None];
+            let phys = rt
+                .preset
+                .personal_output_device
+                .clone()
+                .filter(|d| !is_virtual_audio_device_name(d))
+                .or_else(|| {
+                    outputs
+                        .iter()
+                        .find(|d| !is_virtual_audio_device_name(&d.name))
+                        .map(|d| d.name.clone())
+                });
+            save_last_session(&rt.preset);
+            (
+                rt.preset.clone(),
+                phys,
+                rt.routes.clone(),
+                rt.compute_session_targets(),
+                rt.channel_effective_outputs(),
+            )
+        };
+
+        if let Some(dev) = physical_dev.as_deref() {
+            let _ = set_system_default_render_device(dev);
+        }
+        state.native_host.detach_all();
+        state.native_host.clear_all_producers();
+        state.native_host.stop_server();
+
+        let sessions = enumerate_and_sync(&routes, Some(&targets));
+        {
+            let mut rt = state.runtime.lock().unwrap();
+            sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+        }
+        state.rebuild_audio();
+        let _ = app.emit("mixer://devices-changed", ());
+        refresh_tray_ui(&app, None);
+        Ok(updated)
+    }
+}
+
 #[tauri::command]
 fn set_virtual_dsp_mode(
     app: AppHandle,
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<MixerPreset, String> {
+    let was_native = state.runtime.lock().unwrap().preset.native_virtual_speakers;
+    if was_native {
+        state.native_host.detach_all();
+        state.native_host.clear_all_producers();
+        state.native_host.stop_server();
+    }
+
     let (inputs, outputs) = enumerate_devices();
     let out_names: Vec<String> = outputs.iter().map(|d| d.name.clone()).collect();
     let in_names: Vec<String> = inputs.iter().map(|d| d.name.clone()).collect();
@@ -978,7 +1152,7 @@ fn set_virtual_dsp_mode(
     if enabled {
         if pairs.is_empty() {
             return Err(
-                "No virtual audio cables detected. Install free VB-Cable (1-cable Shared Live EQ) or VoiceMeeter Potato + VB-Cable (full 4-channel Sonar Mode) and click Refresh."
+                "No external virtual audio cables detected. Use AudioMix Native Virtual Speakers above, or install VB-Cable and click Refresh."
                     .to_string(),
             );
         }
@@ -1027,6 +1201,7 @@ fn set_virtual_dsp_mode(
                 }
             }
 
+            rt.preset.native_virtual_speakers = false;
             rt.preset.virtual_dsp_mode = true;
             save_last_session(&rt.preset);
             (
@@ -1059,6 +1234,7 @@ fn set_virtual_dsp_mode(
     } else {
         let (updated, physical_dev, routes, targets, ch_outputs) = {
             let mut rt = state.runtime.lock().unwrap();
+            rt.preset.native_virtual_speakers = false;
             rt.preset.virtual_dsp_mode = false;
             rt.preset.channel_virtual_sinks = [None, None, None, None];
             for ch_idx in 0..4 {
@@ -1518,13 +1694,17 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 .map(|g| *g)
                 .unwrap_or_default();
 
-            let (mic_dsp_active, selected_ch, duck_cfg) = {
+            let (mic_dsp_active, playback_live_dsp, selected_ch, duck_cfg) = {
                 let rt = state.runtime.lock().unwrap();
                 let mic = &rt.preset.channels[ChannelId::Mic.index()];
                 let active = mic.test_signal != TestSignalType::Off
                     || (mic.input_device.is_some()
                         && (!mic.personal_mute || rt.preset.streamer_mode));
-                (active, rt.selected_channel, rt.preset.ducking)
+                let pb_live: [bool; 4] = core::array::from_fn(|i| {
+                    rt.preset.native_virtual_speakers
+                        || (rt.preset.virtual_dsp_mode && rt.preset.channels[i].input_device.is_some())
+                });
+                (active, pb_live, rt.selected_channel, rt.preset.ducking)
             };
 
             // Update 3-second Windows Mic loudness estimate on every 2nd tick (~30 Hz)
@@ -1539,9 +1719,12 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
 
             let mut merged = last_dsp_frame;
             for idx in 0..NUM_CHANNELS {
-                // When Mic DSP is actively running (MON on, Streamer Mode on, or Test Gen active),
-                // keep the true post-RNNoise/post-Gate meter instead of mixing in the raw pre-DSP Windows mic peak.
+                // When Mic DSP or Native/Virtual Playback DSP is actively processing this channel,
+                // keep the true post-DSP/post-fader/post-mute meter instead of mixing in pre-DSP Windows peaks.
                 if idx == ChannelId::Mic.index() && mic_dsp_active {
+                    continue;
+                }
+                if idx < 4 && playback_live_dsp[idx] {
                     continue;
                 }
                 merge_channel_peak(
@@ -1550,11 +1733,13 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                     win_peaks.channels_r[idx],
                 );
             }
-            merge_channel_peak(
-                &mut merged.personal_master,
-                win_peaks.master_l,
-                win_peaks.master_r,
-            );
+            if !playback_live_dsp.iter().any(|&b| b) {
+                merge_channel_peak(
+                    &mut merged.personal_master,
+                    win_peaks.master_l,
+                    win_peaks.master_r,
+                );
+            }
 
             // Populate ITU-R BS.1770-4 Short-Term LUFS for Master Bus & Mic
             merged.master_lufs = dsp_master_lufs.short_term_lufs().max(lb.master_lufs);
@@ -1795,14 +1980,26 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                     if prev_sig != &cur_sig {
                         devices_changed = true;
                         let default_changed_externally = prev_sig.1 != cur_sig.1;
-                        let is_virt = {
+                        let (is_virt, is_native_virt) = {
                             let rt = state.runtime.lock().unwrap();
-                            rt.preset.virtual_dsp_mode
+                            (
+                                rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers,
+                                rt.preset.native_virtual_speakers,
+                            )
                         };
                         if is_virt {
-                            // Virtual cables finished attaching (e.g. shortly after Windows boot):
-                            // automatically rebuild audio streams and re-lock default sink & physical mic.
-                            let rt = state.runtime.lock().unwrap();
+                            // Virtual speakers/cables finished attaching (e.g. shortly after Windows boot):
+                            // refresh native sinks if needed, rebuild audio streams, and re-lock default sink & physical mic.
+                            let mut rt = state.runtime.lock().unwrap();
+                            if is_native_virt {
+                                let discovered = discover_native_speaker_sinks();
+                                if discovered.iter().any(|s| s.is_some())
+                                    && discovered != rt.preset.channel_virtual_sinks
+                                {
+                                    rt.preset.channel_virtual_sinks = discovered;
+                                    save_last_session(&rt.preset);
+                                }
+                            }
                             let primary_sink = rt.preset.channel_virtual_sinks[0]
                                 .clone()
                                 .filter(|s| cur_sig.0.iter().any(|n| n.eq_ignore_ascii_case(s)));
@@ -1935,18 +2132,28 @@ fn build_tray_menu(
     app: &AppHandle,
     mic_muted: bool,
 ) -> tauri::Result<Menu<tauri::Wry>> {
-    let eps = list_active_render_endpoints();
+    let all_eps = list_active_render_endpoints();
     let presets = list_all_presets();
-    let (active_dev, active_preset) = if let Some(state) = app.try_state::<AppState>() {
+    let (eps, active_dev, active_preset) = if let Some(state) = app.try_state::<AppState>() {
         let mut rt = state.runtime.lock().unwrap();
-        rt.tray_dev_names = eps.iter().map(|e| e.display_name.clone()).collect();
+        let hide_virt = rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers;
+        let filtered: Vec<_> = if hide_virt {
+            all_eps
+                .into_iter()
+                .filter(|e| !is_virtual_audio_device_name(&e.display_name))
+                .collect()
+        } else {
+            all_eps
+        };
+        rt.tray_dev_names = filtered.iter().map(|e| e.display_name.clone()).collect();
         rt.tray_preset_names = presets.iter().map(|p| p.name.clone()).collect();
         (
+            filtered,
             rt.preset.personal_output_device.clone(),
             rt.preset.name.clone(),
         )
     } else {
-        (None, String::new())
+        (all_eps, None, String::new())
     };
 
     let open_item = MenuItem::with_id(app, "tray_open", "Open AudioMix", true, None::<&str>)?;
@@ -2115,7 +2322,10 @@ pub fn run() {
     let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "--background");
 
     let initial_preset = load_last_session();
-    let (supervisor, stream_meta, handle, meter_rx, tap_rx) = AudioSupervisor::spawn(&initial_preset);
+    let auto_attach_native = initial_preset.native_virtual_speakers;
+    let native_host = Arc::new(NativeVirtualAudioHost::new(USBIP_DEFAULT_PORT));
+    let (supervisor, stream_meta, handle, meter_rx, tap_rx) =
+        AudioSupervisor::spawn(&initial_preset, Arc::clone(&native_host));
 
     let mut routes = HashMap::new();
     for r in &initial_preset.app_routes {
@@ -2148,6 +2358,7 @@ pub fn run() {
             runtime,
             meter_rx,
             tap_rx,
+            native_host,
         })
         .setup(move |app| {
             // Restore remembered window size & position before showing (or hide if `--minimized`)
@@ -2247,7 +2458,8 @@ pub fn run() {
                             if let Some(dev_name) = chosen {
                                 let (is_virt, routes, targets, ch_outputs) = {
                                     let mut rt = state.runtime.lock().unwrap();
-                                    if rt.preset.virtual_dsp_mode
+                                    if (rt.preset.virtual_dsp_mode
+                                        || rt.preset.native_virtual_speakers)
                                         && is_virtual_audio_device_name(&dev_name)
                                     {
                                         return;
@@ -2265,7 +2477,8 @@ pub fn run() {
                                     }
                                     save_last_session(&rt.preset);
                                     (
-                                        rt.preset.virtual_dsp_mode,
+                                        rt.preset.virtual_dsp_mode
+                                            || rt.preset.native_virtual_speakers,
                                         rt.routes.clone(),
                                         rt.compute_session_targets(),
                                         rt.channel_effective_outputs(),
@@ -2312,7 +2525,7 @@ pub fn run() {
                             let p = state.runtime.lock().unwrap().preset.clone();
                             save_last_session(&p);
                             // Restore physical speakers as Windows default so audio never goes silent after exiting AudioMix
-                            if p.virtual_dsp_mode {
+                            if p.virtual_dsp_mode || p.native_virtual_speakers {
                                 if let Some(phys) = p
                                     .personal_output_device
                                     .as_deref()
@@ -2320,6 +2533,11 @@ pub fn run() {
                                 {
                                     let _ = set_system_default_render_device(phys);
                                 }
+                            }
+                            if p.native_virtual_speakers {
+                                state.native_host.detach_all();
+                                state.native_host.clear_all_producers();
+                                state.native_host.stop_server();
                             }
                         }
                         app.exit(0);
@@ -2362,6 +2580,61 @@ pub fn run() {
                             }
                             refresh_tray_ui(&handle_inner, None);
                         });
+                    }
+                });
+            }
+
+            // If Native Virtual Speakers were enabled in the previous session, auto-attach them on boot!
+            if auto_attach_native {
+                let native_app = app.handle().clone();
+                std::thread::spawn(move || {
+                    if let Some(state) = native_app.try_state::<AppState>() {
+                        if state.native_host.attach_all().is_ok() {
+                            let mut discovered = [None, None, None, None];
+                            for _ in 0..20 {
+                                discovered = discover_native_speaker_sinks();
+                                if discovered.iter().all(|s| s.is_some()) {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(180));
+                            }
+                            let primary_sink = discovered.iter().flatten().next().cloned();
+                            let (phys_mic, routes, targets, ch_outputs) = {
+                                let mut rt = state.runtime.lock().unwrap();
+                                if discovered.iter().any(|s| s.is_some()) {
+                                    rt.preset.channel_virtual_sinks = discovered;
+                                    save_last_session(&rt.preset);
+                                }
+                                (
+                                    rt.preset.channels[ChannelId::Mic.index()]
+                                        .input_device
+                                        .clone()
+                                        .filter(|d| !is_virtual_audio_device_name(d)),
+                                    rt.routes.clone(),
+                                    rt.compute_session_targets(),
+                                    rt.channel_effective_outputs(),
+                                )
+                            };
+                            if let Some(sink) = primary_sink.as_deref() {
+                                let _ = set_system_default_render_device(sink);
+                            }
+                            if let Some(mic) = phys_mic.as_deref() {
+                                let _ = set_system_default_capture_device(mic);
+                            }
+                            let sessions = enumerate_and_sync(&routes, Some(&targets));
+                            {
+                                let mut rt = state.runtime.lock().unwrap();
+                                sync_windows_app_endpoints(
+                                    &sessions,
+                                    &ch_outputs,
+                                    &mut rt.applied_pid_devices,
+                                    true,
+                                );
+                            }
+                            state.rebuild_audio();
+                            let _ = native_app.emit("mixer://devices-changed", ());
+                            refresh_tray_ui(&native_app, None);
+                        }
                     }
                 });
             }
@@ -2416,6 +2689,7 @@ pub fn run() {
             set_app_hidden,
             set_show_test_gen,
             set_virtual_dsp_mode,
+            set_native_virtual_speakers,
             set_selected_channel,
             set_channel_input_gain,
             set_channel_fader,

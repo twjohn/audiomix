@@ -24,7 +24,8 @@ pub struct VirtualCablePair {
 
 pub fn is_virtual_audio_device_name(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
-    l.contains("vb-audio")
+    l.contains("audiomix - ")
+        || l.contains("vb-audio")
         || l.contains("cable input")
         || l.contains("cable output")
         || l.contains("cable-a")

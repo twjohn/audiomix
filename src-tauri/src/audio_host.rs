@@ -6,9 +6,12 @@ use std::time::{Duration, Instant};
 use audio_engine::create_mixer_engine_with_tap;
 use audio_engine::dsp::smoother::enable_ftz_daz;
 use audio_engine::graph::AudioBuffer;
-use audio_engine::policy_config::{list_active_render_endpoints, VirtualCablePair};
+use audio_engine::policy_config::{
+    is_virtual_audio_device_name, list_active_render_endpoints, VirtualCablePair,
+};
 use audio_engine::protocol::{MeterFrame, MixerPreset, NUM_CHANNELS};
 use audio_engine::resample::AdaptiveInputConsumer;
+use audio_engine::usbip_audio::{NativeVirtualAudioHost, NativeVirtualStatus};
 use audio_engine::EngineHandle;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, Device, SampleFormat, Stream, StreamConfig};
@@ -30,6 +33,7 @@ pub struct AudioDeviceList {
     pub inputs: Vec<AudioDeviceInfo>,
     pub outputs: Vec<AudioDeviceInfo>,
     pub virtual_cables: Vec<VirtualCablePair>,
+    pub native_virtual: NativeVirtualStatus,
     pub engine_sample_rate: u32,
     pub active_personal_output: Option<String>,
     pub active_stream_output: Option<String>,
@@ -45,14 +49,7 @@ pub struct StreamMeta {
 }
 
 fn is_virtual_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("cable")
-        || lower.contains("virtual")
-        || lower.contains("voicemeeter")
-        || lower.contains("sonar")
-        || lower.contains("blackhole")
-        || lower.contains("loopback")
-        || lower.contains("vb-audio")
+    is_virtual_audio_device_name(name)
 }
 
 pub fn enumerate_devices() -> (Vec<AudioDeviceInfo>, Vec<AudioDeviceInfo>) {
@@ -230,6 +227,7 @@ pub struct AudioSupervisor {
 impl AudioSupervisor {
     pub fn spawn(
         initial_preset: &MixerPreset,
+        native_host: Arc<NativeVirtualAudioHost>,
     ) -> (
         Self,
         StreamMeta,
@@ -244,7 +242,8 @@ impl AudioSupervisor {
         std::thread::Builder::new()
             .name("audiomix-wasapi-supervisor".to_string())
             .spawn(move || {
-                let (mut active, meta, handle, meter_rx, tap_rx) = build_streams(&initial_clone);
+                let (mut active, meta, handle, meter_rx, tap_rx) =
+                    build_streams(&initial_clone, &native_host);
                 let _ = init_tx.send((meta, handle, meter_rx, tap_rx));
 
                 while let Ok(msg) = rx.recv() {
@@ -253,7 +252,7 @@ impl AudioSupervisor {
                             // Drop old WASAPI streams cleanly on this thread before opening new ones
                             drop(active);
                             let (new_active, new_meta, new_handle, new_meter_rx, new_tap_rx) =
-                                build_streams(&preset);
+                                build_streams(&preset, &native_host);
                             active = new_active;
                             let _ = reply.send((new_meta, new_handle, new_meter_rx, new_tap_rx));
                         }
@@ -286,6 +285,7 @@ impl AudioSupervisor {
 
 fn build_streams(
     preset: &MixerPreset,
+    native_host: &NativeVirtualAudioHost,
 ) -> (
     ActiveStreams,
     StreamMeta,
@@ -377,12 +377,21 @@ fn build_streams(
         }
     }
 
-    // Per-channel input streams (Mic or Virtual Audio Cable inputs) with adaptive ASRC ring buffers
+    // Per-channel input streams (Native USB/IP Speakers, Mic, or external Virtual Cables) with adaptive ASRC
+    native_host.clear_all_producers();
     let mut input_streams: Vec<Stream> = Vec::new();
     let mut input_consumers: [Option<AdaptiveInputConsumer>; NUM_CHANNELS] =
         core::array::from_fn(|_| None);
 
     for (ch_idx, ch_state) in preset.channels.iter().enumerate() {
+        // Native AudioMix Virtual Speakers (0..4): bind lock-free SPSC producer directly to our
+        // embedded USB/IP UAC1 server (48 kHz stereo PCM -> AdaptiveInputConsumer -> RT MixerGraph).
+        if ch_idx < 4 && preset.native_virtual_speakers {
+            let (prod, cons) = AdaptiveInputConsumer::pair(48_000, sample_rate, 4096);
+            native_host.bind_channel_producer(ch_idx, Some(prod));
+            input_consumers[ch_idx] = Some(cons);
+            continue;
+        }
         // Only open a live WASAPI capture stream on the Mic channel when Mic Monitoring (MON)
         // or Streamer Mode is active — otherwise leave the mic handle completely free for Discord/OBS,
         // while live Windows IAudioMeterInformation keeps the MIC VU meter active.

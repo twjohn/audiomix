@@ -40,6 +40,7 @@ interface DspPanelProps {
   channelIndex: number;
   channelColor?: { color: string; glow: string };
   streamerMode: boolean;
+  nativeVirtualSpeakers: boolean;
   sampleRate: number;
   meterRef: React.MutableRefObject<MeterFrame>;
   spectrumRef: React.MutableRefObject<number[]>;
@@ -68,6 +69,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   channelIndex,
   channelColor,
   streamerMode,
+  nativeVirtualSpeakers,
   sampleRate,
   meterRef,
   spectrumRef,
@@ -108,7 +110,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
     channel.test_signal !== "off" ||
     (channel.id === "mic"
       ? channel.input_device !== null && (!channel.personal_mute || streamerMode)
-      : channel.input_device !== null);
+      : nativeVirtualSpeakers || channel.input_device !== null);
   const enhancer: ChannelEnhancerConfig = channel.enhancer ?? {
     deesser_enabled: false,
     deesser_amount: 0.45,
