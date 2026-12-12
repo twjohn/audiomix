@@ -17,7 +17,7 @@ use audio_engine::mic_endpoint::{
 };
 use audio_engine::policy_config::{
     is_virtual_audio_device_name, list_active_render_endpoints, match_virtual_cable_pairs,
-    set_process_render_device, set_system_default_render_device,
+    set_process_render_device, set_system_default_capture_device, set_system_default_render_device,
 };
 use audio_engine::protocol::{
     AppRouteEntry, BusId, ChannelEnhancerConfig, ChannelId, CompressorConfig, DenoiseConfig,
@@ -1039,6 +1039,14 @@ fn set_virtual_dsp_mode(
 
         // Route Windows default output to primary virtual cable sink & pin routed apps to their channel sinks
         let _ = set_system_default_render_device(&primary_sink);
+        // Keep Windows' default microphone on the user's physical mic (so Virtual Cables never hijack Discord/Game mics!)
+        if let Some(mic_dev) = updated.channels[ChannelId::Mic.index()]
+            .input_device
+            .as_deref()
+            .filter(|d| !is_virtual_audio_device_name(d))
+        {
+            let _ = set_system_default_capture_device(mic_dev);
+        }
         let sessions = enumerate_and_sync(&routes, Some(&targets));
         {
             let mut rt = state.runtime.lock().unwrap();
@@ -1420,14 +1428,19 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
             let mut sampler = WindowsMeterSampler::new();
             loop {
                 std::thread::sleep(Duration::from_millis(33)); // ~30 Hz
-                let routes = {
+                let (routes, mic_dev) = {
                     let Some(state) = app_meter.try_state::<AppState>() else {
                         continue;
                     };
-                    let cloned = state.runtime.lock().unwrap().routes.clone();
-                    cloned
+                    let rt = state.runtime.lock().unwrap();
+                    (
+                        rt.routes.clone(),
+                        rt.preset.channels[ChannelId::Mic.index()]
+                            .input_device
+                            .clone(),
+                    )
                 };
-                let snap = sampler.sample(&routes);
+                let snap = sampler.sample(&routes, mic_dev.as_deref());
                 if let Ok(mut guard) = peaks_out.lock() {
                     *guard = snap;
                 }
@@ -2101,9 +2114,23 @@ pub fn run() {
 
             // Determine initial hardware mic mute state and align physical Alias red-"X" LED
             let initial_mic_muted = if let Some(state) = app.try_state::<AppState>() {
-                let mic_dev = state.runtime.lock().unwrap().preset.channels[ChannelId::Mic.index()]
-                    .input_device
-                    .clone();
+                let (mic_dev, virt_mode) = {
+                    let rt = state.runtime.lock().unwrap();
+                    (
+                        rt.preset.channels[ChannelId::Mic.index()]
+                            .input_device
+                            .clone(),
+                        rt.preset.virtual_dsp_mode,
+                    )
+                };
+                if virt_mode {
+                    if let Some(d) = mic_dev
+                        .as_deref()
+                        .filter(|d| !is_virtual_audio_device_name(d))
+                    {
+                        let _ = set_system_default_capture_device(d);
+                    }
+                }
                 let init_status = get_hardware_mic_status(mic_dev.as_deref());
                 if init_status.available
                     && init_status.device_name.to_ascii_lowercase().contains("alias")

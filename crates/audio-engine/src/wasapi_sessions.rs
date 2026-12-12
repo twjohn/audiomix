@@ -53,6 +53,7 @@ mod imp {
     use std::path::Path;
 
     use windows::core::{GUID, Interface, PWSTR};
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, S_OK};
     use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
     use windows::Win32::Media::Audio::{
@@ -63,7 +64,7 @@ mod imp {
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-        COINIT_MULTITHREADED,
+        COINIT_MULTITHREADED, STGM_READ,
     };
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -71,6 +72,7 @@ mod imp {
     };
 
     use super::{AppAudioSession, ChannelSessionTargets, SessionKind, WindowsPeakSnapshot};
+    use crate::policy_config::is_virtual_audio_device_name;
     use crate::protocol::ChannelId;
 
     const EXCLUDED_PROCESSES: &[&str] = &[
@@ -587,7 +589,11 @@ mod imp {
             }
         }
 
-        pub fn sample(&mut self, routes: &HashMap<String, ChannelId>) -> WindowsPeakSnapshot {
+        pub fn sample(
+            &mut self,
+            routes: &HashMap<String, ChannelId>,
+            mic_device: Option<&str>,
+        ) -> WindowsPeakSnapshot {
             let _com = ComGuard::init();
             let mut snap = WindowsPeakSnapshot::default();
             self.sample_count = self.sample_count.wrapping_add(1);
@@ -763,11 +769,53 @@ mod imp {
                     }
                 }
 
-                // 2. Default capture endpoint + active capture endpoints for MIC VU meter
-                if let Ok(cap_dev) = enumerator
-                    .GetDefaultAudioEndpoint(eCapture, eCommunications)
-                    .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eMultimedia))
-                {
+                // 2. Selected physical microphone capture endpoint for MIC VU meter
+                // (never meter a Virtual Cable capture endpoint even if Windows temporarily set one as default!)
+                let mut target_cap_dev = None;
+                if let Ok(cap_col) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) {
+                    let count = cap_col.GetCount().unwrap_or(0);
+                    let wanted = mic_device
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty());
+                    for i in 0..count {
+                        let Ok(dev) = cap_col.Item(i) else {
+                            continue;
+                        };
+                        let name = dev
+                            .OpenPropertyStore(STGM_READ)
+                            .ok()
+                            .and_then(|st| st.GetValue(&PKEY_Device_FriendlyName).ok())
+                            .map(|v| v.to_string())
+                            .unwrap_or_default();
+                        let n_low = name.to_ascii_lowercase();
+                        if let Some(ref w) = wanted {
+                            if n_low == *w || n_low.contains(w) || w.contains(&n_low) {
+                                target_cap_dev = Some(dev);
+                                break;
+                            }
+                        } else if !name.is_empty() && !is_virtual_audio_device_name(&name) {
+                            target_cap_dev = Some(dev);
+                            break;
+                        }
+                    }
+                }
+                if target_cap_dev.is_none() {
+                    if let Ok(def_dev) = enumerator
+                        .GetDefaultAudioEndpoint(eCapture, eCommunications)
+                        .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eMultimedia))
+                    {
+                        let def_name = def_dev
+                            .OpenPropertyStore(STGM_READ)
+                            .ok()
+                            .and_then(|st| st.GetValue(&PKEY_Device_FriendlyName).ok())
+                            .map(|v| v.to_string())
+                            .unwrap_or_default();
+                        if !is_virtual_audio_device_name(&def_name) {
+                            target_cap_dev = Some(def_dev);
+                        }
+                    }
+                }
+                if let Some(cap_dev) = target_cap_dev {
                     if let Ok(meter) = cap_dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) {
                         let (cl, cr) = read_meter_lr(&meter);
                         let mic_idx = ChannelId::Mic.index();
@@ -810,7 +858,11 @@ mod imp {
             Self
         }
 
-        pub fn sample(&mut self, _routes: &HashMap<String, ChannelId>) -> WindowsPeakSnapshot {
+        pub fn sample(
+            &mut self,
+            _routes: &HashMap<String, ChannelId>,
+            _mic_device: Option<&str>,
+        ) -> WindowsPeakSnapshot {
             WindowsPeakSnapshot::default()
         }
     }
@@ -831,7 +883,7 @@ mod tests {
         routes.insert("firefox.exe".to_string(), ChannelId::Media);
         routes.insert("system sounds".to_string(), ChannelId::Aux);
         let mut sampler = WindowsMeterSampler::new();
-        let snap = sampler.sample(&routes);
+        let snap = sampler.sample(&routes, None);
         println!(
             "Live WindowsMeterSampler -> MASTER=({:.5},{:.5}) CHAT=({:.5},{:.5}) MEDIA=({:.5},{:.5}) AUX=({:.5},{:.5})",
             snap.master_l,

@@ -107,6 +107,7 @@ pub fn match_virtual_cable_pairs(
         }
     }
 
+    pairs.sort_by(|a, b| a.label.to_ascii_lowercase().cmp(&b.label.to_ascii_lowercase()));
     pairs
 }
 
@@ -118,7 +119,7 @@ mod imp {
     use windows::core::{GUID, HRESULT, HSTRING, PCWSTR};
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::{
-        eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDevice,
+        eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDevice,
         IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::{
@@ -336,6 +337,48 @@ mod imp {
         Ok(matched_name)
     }
 
+    /// Switches Windows' system default microphone (`eCapture`) across Console, Multimedia,
+    /// and Communications roles so newly attached Virtual Cables never hijack the physical mic.
+    pub fn set_system_default_capture_device(device_name: &str) -> Result<String, String> {
+        let _com = ComGuard::init();
+        let target = device_name.trim().to_ascii_lowercase();
+        let mut found: Option<(String, String)> = None;
+
+        unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .map_err(|e| format!("Failed to create MMDeviceEnumerator: {e}"))?;
+            let collection = enumerator
+                .EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
+                .map_err(|e| format!("Failed to enumerate capture endpoints: {e}"))?;
+            let count = collection.GetCount().unwrap_or(0);
+            for i in 0..count {
+                let Ok(dev) = collection.Item(i) else {
+                    continue;
+                };
+                let name = device_friendly_name(&dev);
+                if name.is_empty() {
+                    continue;
+                }
+                let Ok(pw) = dev.GetId() else {
+                    continue;
+                };
+                let id = pw.to_string().unwrap_or_default();
+                windows::Win32::System::Com::CoTaskMemFree(Some(pw.0 as *const c_void));
+                let n_low = name.to_ascii_lowercase();
+                if n_low == target || n_low.contains(&target) || target.contains(&n_low) {
+                    found = Some((id, name));
+                    break;
+                }
+            }
+        }
+
+        let (id, matched) = found
+            .ok_or_else(|| format!("Capture endpoint '{device_name}' not found in Windows"))?;
+        set_system_default_render_device_by_id(&id)?;
+        Ok(matched)
+    }
+
     unsafe fn open_audio_policy_factory() -> Result<*mut c_void, String> {
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
         let class_name = HSTRING::from("Windows.Media.Internal.AudioPolicyConfig");
@@ -438,6 +481,10 @@ mod imp {
         Err("Not supported on this OS".to_string())
     }
 
+    pub fn set_system_default_capture_device(_device_name: &str) -> Result<String, String> {
+        Err("Not supported on this OS".to_string())
+    }
+
     pub fn set_process_render_device(_pid: u32, _device_name: Option<&str>) -> Result<(), String> {
         Ok(())
     }
@@ -445,7 +492,8 @@ mod imp {
 
 pub use imp::{
     find_render_device_id_by_name, list_active_render_endpoints, set_process_render_device,
-    set_system_default_render_device, set_system_default_render_device_by_id,
+    set_system_default_capture_device, set_system_default_render_device,
+    set_system_default_render_device_by_id,
 };
 
 #[cfg(test)]
@@ -498,10 +546,10 @@ mod tests {
         assert_eq!(pairs[0].label, "CABLE");
         assert_eq!(pairs[0].render_name, "CABLE Input (VB-Audio Virtual Cable)");
         assert_eq!(pairs[0].capture_name, "CABLE Output (VB-Audio Virtual Cable)");
-        assert_eq!(pairs[1].label, "VoiceMeeter");
-        assert_eq!(pairs[2].label, "VoiceMeeter Aux");
-        assert_eq!(pairs[3].label, "VoiceMeeter VAIO3");
-        assert_eq!(pairs[4].label, "Line 1");
-        assert_eq!(pairs[5].label, "Virtual Cable 1");
+        assert_eq!(pairs[1].label, "Line 1");
+        assert_eq!(pairs[2].label, "Virtual Cable 1");
+        assert_eq!(pairs[3].label, "VoiceMeeter");
+        assert_eq!(pairs[4].label, "VoiceMeeter Aux");
+        assert_eq!(pairs[5].label, "VoiceMeeter VAIO3");
     }
 }
