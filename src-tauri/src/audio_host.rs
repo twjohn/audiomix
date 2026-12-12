@@ -387,7 +387,7 @@ fn build_streams(
         // Native AudioMix Virtual Speakers (0..4): bind lock-free SPSC producer directly to our
         // embedded USB/IP UAC1 server (48 kHz stereo PCM -> AdaptiveInputConsumer -> RT MixerGraph).
         if ch_idx < 4 && preset.native_virtual_speakers {
-            let (prod, cons) = AdaptiveInputConsumer::pair(48_000, sample_rate, 4096);
+            let (prod, cons) = AdaptiveInputConsumer::pair(48_000, sample_rate, 8192);
             native_host.bind_channel_producer(ch_idx, Some(prod));
             input_consumers[ch_idx] = Some(cons);
             continue;

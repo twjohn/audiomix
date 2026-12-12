@@ -189,14 +189,23 @@ impl Compressor {
     }
 }
 
-/// Transparent stereo brickwall peak limiter.
+const LIMITER_MAX_LOOKAHEAD: usize = 128;
+
+/// Transparent stereo lookahead brickwall peak limiter (zero RT heap allocation).
+/// Delays audio by ~1.5 ms so the gain envelope glides smoothly down BEFORE a loud peak
+/// arrives at the output, eliminating single-sample corner-clipping distortion on EQ boosts.
 #[derive(Debug, Clone)]
 pub struct Limiter {
     config: LimiterConfig,
     sample_rate: f32,
     ceiling_linear: f32,
+    attack_coeff: f32,
     release_coeff: f32,
     gain: f32,
+    lookahead_samples: usize,
+    delay_l: [f32; LIMITER_MAX_LOOKAHEAD],
+    delay_r: [f32; LIMITER_MAX_LOOKAHEAD],
+    delay_pos: usize,
 }
 
 impl Limiter {
@@ -205,8 +214,13 @@ impl Limiter {
             config: LimiterConfig::default(),
             sample_rate,
             ceiling_linear: db_to_linear(-0.5),
+            attack_coeff: 0.0,
             release_coeff: 0.0,
             gain: 1.0,
+            lookahead_samples: 72,
+            delay_l: [0.0; LIMITER_MAX_LOOKAHEAD],
+            delay_r: [0.0; LIMITER_MAX_LOOKAHEAD],
+            delay_pos: 0,
         };
         l.set_config(LimiterConfig::default());
         l
@@ -224,7 +238,11 @@ impl Limiter {
 
     fn update_derived(&mut self) {
         self.ceiling_linear = db_to_linear(self.config.ceiling_db.clamp(-12.0, 0.0));
-        self.release_coeff = time_ms_to_coeff(self.config.release_ms.max(5.0), self.sample_rate);
+        // 1.5 ms lookahead & matched smooth attack prevents hard waveform corners
+        let la = ((self.sample_rate * 0.0015).round() as usize).clamp(16, LIMITER_MAX_LOOKAHEAD - 1);
+        self.lookahead_samples = la;
+        self.attack_coeff = time_ms_to_coeff(0.5, self.sample_rate);
+        self.release_coeff = time_ms_to_coeff(self.config.release_ms.max(10.0), self.sample_rate);
     }
 
     #[inline]
@@ -233,22 +251,38 @@ impl Limiter {
             return (l, r);
         }
 
-        let peak = l.abs().max(r.abs());
+        // Write incoming sample into fixed lookahead ring & read delayed sample
+        let write_idx = self.delay_pos;
+        let read_idx =
+            (write_idx + LIMITER_MAX_LOOKAHEAD - self.lookahead_samples) % LIMITER_MAX_LOOKAHEAD;
+        let dl = self.delay_l[read_idx];
+        let dr = self.delay_r[read_idx];
+        self.delay_l[write_idx] = l;
+        self.delay_r[write_idx] = r;
+        self.delay_pos = (write_idx + 1) % LIMITER_MAX_LOOKAHEAD;
+
+        // Track peak across incoming (lookahead) AND delayed samples so peaks never overshoot
+        let peak = l.abs().max(r.abs()).max(dl.abs().max(dr.abs()));
         let desired_gain = if peak > self.ceiling_linear && peak > 1e-9 {
             self.ceiling_linear / peak
         } else {
             1.0
         };
 
-        // Instant peak attack, smooth exponential release
+        // Smooth fast attack during lookahead window, transparent exponential release
         if desired_gain < self.gain {
-            self.gain = desired_gain;
+            self.gain = desired_gain + self.attack_coeff * (self.gain - desired_gain);
+            // Guarantee delayed sample strictly respects the ceiling without hard clipping
+            let dl_peak = dl.abs().max(dr.abs());
+            if dl_peak * self.gain > self.ceiling_linear && dl_peak > 1e-9 {
+                self.gain = self.ceiling_linear / dl_peak;
+            }
         } else {
             self.gain = desired_gain + self.release_coeff * (self.gain - desired_gain);
         }
 
-        let out_l = (l * self.gain).clamp(-self.ceiling_linear, self.ceiling_linear);
-        let out_r = (r * self.gain).clamp(-self.ceiling_linear, self.ceiling_linear);
+        let out_l = (dl * self.gain).clamp(-self.ceiling_linear, self.ceiling_linear);
+        let out_r = (dr * self.gain).clamp(-self.ceiling_linear, self.ceiling_linear);
         (out_l, out_r)
     }
 }

@@ -945,6 +945,89 @@ fn handle_usbip_client(
     }
 }
 
+/// High-resolution waitable timer (~0.5 ms precision on Windows 10/11 without changing the global
+/// system timer tick), eliminating the 15.6 ms `std::thread::sleep` overshoot that starves USB audio.
+#[cfg(windows)]
+struct HighResPacer {
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl HighResPacer {
+    fn new() -> Self {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::{
+            CreateWaitableTimerExW, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        };
+        // SYNCHRONIZE (0x00100000) | TIMER_MODIFY_STATE (0x0002)
+        const TIMER_ACCESS: u32 = 0x0010_0002;
+        let handle = unsafe {
+            CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ACCESS,
+            )
+            .unwrap_or(HANDLE::default())
+        };
+        Self { handle }
+    }
+
+    fn sleep_until(&self, target: Instant) {
+        use windows::Win32::System::Threading::{SetWaitableTimer, WaitForSingleObject};
+        let now = Instant::now();
+        let Some(wait) = target.checked_duration_since(now) else {
+            return;
+        };
+
+        // Wait on high-res kernel timer up to ~350 us early, then spin briefly for sub-100 us accuracy
+        if !self.handle.is_invalid() && wait > Duration::from_micros(500) {
+            let kernel_wait = wait - Duration::from_micros(350);
+            // Relative time in negative 100-nanosecond intervals
+            let due_100ns = -((kernel_wait.as_nanos() / 100).max(1) as i64);
+            unsafe {
+                if SetWaitableTimer(self.handle, &due_100ns, 0, None, None, false).is_ok() {
+                    let _ = WaitForSingleObject(self.handle, 50);
+                }
+            }
+        } else if wait > Duration::from_millis(2) {
+            std::thread::sleep(wait - Duration::from_millis(1));
+        }
+
+        // Tiny final spin (< 400 us) locks USB frame delivery jitter under ~0.1 ms
+        while Instant::now() < target {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for HighResPacer {
+    fn drop(&mut self) {
+        if !self.handle.is_invalid() {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct HighResPacer;
+
+#[cfg(not(windows))]
+impl HighResPacer {
+    fn new() -> Self {
+        Self
+    }
+
+    fn sleep_until(&self, target: Instant) {
+        if let Some(wait) = target.checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait);
+        }
+    }
+}
+
 fn run_urb_loop(
     mut stream: TcpStream,
     ch_idx: usize,
@@ -952,6 +1035,7 @@ fn run_urb_loop(
     stop_flag: &Arc<AtomicBool>,
 ) {
     let mut dev = VirtualUacDevice::new(ch_idx);
+    let pacer = HighResPacer::new();
     let mut hdr = [0u8; 48];
     let mut out_buf: Vec<u8> = Vec::with_capacity(8192);
     let mut iso_raw: Vec<u8> = Vec::with_capacity(1024);
@@ -1058,22 +1142,22 @@ fn run_urb_loop(
             // Endpoint 1 Isochronous Audio Playback OUT -> directly into lock-free RT DSP producer!
             dev.ingest_iso_pcm(&out_buf, &iso_descs, producer_slot);
 
-            // Pace completion on a 1 ms USB Full-Speed frame timeline so Windows audio timing stays locked
+            // Strictly monotonic 1 ms USB Full-Speed frame timeline:
+            // Even if a URB arrives 0.5-5 ms late, advance from `prev + pkt_ms` instead of resetting
+            // forward so average sample delivery stays locked to an exact 48,000.00 Hz with zero drift.
             let pkt_ms = (num_iso_packets.max(1) as u64).min(50);
             let now = Instant::now();
             let target = match dev.iso_timeline {
-                Some(prev) if prev > now && prev.duration_since(now) < Duration::from_millis(60) => {
+                Some(prev)
+                    if prev.saturating_duration_since(now) < Duration::from_millis(80)
+                        && now.saturating_duration_since(prev) < Duration::from_millis(80) =>
+                {
                     prev + Duration::from_millis(pkt_ms)
                 }
                 _ => now + Duration::from_millis(pkt_ms),
             };
             dev.iso_timeline = Some(target);
-            if let Some(wait) = target.checked_duration_since(Instant::now()) {
-                // Sub-sleep slightly early to avoid overshooting on Windows timer granularity
-                if wait > Duration::from_millis(2) {
-                    std::thread::sleep(wait - Duration::from_millis(1));
-                }
-            }
+            pacer.sleep_until(target);
 
             let actual_len = transfer_len as u32;
             write_ret_submit_header(
