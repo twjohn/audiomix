@@ -40,7 +40,7 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
     if (!ctx) return;
 
     let cssW = width;
-    let cssH = Math.max(80, wrap.clientHeight || 160);
+    let cssH = Math.max(36, wrap.clientHeight || 120);
     let gradient: CanvasGradient;
     let themeColors = {
       bg: "#080b10",
@@ -63,7 +63,7 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
 
     const resize = () => {
       cssW = Math.max(18, wrap.clientWidth || width);
-      cssH = Math.max(80, wrap.clientHeight || 160);
+      cssH = Math.max(36, wrap.clientHeight || 120);
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.round(cssW * dpr);
       canvas.height = Math.round(cssH * dpr);

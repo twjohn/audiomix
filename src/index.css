@@ -406,6 +406,7 @@ body,
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .brand-mark {
@@ -417,12 +418,14 @@ body,
   align-items: center;
   justify-content: center;
   box-shadow: 0 0 18px var(--brand-glow);
+  flex-shrink: 0;
 }
 
 .brand-title {
   font-weight: 700;
   font-size: 14px;
   letter-spacing: 0.06em;
+  white-space: nowrap;
 }
 
 .brand-sub {
@@ -430,26 +433,31 @@ body,
   color: var(--text-muted);
   letter-spacing: 0.08em;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .top-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  gap: 7px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .telemetry-pill {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 4px 9px;
+  gap: 6px;
+  padding: 4px 8px;
   border-radius: 6px;
   background: var(--bg-telemetry);
   border: 1px solid var(--border-subtle);
   font-family: "Consolas", "JetBrains Mono", monospace;
   font-size: 11px;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .status-dot {
@@ -532,17 +540,17 @@ input[type="text"]:focus {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-rows: minmax(0, 1fr) clamp(245px, 34vh, 300px);
+  grid-template-rows: minmax(0, 1fr) clamp(210px, 32vh, 295px);
   overflow: hidden;
-  padding: 10px 12px;
-  gap: 10px;
+  padding: 9px 11px;
+  gap: 9px;
 }
 
 /* Mixer Deck Row (5 Channels + Master Bus) */
 .mixer-deck {
   display: grid;
-  grid-template-columns: repeat(5, minmax(150px, 1fr)) minmax(235px, 1.35fr);
-  gap: 10px;
+  grid-template-columns: repeat(5, minmax(140px, 1fr)) minmax(220px, 1.32fr);
+  gap: 9px;
   min-height: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -634,6 +642,7 @@ input[type="text"]:focus {
 .strip-fader-area {
   flex: 1;
   min-height: 0;
+  overflow: hidden;
   display: flex;
   align-items: stretch;
   justify-content: center;
@@ -646,7 +655,8 @@ input[type="text"]:focus {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  height: 100%;
   min-height: 0;
 }
 
@@ -657,6 +667,7 @@ input[type="text"]:focus {
   text-transform: uppercase;
   color: var(--text-muted);
   flex-shrink: 0;
+  line-height: 1.1;
 }
 
 .fader-bus-tag.personal {
@@ -671,7 +682,7 @@ input[type="text"]:focus {
   position: relative;
   width: 30px;
   flex: 1;
-  min-height: 90px;
+  min-height: 44px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -737,7 +748,7 @@ input[type="text"]:focus {
 .meter-canvas-wrap {
   position: relative;
   flex: 1;
-  min-height: 90px;
+  min-height: 44px;
   border-radius: 4px;
   border: 1px solid rgba(148, 163, 184, 0.16);
   overflow: hidden;
@@ -1169,7 +1180,7 @@ input[type="text"]:focus {
 }
 
 .apps-tray-box {
-  height: 62px;
+  height: clamp(36px, 7vh, 62px);
   overflow-y: auto;
   display: flex;
   flex-wrap: wrap;
@@ -1515,4 +1526,144 @@ input[type="text"]:focus {
   height: 12px;
   margin: 0;
   accent-color: var(--accent-personal);
+}
+
+/* EQ Header Bar: crisp single-row layout without wrapping readouts mid-value */
+.eq-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.eq-header-controls {
+  gap: 5px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.eq-title-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eq-band-readout {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Responsive Compact Width Rules (1040px - 1420px) */
+@media (max-width: 1420px) {
+  .top-bar {
+    padding: 6px 10px;
+    gap: 8px;
+  }
+  .brand-sub {
+    display: none;
+  }
+  .top-controls {
+    gap: 5px;
+  }
+  .top-bar .btn {
+    padding: 4px 7px;
+    font-size: 11px;
+    gap: 4px;
+  }
+  .top-bar select {
+    padding: 3px 6px;
+    font-size: 11px;
+    max-width: 120px;
+  }
+  .telemetry-pill {
+    padding: 3px 7px;
+    font-size: 10px;
+    gap: 5px;
+  }
+}
+
+@media (max-width: 1240px) {
+  .top-bar .btn {
+    padding: 3px 6px;
+    font-size: 10.5px;
+  }
+  .top-bar select {
+    max-width: 96px;
+  }
+  .telemetry-pill {
+    display: none;
+  }
+  .dsp-rack {
+    grid-template-columns: 205px minmax(0, 1fr) 245px;
+    gap: 8px;
+    padding: 7px 9px;
+  }
+  .eq-header-controls .btn.small {
+    padding: 2px 5px;
+    font-size: 10px;
+    gap: 3px;
+  }
+  .eq-title-text {
+    font-size: 10px;
+  }
+  .eq-band-readout {
+    gap: 5px;
+    font-size: 10px;
+  }
+  .channel-strip,
+  .master-strip {
+    padding: 7px 7px 6px;
+  }
+  .fader-readout {
+    min-width: 40px;
+    font-size: 9.5px;
+  }
+}
+
+/* Responsive Compact Height Rules (<= 780px tall windows) */
+@media (max-height: 780px) {
+  .workspace-body {
+    padding: 7px 10px;
+    gap: 7px;
+  }
+  .mixer-deck {
+    gap: 7px;
+  }
+  .channel-strip,
+  .master-strip {
+    padding: 6px 7px;
+    gap: 4px;
+  }
+  .channel-header {
+    padding-bottom: 4px;
+  }
+  .channel-sub {
+    display: none;
+  }
+  .chatmix-card {
+    padding: 5px 7px;
+    gap: 3px;
+  }
+  .chatmix-sublabels {
+    display: none !important;
+  }
+  .dsp-rack {
+    padding: 6px 8px;
+    gap: 7px;
+  }
+  .dsp-module-card {
+    padding: 6px 8px;
+    gap: 4px;
+  }
+  .eq-band-pill {
+    padding: 2px 3px;
+    font-size: 8.5px;
+  }
 }

@@ -598,19 +598,12 @@ export const DspPanel: React.FC<DspPanelProps> = ({
         </div>
       </div>
 
-      {/* Center Column: Interactive 5-Band Parametric EQ */}
+      {/* Center Column: Interactive 10-Band Parametric EQ */}
       <div className="eq-center-pane">
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-          }}
-        >
-          <div className="dsp-module-header" style={{ gap: 6 }}>
-            <Sliders size={12} color={accentColor} />
-            <span>10-BAND PARAMETRIC EQ ({meta.label})</span>
+        <div className="eq-header-bar">
+          <div className="dsp-module-header eq-header-controls">
+            <Sliders size={12} color={accentColor} style={{ flexShrink: 0 }} />
+            <span className="eq-title-text">10-BAND EQ ({meta.label})</span>
             <button
               className={`btn small ${channel.eq_enabled ? "active" : ""}`}
               onClick={() => onEqEnabledChange(!channel.eq_enabled)}
@@ -666,16 +659,8 @@ export const DspPanel: React.FC<DspPanelProps> = ({
           </div>
 
           {activeBand && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                fontSize: 11,
-                color: "#94a3b8",
-              }}
-            >
-              <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <div className="eq-band-readout">
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                 <input
                   type="checkbox"
                   checked={activeBand.enabled}

@@ -52,6 +52,7 @@ export const ChatMixControl: React.FC<ChatMixControlProps> = ({
       />
 
       <div
+        className="chatmix-sublabels"
         style={{
           display: "flex",
           justifyContent: "space-between",
