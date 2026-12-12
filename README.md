@@ -62,6 +62,7 @@ Click any strip to select it and edit its dedicated DSP chain in the bottom rack
 - **Inline Drag-and-Drop `Apps` Tray:**
   - Displays every running Windows app routed to that channel (plus active capture apps like Discord under `MIC`).
   - Drag app pills between channels or click `×` to return an app to `Apps to be routed`.
+  - **Discord Voice vs. Videos & Pings Split:** Automatically separates Discord's native voice engine (`Discord (Voice)` → `CHAT`) from Chromium's `audio.mojom.AudioService` (`Discord (Videos & Pings)` → `MEDIA`) via `NtQueryInformationProcess`, so embedded chat videos and UI chimes follow `MEDIA` and never trigger Voice Auto-Ducking.
   - **Windows System Sounds & Toast Notifications:** Exposed as `System Sounds` and routed to `AUX` by default (including Windows 11 cross-process toast notification audio sessions and `ShellExperienceHost.exe`) so OS chimes and desktop banner alerts follow `AUX` and Master Bus levels.
 - **Optional `Gen:` Test Signal Dropdown:**
   - Hidden from channel headers by default unless a signal is active (toggle via **Apps & Devices → Test Gen: ON/OFF**). Generates `440Hz` sine, `Pink` noise, or `Chord` into a channel's DSP chain to audition EQ, Noise Gate, Compressor, and Limiter behavior.
@@ -125,7 +126,7 @@ Each channel processes audio in a fixed, deterministic order:
   - **`GAME` / `CHAT` / `MEDIA` / `AUX`:** Leave on **`None / App Mix`** for normal Windows app mixing. Assign a virtual audio cable (e.g., VB-Cable) or physical Line-In / capture card here if you want AudioMix's real-time Rust DSP engine to process external audio streams with automatic sample-rate conversion (**Adaptive ASRC**).
 - **Running Windows Audio Apps (`IAudioSessionManager2`):** Lists active playback and capture sessions with live volume/peak stats, one-click channel assignment buttons, and an **Eye** toggle to hide/unhide background apps.
 - **Hidden Apps:** Displays chips for any hidden processes so you can restore them to `Apps to be routed` in one click.
-- **Auto-Ducking (Voice Priority) Rules:** Enable/disable Auto-Ducking, choose triggers (`CHAT`, `MIC`) and duck targets (`MEDIA`, `GAME`), and tune Voice Threshold, Duck Amount (`-24` to `-3 dB`), and Hold/Release time.
+- **Auto-Ducking (Voice Priority) Rules:** Enable/disable Auto-Ducking, choose triggers (`CHAT`, `MIC`) and duck targets (`MEDIA`, `GAME`), and tune Voice Threshold, Duck Amount (`-24` to `-3 dB`), **Ping Filter (`0–500 ms` minimum sustained duration)**, and Hold/Release time.
 - **Full Settings Backup & Restore:** 1-click **Export Full Backup** / **Restore Backup** bundling your active mixer session, all saved user presets, app routes, hidden apps, auto-ducking rules, console theme, and custom colors into a single portable `.json` file.
 
 ---

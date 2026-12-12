@@ -53,7 +53,7 @@ mod imp {
     use std::path::Path;
 
     use windows::core::{GUID, Interface, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, S_OK};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, S_OK};
     use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
     use windows::Win32::Media::Audio::{
         eCapture, eCommunications, eMultimedia, eRender, AudioSessionStateActive,
@@ -111,6 +111,111 @@ mod imp {
 
     fn is_windows_toast_host(proc_lower: &str) -> bool {
         proc_lower == "shellexperiencehost.exe"
+    }
+
+    fn is_discord_binary(proc_lower: &str) -> bool {
+        matches!(
+            proc_lower,
+            "discord.exe" | "discordptb.exe" | "discordcanary.exe"
+        )
+    }
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *const u16,
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process_handle: HANDLE,
+            process_information_class: u32,
+            process_information: *mut core::ffi::c_void,
+            process_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    /// Reads a process's command line via `NtQueryInformationProcess(ProcessCommandLineInformation = 60)`
+    /// using only `PROCESS_QUERY_LIMITED_INFORMATION` (works non-admin on Windows 8.1/10/11).
+    pub(super) fn process_command_line_from_pid(pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return None;
+            };
+            let mut buf = vec![0u8; 4096];
+            let mut ret_len: u32 = 0;
+            let mut status = NtQueryInformationProcess(
+                handle,
+                60, // ProcessCommandLineInformation
+                buf.as_mut_ptr() as *mut core::ffi::c_void,
+                buf.len() as u32,
+                &mut ret_len,
+            );
+            // STATUS_INFO_LENGTH_MISMATCH (0xC0000004) or STATUS_BUFFER_TOO_SMALL (0xC0000023)
+            if status < 0 && ret_len as usize > buf.len() && (ret_len as usize) <= 65536 {
+                buf.resize(ret_len as usize, 0);
+                status = NtQueryInformationProcess(
+                    handle,
+                    60,
+                    buf.as_mut_ptr() as *mut core::ffi::c_void,
+                    buf.len() as u32,
+                    &mut ret_len,
+                );
+            }
+            let _ = CloseHandle(handle);
+
+            if status < 0 || buf.len() < core::mem::size_of::<UnicodeString>() {
+                return None;
+            }
+            let us = &*(buf.as_ptr() as *const UnicodeString);
+            if us.buffer.is_null() || us.length == 0 {
+                return None;
+            }
+            let char_len = (us.length as usize) / 2;
+            let slice = core::slice::from_raw_parts(us.buffer, char_len);
+            Some(String::from_utf16_lossy(slice))
+        }
+    }
+
+    /// Splits Discord playback sessions into two independent logical apps:
+    /// - Chromium's `audio.mojom.AudioService` utility PID -> `"Discord (Media)"` (chat videos, clips, UI/notification pings)
+    /// - Native `discord_voice.node` renderer/main PID -> `"Discord (Voice)"` (voice chat)
+    pub(super) fn classify_discord_playback_role(
+        pid: u32,
+        proc_lower: &str,
+    ) -> Option<(&'static str, &'static str)> {
+        if !is_discord_binary(proc_lower) {
+            return None;
+        }
+        let cmd_lower = process_command_line_from_pid(pid)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if cmd_lower.contains("audio.mojom.audioservice")
+            || cmd_lower.contains("--type=utility")
+        {
+            Some(("Discord (Media)", "Discord (Videos & Pings)"))
+        } else {
+            Some(("Discord (Voice)", "Discord (Voice)"))
+        }
+    }
+
+    fn resolve_playback_route(
+        routes: &HashMap<String, ChannelId>,
+        proc_lower: &str,
+    ) -> Option<ChannelId> {
+        if let Some(&ch) = routes.get(proc_lower) {
+            return Some(ch);
+        }
+        if proc_lower == "discord (voice)" {
+            return routes.get("discord.exe").copied();
+        }
+        None
     }
 
     struct ComGuard(bool);
@@ -256,6 +361,13 @@ mod imp {
                     let pname_lower = pname.to_ascii_lowercase();
                     if is_windows_toast_host(&pname_lower) && kind == SessionKind::Playback {
                         ("System Sounds".to_string(), "System Sounds".to_string())
+                    } else if kind == SessionKind::Playback
+                        && is_discord_binary(&pname_lower)
+                    {
+                        let (role_proc, role_disp) =
+                            classify_discord_playback_role(pid, &pname_lower)
+                                .unwrap_or(("Discord (Voice)", "Discord (Voice)"));
+                        (role_proc.to_string(), role_disp.to_string())
                     } else {
                         if is_excluded(&pname) {
                             continue;
@@ -273,7 +385,7 @@ mod imp {
                 let assigned_channel = match kind {
                     SessionKind::Capture => Some(ChannelId::Mic),
                     SessionKind::Playback => {
-                        routes.get(&process_name.to_ascii_lowercase()).copied()
+                        resolve_playback_route(routes, &process_name.to_ascii_lowercase())
                     }
                 };
 
@@ -436,6 +548,8 @@ mod imp {
             "discord.exe"
                 | "discordptb.exe"
                 | "discordcanary.exe"
+                | "discord (voice)"
+                | "discord (media)"
                 | "teams.exe"
                 | "ms-teams.exe"
                 | "zoom.exe"
@@ -549,17 +663,21 @@ mod imp {
                                 (c, "system sounds".to_string())
                             } else {
                                 let name = self.pid_cache.entry(pid).or_insert_with(|| {
-                                    process_name_from_pid(pid).to_ascii_lowercase()
+                                    let raw = process_name_from_pid(pid).to_ascii_lowercase();
+                                    if is_windows_toast_host(&raw) {
+                                        "system sounds".to_string()
+                                    } else if let Some((role_proc, _)) =
+                                        classify_discord_playback_role(pid, &raw)
+                                    {
+                                        role_proc.to_ascii_lowercase()
+                                    } else {
+                                        raw
+                                    }
                                 });
-                                let lookup = if is_windows_toast_host(name.as_str()) {
-                                    "system sounds"
-                                } else {
-                                    name.as_str()
-                                };
-                                let Some(&c) = routes.get(lookup) else {
+                                let Some(c) = resolve_playback_route(routes, name.as_str()) else {
                                     continue;
                                 };
-                                (c, lookup.to_string())
+                                (c, name.clone())
                             };
                             let (vol, muted) = ctrl
                                 .cast::<ISimpleAudioVolume>()
@@ -708,7 +826,8 @@ mod tests {
     #[test]
     fn test_windows_meter_sampler_filters_loopback_mirrors() {
         let mut routes = HashMap::new();
-        routes.insert("discord.exe".to_string(), ChannelId::Chat);
+        routes.insert("discord (voice)".to_string(), ChannelId::Chat);
+        routes.insert("discord (media)".to_string(), ChannelId::Media);
         routes.insert("firefox.exe".to_string(), ChannelId::Media);
         routes.insert("system sounds".to_string(), ChannelId::Aux);
         let mut sampler = WindowsMeterSampler::new();
@@ -724,5 +843,26 @@ mod tests {
             snap.channels_l[ChannelId::Aux.index()],
             snap.channels_r[ChannelId::Aux.index()],
         );
+    }
+
+    #[test]
+    fn test_nt_query_command_line_self_and_discord_split() {
+        let self_cmd = imp::process_command_line_from_pid(std::process::id())
+            .expect("NtQueryInformationProcess should read own command line");
+        assert!(!self_cmd.is_empty());
+
+        let mut routes = HashMap::new();
+        routes.insert("discord (voice)".to_string(), ChannelId::Chat);
+        routes.insert("discord (media)".to_string(), ChannelId::Media);
+        let sessions = enumerate_and_sync(&routes, None);
+        for s in sessions
+            .iter()
+            .filter(|s| s.process_name.to_ascii_lowercase().contains("discord"))
+        {
+            println!(
+                "Detected Discord session: proc='{}' disp='{}' kind={:?} pids={:?} ch={:?}",
+                s.process_name, s.display_name, s.kind, s.all_pids, s.assigned_channel
+            );
+        }
     }
 }

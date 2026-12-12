@@ -74,6 +74,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
     threshold_db: -34,
     reduction_db: -10,
     release_ms: 650,
+    min_trigger_ms: 150,
   };
 
   const handleBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -454,7 +455,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
               </div>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }}>
               <div className="param-row">
                 <div className="param-label">
                   <span>Voice Threshold</span>
@@ -485,6 +486,23 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                   onChange={(e) =>
                     onSetDucking({ ...duck, reduction_db: parseFloat(e.target.value) })
                   }
+                />
+              </div>
+              <div className="param-row">
+                <div className="param-label">
+                  <span>Ping Filter</span>
+                  <span>{(duck.min_trigger_ms ?? 150).toFixed(0)} ms</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={500}
+                  step={25}
+                  value={duck.min_trigger_ms ?? 150}
+                  onChange={(e) =>
+                    onSetDucking({ ...duck, min_trigger_ms: parseFloat(e.target.value) })
+                  }
+                  title="Minimum sustained voice duration before ducking engages (ignores brief notification pings)"
                 />
               </div>
               <div className="param-row">

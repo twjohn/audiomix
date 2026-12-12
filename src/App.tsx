@@ -316,6 +316,7 @@ export default function App() {
       threshold_db: -34,
       reduction_db: -10,
       release_ms: 650,
+      min_trigger_ms: 150,
     };
     const next = { ...cur, enabled: !cur.enabled };
     await handleSetDucking(next);

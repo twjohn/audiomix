@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const NUM_CHANNELS: usize = 5;
 pub const NUM_EQ_BANDS: usize = 10;
-pub const PRESET_SCHEMA_VERSION: u32 = 3;
+pub const PRESET_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -185,6 +185,10 @@ impl Default for ChannelEnhancerConfig {
     }
 }
 
+fn default_min_trigger_ms() -> f32 {
+    150.0
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct DuckingConfig {
     pub enabled: bool,
@@ -198,6 +202,9 @@ pub struct DuckingConfig {
     pub reduction_db: f32,
     /// Hold + release tail in ms (e.g. 650.0)
     pub release_ms: f32,
+    /// Minimum sustained signal duration in ms before ducking engages (ignores brief pings/chimes)
+    #[serde(default = "default_min_trigger_ms")]
+    pub min_trigger_ms: f32,
 }
 
 impl Default for DuckingConfig {
@@ -211,6 +218,7 @@ impl Default for DuckingConfig {
             threshold_db: -34.0,
             reduction_db: -10.0,
             release_ms: 650.0,
+            min_trigger_ms: 150.0,
         }
     }
 }
@@ -445,8 +453,12 @@ impl Default for MixerPreset {
             ],
             app_routes: vec![
                 AppRouteEntry {
-                    process_name: "Discord.exe".to_string(),
+                    process_name: "Discord (Voice)".to_string(),
                     channel: ChannelId::Chat,
+                },
+                AppRouteEntry {
+                    process_name: "Discord (Media)".to_string(),
+                    channel: ChannelId::Media,
                 },
                 AppRouteEntry {
                     process_name: "Spotify.exe".to_string(),

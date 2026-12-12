@@ -1252,6 +1252,7 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
         let mut duck_game_gain: f32 = 1.0;
         let mut last_sent_duck_media: f32 = 1.0;
         let mut last_sent_duck_game: f32 = 1.0;
+        let mut voice_onset: Option<Instant> = None;
         let mut last_voice_trigger: Option<Instant> = None;
         let mut last_duck_session_sync = Instant::now();
         let mut tick_count: u64 = 0;
@@ -1353,6 +1354,7 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
             };
 
             // Auto-Ducking (Voice Priority): smoothly attenuate Media and/or Game while Chat or Mic speaks
+            // Includes a sustained-duration Ping Filter (`min_trigger_ms`) so brief notification chimes don't trip ducking.
             if duck_cfg.enabled {
                 let chat_peak = merged.channels[ChannelId::Chat.index()]
                     .peak_l_db
@@ -1360,11 +1362,26 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 let mic_peak = merged.channels[ChannelId::Mic.index()]
                     .peak_l_db
                     .max(merged.channels[ChannelId::Mic.index()].peak_r_db);
-                let triggered = (duck_cfg.trigger_chat && chat_peak > duck_cfg.threshold_db)
+                let above_thresh = (duck_cfg.trigger_chat && chat_peak > duck_cfg.threshold_db)
                     || (duck_cfg.trigger_mic && mic_peak > duck_cfg.threshold_db);
-                if triggered {
-                    last_voice_trigger = Some(Instant::now());
+
+                let already_in_hold = last_voice_trigger
+                    .map(|t| {
+                        t.elapsed().as_secs_f32() * 1000.0
+                            < duck_cfg.release_ms.clamp(120.0, 3000.0)
+                    })
+                    .unwrap_or(false);
+
+                if above_thresh {
+                    let onset = *voice_onset.get_or_insert_with(Instant::now);
+                    let min_ms = duck_cfg.min_trigger_ms.clamp(0.0, 500.0);
+                    if already_in_hold || onset.elapsed().as_secs_f32() * 1000.0 >= min_ms {
+                        last_voice_trigger = Some(Instant::now());
+                    }
+                } else {
+                    voice_onset = None;
                 }
+
                 let in_hold = last_voice_trigger
                     .map(|t| {
                         t.elapsed().as_secs_f32() * 1000.0
@@ -1397,6 +1414,7 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
             } else {
                 duck_media_gain = 1.0;
                 duck_game_gain = 1.0;
+                voice_onset = None;
                 last_voice_trigger = None;
             }
 

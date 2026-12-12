@@ -61,6 +61,7 @@ export interface DuckingConfig {
   threshold_db: number;
   reduction_db: number;
   release_ms: number;
+  min_trigger_ms: number;
 }
 
 export interface FullBackupImportResult {

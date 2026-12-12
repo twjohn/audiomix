@@ -146,6 +146,7 @@ pub fn load_last_session() -> MixerPreset {
     if let Ok(raw) = fs::read_to_string(&path) {
         if let Ok(mut preset) = serde_json::from_str::<MixerPreset>(&raw) {
             // Schema v3 migration: route Windows System Sounds to AUX by default once
+            let mut migrated = false;
             if preset.schema_version < 3 {
                 if !preset
                     .app_routes
@@ -157,6 +158,42 @@ pub fn load_last_session() -> MixerPreset {
                         channel: ChannelId::Aux,
                     });
                 }
+                migrated = true;
+            }
+            // Schema v4 migration: split Discord into Discord (Voice) -> CHAT and Discord (Media) -> MEDIA
+            if preset.schema_version < 4 {
+                let mut voice_ch = ChannelId::Chat;
+                preset.app_routes.retain(|r| {
+                    if r.process_name.eq_ignore_ascii_case("Discord.exe") {
+                        voice_ch = r.channel;
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if !preset
+                    .app_routes
+                    .iter()
+                    .any(|r| r.process_name.eq_ignore_ascii_case("Discord (Voice)"))
+                {
+                    preset.app_routes.push(AppRouteEntry {
+                        process_name: "Discord (Voice)".to_string(),
+                        channel: voice_ch,
+                    });
+                }
+                if !preset
+                    .app_routes
+                    .iter()
+                    .any(|r| r.process_name.eq_ignore_ascii_case("Discord (Media)"))
+                {
+                    preset.app_routes.push(AppRouteEntry {
+                        process_name: "Discord (Media)".to_string(),
+                        channel: ChannelId::Media,
+                    });
+                }
+                migrated = true;
+            }
+            if migrated {
                 preset.schema_version = PRESET_SCHEMA_VERSION;
                 save_last_session(&preset);
             }

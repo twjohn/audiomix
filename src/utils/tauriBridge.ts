@@ -113,6 +113,7 @@ export function fallbackPreset(): MixerPreset {
       threshold_db: -34,
       reduction_db: -10,
       release_ms: 650,
+      min_trigger_ms: 150,
     },
   };
 }
