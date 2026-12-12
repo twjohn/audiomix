@@ -1561,15 +1561,18 @@ input[type="text"]:focus {
   cursor: pointer;
 }
 
-/* Compact Floating Mini-Mode / Quick-Mixer Overlay Shell */
+/* Compact Floating Mini-Mode / Game Bar-Style Translucent HUD Overlay Shell */
 .mini-shell {
   display: flex;
   flex-direction: column;
   gap: 7px;
   height: 100vh;
   width: 100vw;
-  padding: 8px 10px;
+  padding: 9px 11px;
   background: linear-gradient(180deg, var(--bg-topbar-top) 0%, var(--bg-chassis) 100%);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   overflow: hidden;
 }
 
@@ -1579,6 +1582,13 @@ input[type="text"]:focus {
   justify-content: space-between;
   gap: 8px;
   flex-shrink: 0;
+  cursor: grab;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.mini-header:active {
+  cursor: grabbing;
 }
 
 .mini-preset-tag {

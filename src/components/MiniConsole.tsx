@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   AudioLines,
+  GripHorizontal,
   Headphones,
   Keyboard,
   Maximize2,
@@ -38,6 +39,7 @@ interface MiniConsoleProps {
   meterRef: React.MutableRefObject<MeterFrame>;
   onExitMiniMode: () => void;
   onDismissOverlay: () => void;
+  onStartDrag: () => void;
   onTogglePin: () => void;
   onToggleMicMute: () => void;
   onToggleMasterMute: () => void;
@@ -68,6 +70,7 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
   meterRef,
   onExitMiniMode,
   onDismissOverlay,
+  onStartDrag,
   onTogglePin,
   onToggleMicMute,
   onToggleMasterMute,
@@ -138,9 +141,22 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
 
   return (
     <div className="mini-shell">
-      {/* Header Bar */}
-      <div className="mini-header">
-        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+      {/* Frameless Draggable HUD Header Bar */}
+      <div
+        className="mini-header"
+        data-tauri-drag-region
+        onMouseDown={(e) => {
+          if (e.button === 0 && !(e.target as HTMLElement).closest("button")) {
+            onStartDrag();
+          }
+        }}
+        title="Drag to reposition overlay anywhere on screen"
+      >
+        <div
+          style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}
+          data-tauri-drag-region
+        >
+          <GripHorizontal size={12} color="var(--text-muted)" style={{ flexShrink: 0 }} />
           <div className="brand-mark" style={{ width: 20, height: 20, borderRadius: 5 }}>
             <SlidersHorizontal size={11} color="#ffffff" />
           </div>
@@ -153,7 +169,7 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
           {hotkeyLabel && (
             <span
               className="mini-hotkey-badge"
-              title={`Press ${hotkeyLabel} anywhere to toggle this overlay · Esc to hide`}
+              title={`Press ${hotkeyLabel} anywhere to toggle this HUD · Esc or click outside to hide`}
             >
               <Keyboard size={9} /> {hotkeyLabel}
             </span>
@@ -171,7 +187,11 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
           <button
             className={`btn small ${pinned ? "active" : ""}`}
             onClick={onTogglePin}
-            title={pinned ? "Pinned always on top (click to unpin)" : "Pin always on top"}
+            title={
+              pinned
+                ? "Pinned over game (click to unpin and auto-hide when clicking back into your game)"
+                : "Auto-hides when you click outside (click to pin HUD over your game like Game Bar)"
+            }
           >
             {pinned ? <Pin size={11} /> : <PinOff size={11} />}
           </button>

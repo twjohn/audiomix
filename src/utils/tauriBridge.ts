@@ -280,6 +280,11 @@ export const mixerApi = {
     return invoke("dismiss_mini_overlay");
   },
 
+  startOverlayDrag() {
+    if (!isTauriRuntime()) return;
+    void invoke("start_overlay_drag");
+  },
+
   async setOverlayHotkey(hotkey: string): Promise<MixerPreset> {
     if (!isTauriRuntime()) return { ...fallbackPreset(), overlay_hotkey: hotkey };
     return invoke<MixerPreset>("set_overlay_hotkey", { hotkey });
@@ -511,8 +516,12 @@ export const mixerApi = {
     return listen<number[]>("mixer://spectrum", (e) => cb(e.payload));
   },
 
-  async subscribeMiniMode(cb: (enabled: boolean) => void): Promise<UnlistenFn> {
+  async subscribeMiniMode(
+    cb: (payload: { enabled: boolean; pinned: boolean }) => void
+  ): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
-    return listen<boolean>("mixer://mini-mode", (e) => cb(e.payload));
+    return listen<{ enabled: boolean; pinned: boolean }>("mixer://mini-mode", (e) =>
+      cb(e.payload)
+    );
   },
 };

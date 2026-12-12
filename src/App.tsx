@@ -205,10 +205,10 @@ export default function App() {
         setPreset(updated);
         showToast(`Loaded preset "${updated.name}"`);
       });
-      unlistenMini = await mixerApi.subscribeMiniMode((enabled) => {
-        setMiniMode(enabled);
-        if (enabled) {
-          setMiniPinned(true);
+      unlistenMini = await mixerApi.subscribeMiniMode((payload) => {
+        setMiniMode(payload.enabled);
+        setMiniPinned(payload.pinned);
+        if (payload.enabled) {
           void refreshDevicesAndSessions();
         }
       });
@@ -829,6 +829,7 @@ export default function App() {
           meterRef={meterRef}
           onExitMiniMode={() => void handleExitMiniMode()}
           onDismissOverlay={() => void handleDismissMiniOverlay()}
+          onStartDrag={() => mixerApi.startOverlayDrag()}
           onTogglePin={() => void handleToggleMiniPin()}
           onToggleMicMute={() => void handleMicHardwareMuteToggle(!micHwStatus.muted)}
           onToggleMasterMute={() =>

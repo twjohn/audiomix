@@ -75,6 +75,9 @@ struct MixerRuntime {
     duck_media_gain: f32,
     duck_game_gain: f32,
     is_mini_mode: bool,
+    mini_pinned: bool,
+    overlay_opened_at: Instant,
+    overlay_pos: Option<(i32, i32)>,
     sessions_dirty: bool,
     mic_vol_dirty: bool,
     preset_dirty: bool,
@@ -1309,43 +1312,105 @@ fn set_show_test_gen(state: State<'_, AppState>, show: bool) -> MixerPreset {
     copy
 }
 
-const MINI_OVERLAY_W: f64 = 540.0;
-const MINI_OVERLAY_H: f64 = 520.0;
-const MINI_OVERLAY_MIN_W: f64 = 450.0;
-const MINI_OVERLAY_MIN_H: f64 = 380.0;
+const MINI_OVERLAY_W: f64 = 520.0;
+const MINI_OVERLAY_H: f64 = 490.0;
+const MINI_OVERLAY_MIN_W: f64 = 440.0;
+const MINI_OVERLAY_MIN_H: f64 = 360.0;
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct MiniModePayload {
+    enabled: bool,
+    pinned: bool,
+}
+
+/// Apply native Windows 11 Game Bar HUD styling: frameless, skip taskbar, DWM rounded corners,
+/// and hardware-composited translucent glass (`WS_EX_LAYERED` ~92% alpha) while in Overlay Mode;
+/// restore full opaque bordered window cleanly when returning to the Full Console.
+fn apply_overlay_native_style(win: &tauri::WebviewWindow, overlay: bool) {
+    let _ = win.set_decorations(!overlay);
+    let _ = win.set_skip_taskbar(overlay);
+    let _ = win.set_shadow(true);
+
+    #[cfg(windows)]
+    if let Ok(hwnd_raw) = win.hwnd() {
+        use windows::Win32::Foundation::{COLORREF, HWND};
+        use windows::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE,
+            LWA_ALPHA, WS_EX_LAYERED,
+        };
+        unsafe {
+            let hwnd = HWND(hwnd_raw.0);
+            let corner = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner as *const _) as *const core::ffi::c_void,
+                core::mem::size_of_val(&corner) as u32,
+            );
+
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if overlay {
+                let new_ex = ex | (WS_EX_LAYERED.0 as isize);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex);
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 236, LWA_ALPHA);
+            } else if (ex & (WS_EX_LAYERED.0 as isize)) != 0 {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
+            }
+        }
+    }
+}
 
 fn apply_mini_mode_window(
     app: &AppHandle,
     state: &AppState,
     enabled: bool,
-    always_on_top: bool,
-    center_window: bool,
+    pinned: bool,
+    center_if_unplaced: bool,
 ) -> Result<(), String> {
     let win = app
         .get_webview_window("main")
         .ok_or_else(|| "Main window unavailable".to_string())?;
 
     if enabled {
-        let was_mini = state.runtime.lock().unwrap().is_mini_mode;
+        let (was_mini, saved_pos) = {
+            let rt = state.runtime.lock().unwrap();
+            (rt.is_mini_mode, rt.overlay_pos)
+        };
         if !was_mini {
             capture_and_save_window_geometry(&win.as_ref().window());
         }
         {
             let mut rt = state.runtime.lock().unwrap();
             rt.is_mini_mode = true;
+            rt.mini_pinned = pinned;
+            rt.overlay_opened_at = Instant::now();
             rt.sessions_dirty = true;
         }
         if win.is_maximized().unwrap_or(false) {
             let _ = win.unmaximize();
         }
+        apply_overlay_native_style(&win, true);
         let _ = win.set_min_size(Some(LogicalSize::new(MINI_OVERLAY_MIN_W, MINI_OVERLAY_MIN_H)));
         let _ = win.set_size(LogicalSize::new(MINI_OVERLAY_W, MINI_OVERLAY_H));
-        if center_window {
+        if let Some((ox, oy)) = saved_pos {
+            let _ = win.set_position(PhysicalPosition::new(ox, oy));
+        } else if center_if_unplaced {
             let _ = win.center();
         }
-        let _ = win.set_always_on_top(always_on_top);
+        // Always stay on top of borderless games while visible; `mini_pinned` controls
+        // whether clicking back into your game auto-hides the HUD (Game Bar behavior) or keeps it pinned!
+        let _ = win.set_always_on_top(true);
     } else {
-        state.runtime.lock().unwrap().is_mini_mode = false;
+        {
+            let mut rt = state.runtime.lock().unwrap();
+            rt.is_mini_mode = false;
+            rt.mini_pinned = false;
+        }
+        apply_overlay_native_style(&win, false);
         let _ = win.set_always_on_top(false);
         let _ = win.set_min_size(Some(LogicalSize::new(1040.0_f64, 640.0_f64)));
         if let Some(g) = load_window_geometry() {
@@ -1361,7 +1426,7 @@ fn apply_mini_mode_window(
     Ok(())
 }
 
-/// Toggle the floating Quick-Mixer Mini Overlay from the global Windows hotkey.
+/// Toggle the floating frameless Game Bar-style Quick-Mixer HUD from the global Windows hotkey.
 fn toggle_quick_overlay(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -1375,11 +1440,18 @@ fn toggle_quick_overlay(app: &AppHandle) {
         let is_mini = state.runtime.lock().unwrap().is_mini_mode;
 
         if visible && is_mini {
-            // Already showing the quick overlay -> dismiss cleanly back to tray
+            // Already showing the HUD overlay -> dismiss cleanly back to tray
             let _ = win.hide();
         } else {
-            let _ = apply_mini_mode_window(&handle, &state, true, true, !is_mini);
-            let _ = handle.emit("mixer://mini-mode", true);
+            // Game Bar behavior: pop open unpinned (click outside / Esc / hotkey dismisses)
+            let _ = apply_mini_mode_window(&handle, &state, true, false, true);
+            let _ = handle.emit(
+                "mixer://mini-mode",
+                MiniModePayload {
+                    enabled: true,
+                    pinned: false,
+                },
+            );
             let _ = win.unminimize();
             let _ = win.show();
             let _ = win.set_focus();
@@ -1394,7 +1466,7 @@ fn set_mini_mode(
     enabled: bool,
     always_on_top: Option<bool>,
 ) -> Result<(), String> {
-    apply_mini_mode_window(&app, &state, enabled, always_on_top.unwrap_or(true), false)
+    apply_mini_mode_window(&app, &state, enabled, always_on_top.unwrap_or(true), true)
 }
 
 #[tauri::command]
@@ -1404,6 +1476,15 @@ fn dismiss_mini_overlay(app: AppHandle) -> Result<(), String> {
         .ok_or_else(|| "Main window unavailable".to_string())?;
     let _ = win.hide();
     Ok(())
+}
+
+#[tauri::command]
+fn start_overlay_drag(app: AppHandle) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window unavailable".to_string())?;
+    win.start_dragging()
+        .map_err(|e| format!("Failed to start drag: {e}"))
 }
 
 #[tauri::command]
@@ -1426,11 +1507,22 @@ fn set_overlay_hotkey(
 }
 
 #[tauri::command]
-fn set_always_on_top(app: AppHandle, pinned: bool) -> Result<(), String> {
+fn set_always_on_top(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pinned: bool,
+) -> Result<(), String> {
     let win = app
         .get_webview_window("main")
         .ok_or_else(|| "Main window unavailable".to_string())?;
-    win.set_always_on_top(pinned)
+    let is_mini = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.mini_pinned = pinned;
+        rt.is_mini_mode
+    };
+    // In HUD overlay mode keep window on top of borderless games while visible;
+    // `mini_pinned` governs whether clicking outside keeps the widget pinned or auto-hides it.
+    win.set_always_on_top(if is_mini { true } else { pinned })
         .map_err(|e| format!("Failed to update always-on-top: {e}"))
 }
 
@@ -2405,7 +2497,13 @@ fn show_main_window(app: &AppHandle) {
             if let Some(state) = app.try_state::<AppState>() {
                 if state.runtime.lock().unwrap().is_mini_mode {
                     let _ = apply_mini_mode_window(app, &state, false, false, false);
-                    let _ = app.emit("mixer://mini-mode", false);
+                    let _ = app.emit(
+                        "mixer://mini-mode",
+                        MiniModePayload {
+                            enabled: false,
+                            pinned: false,
+                        },
+                    );
                 }
             }
         }
@@ -2449,6 +2547,9 @@ pub fn run() {
         duck_media_gain: 1.0,
         duck_game_gain: 1.0,
         is_mini_mode: false,
+        mini_pinned: false,
+        overlay_opened_at: Instant::now(),
+        overlay_pos: None,
         sessions_dirty: true,
         mic_vol_dirty: false,
         preset_dirty: false,
@@ -2788,8 +2889,34 @@ pub fn run() {
                 api.prevent_close();
                 let _ = window.hide();
             }
-            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            WindowEvent::Moved(pos) => {
+                if let Some(state) = window.app_handle().try_state::<AppState>() {
+                    let mut rt = state.runtime.lock().unwrap();
+                    if rt.is_mini_mode {
+                        rt.overlay_pos = Some((pos.x, pos.y));
+                    } else {
+                        drop(rt);
+                        capture_and_save_window_geometry(window);
+                    }
+                }
+            }
+            WindowEvent::Resized(_) => {
                 capture_and_save_window_geometry(window);
+            }
+            WindowEvent::Focused(false) => {
+                // Game Bar HUD behavior: when unpinned, clicking back into your game/app
+                // automatically dismisses the overlay cleanly to the tray!
+                if let Some(state) = window.app_handle().try_state::<AppState>() {
+                    let should_hide = {
+                        let rt = state.runtime.lock().unwrap();
+                        rt.is_mini_mode
+                            && !rt.mini_pinned
+                            && rt.overlay_opened_at.elapsed() >= Duration::from_millis(280)
+                    };
+                    if should_hide {
+                        let _ = window.hide();
+                    }
+                }
             }
             _ => {}
         })
@@ -2827,6 +2954,7 @@ pub fn run() {
             set_test_signal,
             set_mini_mode,
             dismiss_mini_overlay,
+            start_overlay_drag,
             set_overlay_hotkey,
             set_always_on_top,
             export_full_backup,
