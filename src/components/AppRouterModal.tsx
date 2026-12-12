@@ -201,7 +201,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                     ? `usbip-win2 Ready (${attachedCount}/4 attached)`
                     : "1-Time Driver Setup Required"}
                 </span>
-                {native.usbip_installed && (
+                {native.usbip_installed && !preset.native_virtual_speakers && attachedCount < 4 && (
                   <span
                     style={{
                       fontSize: 9.5,
@@ -546,7 +546,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                 {preset.link_output_devices ? "Linked All: ON" : "Linked All: OFF"}
               </button>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 8 }}>
               {APP_CHANNELS.map((id, idx) => {
                 const ch = preset.channels[idx];
                 const meta = CHANNEL_META[id];
@@ -581,7 +581,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
             <div className="dsp-module-header" style={{ marginBottom: 8 }}>
               <span>Channel Input Endpoints (Mic &amp; Virtual Audio Cables with Adaptive ASRC)</span>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8 }}>
               {CHANNEL_ORDER.map((id, idx) => {
                 const ch = preset.channels[idx];
                 const meta = CHANNEL_META[id];
