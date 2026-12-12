@@ -55,6 +55,10 @@ pub fn match_virtual_cable_pairs(
             Some(r_low.replacen(" input", " output", 1))
         } else if r_low.contains(" in ") {
             Some(r_low.replacen(" in ", " out ", 1))
+        } else if r_low.starts_with("speakers (") {
+            Some(r_low.replacen("speakers (", "microphone (", 1))
+        } else if r_low.contains(" speaker") {
+            Some(r_low.replacen(" speaker", " microphone", 1))
         } else {
             None
         };
@@ -69,20 +73,32 @@ pub fn match_virtual_cable_pairs(
                     return true;
                 }
             }
+            // Match identical parenthesized hardware name (e.g. "Speakers (Virtual Cable 1)" <-> "Line (Virtual Cable 1)")
+            if let (Some(r_paren), Some(c_paren)) = (r_low.find('('), c_low.find('(')) {
+                if r_low[r_paren..] == c_low[c_paren..] {
+                    return true;
+                }
+            }
             // Exact-name virtual cables (e.g. "Line 1 (Virtual Audio Cable)")
             c_low == r_low
         });
 
         if let Some(cap) = matched {
             used_captures.insert(cap.to_ascii_lowercase());
-            let label = r
-                .split('(')
-                .next()
-                .unwrap_or(r)
-                .replace(" Input", "")
-                .replace(" input", "")
-                .trim()
-                .to_string();
+            let label = if r_low.starts_with("speakers (") {
+                r.split('(')
+                    .nth(1)
+                    .map(|s| s.trim_end_matches(')').trim().to_string())
+                    .unwrap_or_else(|| r.clone())
+            } else {
+                r.split('(')
+                    .next()
+                    .unwrap_or(r)
+                    .replace(" Input", "")
+                    .replace(" input", "")
+                    .trim()
+                    .to_string()
+            };
             pairs.push(VirtualCablePair {
                 label: if label.is_empty() { r.clone() } else { label },
                 render_name: r.clone(),
@@ -466,6 +482,7 @@ mod tests {
             "VoiceMeeter Aux Input (VB-Audio VoiceMeeter AUX VAIO)".to_string(),
             "VoiceMeeter VAIO3 Input (VB-Audio VoiceMeeter VAIO3)".to_string(),
             "Line 1 (Virtual Audio Cable)".to_string(),
+            "Speakers (Virtual Cable 1)".to_string(),
         ];
         let captures = vec![
             "Microphone (SteelSeries Alias)".to_string(),
@@ -474,9 +491,10 @@ mod tests {
             "VoiceMeeter Aux Output (VB-Audio VoiceMeeter AUX VAIO)".to_string(),
             "VoiceMeeter VAIO3 Output (VB-Audio VoiceMeeter VAIO3)".to_string(),
             "Line 1 (Virtual Audio Cable)".to_string(),
+            "Microphone (Virtual Cable 1)".to_string(),
         ];
         let pairs = match_virtual_cable_pairs(&renders, &captures);
-        assert_eq!(pairs.len(), 5);
+        assert_eq!(pairs.len(), 6);
         assert_eq!(pairs[0].label, "CABLE");
         assert_eq!(pairs[0].render_name, "CABLE Input (VB-Audio Virtual Cable)");
         assert_eq!(pairs[0].capture_name, "CABLE Output (VB-Audio Virtual Cable)");
@@ -484,5 +502,6 @@ mod tests {
         assert_eq!(pairs[2].label, "VoiceMeeter Aux");
         assert_eq!(pairs[3].label, "VoiceMeeter VAIO3");
         assert_eq!(pairs[4].label, "Line 1");
+        assert_eq!(pairs[5].label, "Virtual Cable 1");
     }
 }

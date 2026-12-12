@@ -172,8 +172,8 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                     color: "var(--text-primary)",
                   }}
                 >
-                  • <b>Quick Live EQ (1 Cable):</b> Install free <b>VB-Cable</b> (vb-audio.com/Cable)<br />
-                  • <b>Full 4-Channel Sonar Mode:</b> Install <b>VB-Cable</b> + <code>winget install VB-Audio.Voicemeeter.Potato</code> (adds 3 more signed virtual cables — no need to open VoiceMeeter!)<br />
+                  • <b>Quick Live EQ (1–2 Free Cables):</b> Install free <b>VB-Cable</b> + <b>Hi-Fi Cable</b> (vb-audio.com/Cable)<br />
+                  • <b>Full 4-Channel Free Sonar Mode:</b> Install free <b>Virtual Cables</b> (sourceforge.net/projects/virtual-cables) to create 4 virtual pairs, or add VB-Cable A+B<br />
                   • After installing, click <b>Refresh</b> above and toggle <b>Enable Sonar DSP</b>.
                 </div>
               </div>

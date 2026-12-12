@@ -23,7 +23,7 @@ All notable changes to **AudioMix** are documented in this file.
 
 ### Added
 - **Sonar Virtual DSP Mode (Automatic Virtual Audio Cable Routing for Live Per-Channel 10-Band EQ & Effects):**
-  - Added `match_virtual_cable_pairs()` in `crates/audio-engine/src/policy_config.rs` (unit-tested against VB-Cable, VoiceMeeter VAIO/AUX/VAIO3, and VAC patterns) to automatically discover and pair installed virtual playback/capture cable endpoints.
+  - Added `match_virtual_cable_pairs()` in `crates/audio-engine/src/policy_config.rs` (unit-tested against VB-Cable, Hi-Fi Cable, VoiceMeeter VAIO/AUX/VAIO3, VAC, and Virtual Cables `Speakers`/`Microphone` pairs) to automatically discover and pair installed virtual playback/capture cable endpoints.
   - Added 1-click **Sonar Virtual DSP Mode** (`set_virtual_dsp_mode`) supporting both **Single-Cable Shared Live DSP** (free VB-Cable) and **Multi-Channel Per-Channel Sonar Mode** (2–4 cables, auto-pinning dragged Windows apps to each channel's virtual sink without double-attenuating volumes), blocking feedback loops, keeping physical device switches seamless, and automatically restoring physical speakers as Windows default on disable or clean exit.
   - Added the **Sonar Virtual DSP Mode** setup card inside `Apps & Devices` and a clickable **`● LIVE DSP` / `○ VOL ONLY`** status pill in the 10-band EQ header (`DspPanel.tsx`).
 - **Native Discord Process-Role Split (`Discord (Voice)` vs. `Discord (Videos & Pings)`) & Auto-Ducking Ping Filter:**
