@@ -115,6 +115,8 @@ export function fallbackPreset(): MixerPreset {
       release_ms: 650,
       min_trigger_ms: 150,
     },
+    virtual_dsp_mode: false,
+    channel_virtual_sinks: [null, null, null, null],
   };
 }
 
@@ -129,6 +131,7 @@ export const mixerApi = {
       return {
         inputs: [],
         outputs: [],
+        virtual_cables: [],
         engine_sample_rate: 48000,
         active_personal_output: "Browser Preview Mode",
         active_stream_output: null,
@@ -409,6 +412,11 @@ export const mixerApi = {
   async setShowTestGen(show: boolean): Promise<MixerPreset> {
     if (!isTauriRuntime()) return fallbackPreset();
     return invoke<MixerPreset>("set_show_test_gen", { show });
+  },
+
+  async setVirtualDspMode(enabled: boolean): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("set_virtual_dsp_mode", { enabled });
   },
 
   async getAutostartEnabled(): Promise<boolean> {

@@ -428,6 +428,14 @@ pub struct MixerPreset {
     /// Auto-Ducking (Voice Priority) configuration.
     #[serde(default)]
     pub ducking: DuckingConfig,
+    /// Sonar-style Virtual DSP Mode: routes Windows apps into installed virtual audio cable(s)
+    /// so AudioMix's real-time Rust DSP chain (10-band EQ, Bass Boost, Width, Compressor, Limiter)
+    /// processes live playback audio before outputting to your physical speakers/headset.
+    #[serde(default)]
+    pub virtual_dsp_mode: bool,
+    /// Per-playback-channel virtual render sink name (Game/Chat/Media/Aux) when `virtual_dsp_mode` is active.
+    #[serde(default)]
+    pub channel_virtual_sinks: [Option<String>; 4],
 }
 
 impl Default for MixerPreset {
@@ -480,6 +488,8 @@ impl Default for MixerPreset {
             hidden_apps: Vec::new(),
             show_test_gen: false,
             ducking: DuckingConfig::default(),
+            virtual_dsp_mode: false,
+            channel_virtual_sinks: [None, None, None, None],
         }
     }
 }

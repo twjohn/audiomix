@@ -102,6 +102,7 @@ Each channel processes audio in a fixed, deterministic order:
   - **`A / B` Compare:** Maintains two independent 10-band EQ snapshots per channel (first toggle compares your active EQ curve against a flat `0.0 dB` curve so you can immediately audition your edits).
   - **`Reset`:** Flattens all 10 bands back to `0.0 dB`.
   - **`RTA` (Real-Time FFT Spectrum Overlay):** Toggles a smooth 64-bin (`20 Hz – 20 kHz`) Hann-windowed FFT spectrum analyzer directly behind the 10-band EQ curve, driven by the lock-free RT DSP tap (for Mic/virtual inputs/`Gen:`) and passive Windows WASAPI render loopback (for routed Windows playback apps).
+  - **`● LIVE DSP` / `○ VOL ONLY` Status Pill:** Indicates whether real audio is currently flowing through that channel's live Rust EQ/DSP chain (clicking `○ VOL ONLY` opens **Apps & Devices → Sonar Virtual DSP Mode**).
 - **Interactive Frequency-Response Canvas (`20 Hz – 20 kHz` logarithmic):**
   - Renders the combined magnitude response curve across all active biquad bands (`HPF`, `Low Shelf`, `Peak`, `High Shelf`, `LPF`).
   - **Drag** any band node horizontally for Frequency and vertically for Gain; **scroll wheel** over a node to adjust its **Q (bandwidth)**.
@@ -118,6 +119,10 @@ Each channel processes audio in a fixed, deterministic order:
 
 ## 5. `Apps & Devices` Modal
 
+- **Sonar Virtual DSP Mode (Live 10-Band EQ & Effects on Windows Apps):** Auto-detects installed virtual audio cable pairs (**VB-Cable**, **VB-Cable A/B/C/D**, **Hi-Fi Cable**, **VoiceMeeter VAIO/AUX/VAIO3**, or generic VACs) and wires them with 1 click:
+  - **1 Cable (Shared Live EQ):** Routes Windows playback through the cable → AudioMix's live Rust DSP engine (10-band EQ, Bass Boost, Stereo Width, Compressor, Limiter) → your physical speakers/headset, while keeping per-app Volume/Mute/Pan/ChatMix/Ducking intact with zero double-attenuation.
+  - **2–4 Cables (Full Per-Channel Sonar Mode):** Assigns each channel (`GAME`, `CHAT`, `MEDIA`, `AUX`) its own virtual cable sink and automatically pins dragged Windows apps to their channel's sink for completely independent per-channel 10-band EQ & DSP.
+  - **Safe Clean Exit:** Switching speakers changes AudioMix's live physical output directly (without breaking virtual routing), and disabling Sonar Mode or quitting AudioMix automatically restores your physical speakers as Windows' default output.
 - **Test Gen (`ON / OFF`):** Shows or hides the per-channel `Gen:` test-signal dropdown on mixer strip headers.
 - **Master Output Devices:** Select your **Personal Mix Output** and optional **Stream Mix Output** (e.g., OBS / Virtual Cable) in WASAPI Shared Mode.
 - **Playback Channel Output Devices (`GAME` / `CHAT` / `MEDIA` / `AUX`) + `Linked All`:** Manage per-channel output targets from one view.

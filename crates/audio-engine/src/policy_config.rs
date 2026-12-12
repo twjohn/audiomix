@@ -13,6 +13,87 @@ pub struct RenderEndpointInfo {
     pub is_default: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VirtualCablePair {
+    pub label: String,
+    /// Windows playback endpoint where apps send audio (e.g. `CABLE Input (...)`)
+    pub render_name: String,
+    /// Paired Windows capture endpoint that feeds AudioMix's RT DSP engine (e.g. `CABLE Output (...)`)
+    pub capture_name: String,
+}
+
+pub fn is_virtual_audio_device_name(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l.contains("vb-audio")
+        || l.contains("cable input")
+        || l.contains("cable output")
+        || l.contains("cable-a")
+        || l.contains("cable-b")
+        || l.contains("cable-c")
+        || l.contains("cable-d")
+        || l.contains("hi-fi cable")
+        || l.contains("voicemeeter")
+        || l.contains("virtual audio cable")
+        || l.contains("virtual cable")
+}
+
+/// Pair matching Windows render (sink) and capture (source) virtual cable endpoints
+/// (supports VB-Cable, VB-Cable A/B/C/D, Hi-Fi Cable, VoiceMeeter VAIO/AUX/VAIO3, and generic VACs).
+pub fn match_virtual_cable_pairs(
+    render_names: &[String],
+    capture_names: &[String],
+) -> Vec<VirtualCablePair> {
+    let mut pairs = Vec::new();
+    let mut used_captures = std::collections::HashSet::<String>::new();
+
+    for r in render_names {
+        if !is_virtual_audio_device_name(r) {
+            continue;
+        }
+        let r_low = r.to_ascii_lowercase();
+        let expected_cap_low = if r_low.contains(" input") {
+            Some(r_low.replacen(" input", " output", 1))
+        } else if r_low.contains(" in ") {
+            Some(r_low.replacen(" in ", " out ", 1))
+        } else {
+            None
+        };
+
+        let matched = capture_names.iter().find(|c| {
+            let c_low = c.to_ascii_lowercase();
+            if used_captures.contains(&c_low) {
+                return false;
+            }
+            if let Some(exp) = &expected_cap_low {
+                if &c_low == exp {
+                    return true;
+                }
+            }
+            // Exact-name virtual cables (e.g. "Line 1 (Virtual Audio Cable)")
+            c_low == r_low
+        });
+
+        if let Some(cap) = matched {
+            used_captures.insert(cap.to_ascii_lowercase());
+            let label = r
+                .split('(')
+                .next()
+                .unwrap_or(r)
+                .replace(" Input", "")
+                .replace(" input", "")
+                .trim()
+                .to_string();
+            pairs.push(VirtualCablePair {
+                label: if label.is_empty() { r.clone() } else { label },
+                render_name: r.clone(),
+                capture_name: cap.clone(),
+            });
+        }
+    }
+
+    pairs
+}
+
 #[cfg(windows)]
 mod imp {
     use std::collections::HashMap;
@@ -374,5 +455,34 @@ mod tests {
                 ep.display_name
             );
         }
+    }
+
+    #[test]
+    fn test_match_virtual_cable_pairs_vb_and_voicemeeter() {
+        let renders = vec![
+            "Speakers (SteelSeries Alias)".to_string(),
+            "CABLE Input (VB-Audio Virtual Cable)".to_string(),
+            "VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)".to_string(),
+            "VoiceMeeter Aux Input (VB-Audio VoiceMeeter AUX VAIO)".to_string(),
+            "VoiceMeeter VAIO3 Input (VB-Audio VoiceMeeter VAIO3)".to_string(),
+            "Line 1 (Virtual Audio Cable)".to_string(),
+        ];
+        let captures = vec![
+            "Microphone (SteelSeries Alias)".to_string(),
+            "CABLE Output (VB-Audio Virtual Cable)".to_string(),
+            "VoiceMeeter Output (VB-Audio VoiceMeeter VAIO)".to_string(),
+            "VoiceMeeter Aux Output (VB-Audio VoiceMeeter AUX VAIO)".to_string(),
+            "VoiceMeeter VAIO3 Output (VB-Audio VoiceMeeter VAIO3)".to_string(),
+            "Line 1 (Virtual Audio Cable)".to_string(),
+        ];
+        let pairs = match_virtual_cable_pairs(&renders, &captures);
+        assert_eq!(pairs.len(), 5);
+        assert_eq!(pairs[0].label, "CABLE");
+        assert_eq!(pairs[0].render_name, "CABLE Input (VB-Audio Virtual Cable)");
+        assert_eq!(pairs[0].capture_name, "CABLE Output (VB-Audio Virtual Cable)");
+        assert_eq!(pairs[1].label, "VoiceMeeter");
+        assert_eq!(pairs[2].label, "VoiceMeeter Aux");
+        assert_eq!(pairs[3].label, "VoiceMeeter VAIO3");
+        assert_eq!(pairs[4].label, "Line 1");
     }
 }

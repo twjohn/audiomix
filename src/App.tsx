@@ -84,6 +84,7 @@ export default function App() {
   const [devices, setDevices] = useState<AudioDeviceList>({
     inputs: [],
     outputs: [],
+    virtual_cables: [],
     engine_sample_rate: 48000,
     active_personal_output: null,
     active_stream_output: null,
@@ -647,6 +648,22 @@ export default function App() {
     }
   };
 
+  const handleToggleVirtualDspMode = async () => {
+    const next = !preset.virtual_dsp_mode;
+    try {
+      const updated = await mixerApi.setVirtualDspMode(next);
+      setPreset(updated);
+      await refreshDevicesAndSessions();
+      showToast(
+        next
+          ? "Sonar Virtual DSP Mode enabled — live 10-band EQ & effects active!"
+          : "Sonar Virtual DSP Mode disabled — restored direct physical output"
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
   const handleSetOutputDevice = async (bus: BusId, device: string | null) => {
     try {
       const updated = await mixerApi.setOutputDevice(bus, device);
@@ -998,9 +1015,14 @@ export default function App() {
           channel={activeChannel}
           channelIndex={selectedIndex}
           channelColor={resolveChannelColor(activeChannel.id, customColors)}
+          streamerMode={preset.streamer_mode}
           sampleRate={devices.engine_sample_rate}
           meterRef={meterRef}
           spectrumRef={spectrumRef}
+          onOpenRouter={() => {
+            void refreshDevicesAndSessions();
+            setRouterOpen(true);
+          }}
           onInputGainChange={handleInputGain}
           onDenoiseChange={handleDenoise}
           onGateChange={handleGate}
@@ -1032,6 +1054,7 @@ export default function App() {
           onSetAppHidden={(p, h) => void handleSetAppHidden(p, h)}
           onToggleShowTestGen={() => void handleToggleShowTestGen()}
           onSetDucking={(cfg) => void handleSetDucking(cfg)}
+          onToggleVirtualDspMode={() => void handleToggleVirtualDspMode()}
           onExportFullBackup={() => void handleExportFullBackup()}
           onImportFullBackup={(json) => void handleImportFullBackup(json)}
         />

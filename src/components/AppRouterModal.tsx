@@ -40,6 +40,7 @@ interface AppRouterModalProps {
   onSetAppHidden: (processName: string, hidden: boolean) => void;
   onToggleShowTestGen: () => void;
   onSetDucking: (cfg: DuckingConfig) => void;
+  onToggleVirtualDspMode: () => void;
   onExportFullBackup: () => void;
   onImportFullBackup: (json: string) => void;
 }
@@ -60,6 +61,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onSetAppHidden,
   onToggleShowTestGen,
   onSetDucking,
+  onToggleVirtualDspMode,
   onExportFullBackup,
   onImportFullBackup,
 }) => {
@@ -117,6 +119,99 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
         </div>
 
         <div className="modal-body">
+          {/* Sonar-Style Virtual DSP Mode (Live 10-Band EQ / Compressor / Bass / Width for Windows Apps) */}
+          <div
+            className="dsp-module-card"
+            style={{
+              gap: 8,
+              borderColor: preset.virtual_dsp_mode
+                ? "rgba(52, 211, 153, 0.55)"
+                : "var(--border-subtle)",
+            }}
+          >
+            <div className="dsp-module-header">
+              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <Waves size={13} color={preset.virtual_dsp_mode ? "#34d399" : "var(--accent-personal)"} />
+                Sonar Virtual DSP Mode (Live 10-Band EQ &amp; Effects on Windows Apps)
+              </span>
+              <button
+                className={`btn small ${preset.virtual_dsp_mode ? "active" : ""}`}
+                onClick={onToggleVirtualDspMode}
+                disabled={!preset.virtual_dsp_mode && devices.virtual_cables.length === 0}
+                title={
+                  devices.virtual_cables.length === 0 && !preset.virtual_dsp_mode
+                    ? "Install VB-Cable (or VoiceMeeter Potato) first, then click Refresh"
+                    : preset.virtual_dsp_mode
+                      ? "Disable Sonar Virtual DSP Mode and restore direct physical output"
+                      : "Automatically wire virtual audio cable(s) to AudioMix's live Rust DSP chain"
+                }
+              >
+                <Power size={10} />{" "}
+                {preset.virtual_dsp_mode
+                  ? "Sonar DSP: ON"
+                  : devices.virtual_cables.length > 0
+                    ? `Enable Sonar DSP (${devices.virtual_cables.length} Cable${devices.virtual_cables.length === 1 ? "" : "s"})`
+                    : "No Virtual Cables Detected"}
+              </button>
+            </div>
+
+            {devices.virtual_cables.length === 0 ? (
+              <div style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                Windows' built-in per-app mixer controls <b>Volume, Mute, Pan, ChatMix &amp; Ducking</b>,
+                but requires a virtual audio cable to intercept waveforms for <b>live 10-band EQ, Bass Boost,
+                Stereo Width &amp; Compression</b> (just like SteelSeries Sonar's virtual drivers).
+                <div
+                  style={{
+                    marginTop: 6,
+                    padding: "6px 8px",
+                    borderRadius: 6,
+                    background: "var(--bg-well)",
+                    border: "1px solid var(--border-subtle)",
+                    fontFamily: "Consolas, monospace",
+                    fontSize: 10.5,
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  • <b>Quick Live EQ (1 Cable):</b> Install free <b>VB-Cable</b> (vb-audio.com/Cable)<br />
+                  • <b>Full 4-Channel Sonar Mode:</b> Install <b>VB-Cable</b> + <code>winget install VB-Audio.Voicemeeter.Potato</code> (adds 3 more signed virtual cables — no need to open VoiceMeeter!)<br />
+                  • After installing, click <b>Refresh</b> above and toggle <b>Enable Sonar DSP</b>.
+                </div>
+              </div>
+            ) : (
+              <div style={{ fontSize: 11, color: "var(--text-secondary)", display: "flex", flexDirection: "column", gap: 5 }}>
+                <div>
+                  {preset.virtual_dsp_mode
+                    ? devices.virtual_cables.length === 1
+                      ? "Active (Shared Live DSP): Windows apps route through your virtual cable → live GAME 10-band EQ & DSP → physical speakers. Closing AudioMix restores your physical speakers automatically."
+                      : `Active (Multi-Channel Sonar Mode): ${Math.min(4, devices.virtual_cables.length)} channels process live independent 10-band EQs & DSP before mixing to your physical output.`
+                    : `Detected ${devices.virtual_cables.length} virtual cable pair${devices.virtual_cables.length === 1 ? "" : "s"} (${devices.virtual_cables.map((c) => c.label).join(", ")}). Click Enable Sonar DSP to wire live 10-band EQ automatically.`}
+                </div>
+                {preset.virtual_dsp_mode && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {APP_CHANNELS.map((chId, i) => {
+                      const sink = preset.channel_virtual_sinks?.[i];
+                      if (!sink) return null;
+                      return (
+                        <span
+                          key={chId}
+                          className="dsp-chip on"
+                          style={{
+                            fontSize: 10,
+                            padding: "2px 6px",
+                            color: CHANNEL_META[chId].color,
+                            borderColor: CHANNEL_META[chId].color,
+                          }}
+                        >
+                          {CHANNEL_META[chId].label} ⇄ {sink.split("(")[0].trim()}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Output Buses */}
           <div>
             <div className="dsp-module-header" style={{ marginBottom: 8 }}>

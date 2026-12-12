@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use audio_engine::create_mixer_engine_with_tap;
 use audio_engine::dsp::smoother::enable_ftz_daz;
 use audio_engine::graph::AudioBuffer;
-use audio_engine::policy_config::list_active_render_endpoints;
+use audio_engine::policy_config::{list_active_render_endpoints, VirtualCablePair};
 use audio_engine::protocol::{MeterFrame, MixerPreset, NUM_CHANNELS};
 use audio_engine::resample::AdaptiveInputConsumer;
 use audio_engine::EngineHandle;
@@ -29,6 +29,7 @@ pub struct AudioDeviceInfo {
 pub struct AudioDeviceList {
     pub inputs: Vec<AudioDeviceInfo>,
     pub outputs: Vec<AudioDeviceInfo>,
+    pub virtual_cables: Vec<VirtualCablePair>,
     pub engine_sample_rate: u32,
     pub active_personal_output: Option<String>,
     pub active_stream_output: Option<String>,

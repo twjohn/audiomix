@@ -16,7 +16,8 @@ use audio_engine::mic_endpoint::{
     set_windows_mic_mute_only, HardwareMicStatus,
 };
 use audio_engine::policy_config::{
-    list_active_render_endpoints, set_process_render_device, set_system_default_render_device,
+    is_virtual_audio_device_name, list_active_render_endpoints, match_virtual_cable_pairs,
+    set_process_render_device, set_system_default_render_device,
 };
 use audio_engine::protocol::{
     AppRouteEntry, BusId, ChannelEnhancerConfig, ChannelId, CompressorConfig, DenoiseConfig,
@@ -88,6 +89,13 @@ impl MixerRuntime {
         core::array::from_fn(|i| {
             if i == ChannelId::Mic.index() {
                 None
+            } else if self.preset.virtual_dsp_mode {
+                // In Sonar Virtual DSP Mode, route Windows apps to each channel's paired virtual cable sink
+                self.preset
+                    .channel_virtual_sinks
+                    .get(i)
+                    .and_then(|s| s.clone())
+                    .or_else(|| self.preset.channel_virtual_sinks[0].clone())
             } else if self.preset.link_output_devices {
                 self.preset
                     .personal_output_device
@@ -104,7 +112,18 @@ impl MixerRuntime {
     fn compute_session_targets(&self) -> ChannelSessionTargets {
         let any_solo = self.preset.channels.iter().any(|c| c.solo);
         let (game_cm, chat_cm) = chatmix_gains(self.preset.chatmix);
-        let master_lin = if self.preset.personal_master_mute {
+        let virt = self.preset.virtual_dsp_mode;
+        let dedicated_cable_count = if virt {
+            (0..4)
+                .filter(|&i| self.preset.channels[i].input_device.is_some())
+                .count()
+        } else {
+            0
+        };
+        // In Virtual DSP Mode, Master Bus runs live inside AudioMix's RT Rust engine so don't double-apply it on Windows sessions
+        let master_lin = if virt && dedicated_cable_count > 0 {
+            1.0
+        } else if self.preset.personal_master_mute {
             0.0
         } else {
             fader_to_linear(self.preset.personal_master_fader).min(1.0)
@@ -117,13 +136,28 @@ impl MixerRuntime {
 
         for ch in &self.preset.channels {
             let idx = ch.id.index();
+            // When this channel has its own dedicated virtual cable in multi-cable Sonar DSP Mode,
+            // keep Windows session volume at 1.0/unmuted so clean full-scale PCM feeds AudioMix's RT DSP chain!
+            if virt && idx < 4 && dedicated_cable_count >= 2 && ch.input_device.is_some() {
+                gains[idx] = 1.0;
+                mutes[idx] = false;
+                pans_l[idx] = 1.0;
+                pans_r[idx] = 1.0;
+                continue;
+            }
             let cm = match ch.id {
                 ChannelId::Game => game_cm,
                 ChannelId::Chat => chat_cm,
                 _ => 1.0,
             };
             let solo_blocked = any_solo && !ch.solo;
-            let muted = ch.personal_mute || self.preset.personal_master_mute || solo_blocked;
+            let muted = if virt && dedicated_cable_count == 1 {
+                // Single-cable shared DSP mode: per-channel mute/solo still isolates apps before the cable,
+                // while Master Mute runs inside AudioMix's RT engine.
+                ch.personal_mute || solo_blocked
+            } else {
+                ch.personal_mute || self.preset.personal_master_mute || solo_blocked
+            };
             // Clamp per-channel gain (fader * input_gain) to 0.0..=1.0 BEFORE applying ChatMix
             // and Master Bus so boosting a channel to +12 dB never prevents Master or ChatMix
             // from attenuating it smoothly across the full 0..100% range.
@@ -150,7 +184,11 @@ impl MixerRuntime {
             pans_l,
             pans_r,
             master_gain: master_lin,
-            master_mute: self.preset.personal_master_mute,
+            master_mute: if virt && dedicated_cable_count > 0 {
+                false
+            } else {
+                self.preset.personal_master_mute
+            },
         }
     }
 
@@ -211,10 +249,14 @@ fn get_mixer_state(state: State<'_, AppState>) -> MixerPreset {
 #[tauri::command]
 fn list_audio_devices(state: State<'_, AppState>) -> AudioDeviceList {
     let (inputs, outputs) = enumerate_devices();
+    let out_names: Vec<String> = outputs.iter().map(|d| d.name.clone()).collect();
+    let in_names: Vec<String> = inputs.iter().map(|d| d.name.clone()).collect();
+    let virtual_cables = match_virtual_cable_pairs(&out_names, &in_names);
     let rt = state.runtime.lock().unwrap();
     AudioDeviceList {
         inputs,
         outputs,
+        virtual_cables,
         engine_sample_rate: rt.stream_meta.sample_rate,
         active_personal_output: rt.stream_meta.active_personal_output.clone(),
         active_stream_output: rt.stream_meta.active_stream_output.clone(),
@@ -637,8 +679,18 @@ fn set_channel_output_device(
     if channel == ChannelId::Mic {
         return Err("Mic uses an input device rather than a playback output device.".to_string());
     }
-    let (updated, is_linked, routes, targets, ch_outputs) = {
+    let (updated, is_linked, is_virt, routes, targets, ch_outputs) = {
         let mut rt = state.runtime.lock().unwrap();
+        if rt.preset.virtual_dsp_mode {
+            if let Some(d) = device.as_deref() {
+                if is_virtual_audio_device_name(d) {
+                    return Err(
+                        "Cannot use a virtual audio cable as the physical output while Sonar Virtual DSP Mode is active (would cause an audio feedback loop)."
+                            .to_string(),
+                    );
+                }
+            }
+        }
         for ch in &rt.preset.channels {
             if would_create_feedback_loop(ch.input_device.as_deref(), &[device.as_deref()]) {
                 return Err(format!(
@@ -648,6 +700,7 @@ fn set_channel_output_device(
             }
         }
         let linked = rt.preset.link_output_devices;
+        let virt = rt.preset.virtual_dsp_mode;
         if linked {
             rt.preset.personal_output_device = device.clone();
             for ch_id in [ChannelId::Game, ChannelId::Chat, ChannelId::Media, ChannelId::Aux] {
@@ -663,14 +716,16 @@ fn set_channel_output_device(
         (
             rt.preset.clone(),
             linked,
+            virt,
             rt.routes.clone(),
             rt.compute_session_targets(),
             rt.channel_effective_outputs(),
         )
     };
 
-    // 1. When linked, switch Windows' actual system default playback endpoint so all apps switch immediately!
-    if is_linked {
+    // 1. In normal App-Mix mode when linked, switch Windows' system default playback endpoint.
+    //    In Sonar Virtual DSP Mode, keep Windows default on the virtual cable sink and switch AudioMix's live physical output!
+    if is_linked && !is_virt {
         if let Some(dev_name) = device.as_deref() {
             set_system_default_render_device(dev_name)?;
         }
@@ -756,9 +811,19 @@ fn set_output_device(
         let mut sys_def = false;
         match bus {
             BusId::Personal => {
+                if rt.preset.virtual_dsp_mode {
+                    if let Some(d) = device.as_deref() {
+                        if is_virtual_audio_device_name(d) {
+                            return Err(
+                                "Cannot set a virtual cable as Personal physical output while Sonar Virtual DSP Mode is active."
+                                    .to_string(),
+                            );
+                        }
+                    }
+                }
                 rt.preset.personal_output_device = device.clone();
                 if rt.preset.link_output_devices {
-                    sys_def = true;
+                    sys_def = !rt.preset.virtual_dsp_mode;
                     for ch_id in
                         [ChannelId::Game, ChannelId::Chat, ChannelId::Media, ChannelId::Aux]
                     {
@@ -809,6 +874,8 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         let existing_hidden = rt.preset.hidden_apps.clone();
         let show_test_gen = rt.preset.show_test_gen;
         let existing_ducking = rt.preset.ducking;
+        let existing_virt_mode = rt.preset.virtual_dsp_mode;
+        let existing_virt_sinks = rt.preset.channel_virtual_sinks.clone();
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -822,6 +889,8 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         rt.preset.hidden_apps = existing_hidden;
         rt.preset.show_test_gen = show_test_gen;
         rt.preset.ducking = existing_ducking;
+        rt.preset.virtual_dsp_mode = existing_virt_mode;
+        rt.preset.channel_virtual_sinks = existing_virt_sinks;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -893,6 +962,141 @@ fn set_app_hidden(
     let copy = rt.preset.clone();
     save_last_session(&copy);
     copy
+}
+
+#[tauri::command]
+fn set_virtual_dsp_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<MixerPreset, String> {
+    let (inputs, outputs) = enumerate_devices();
+    let out_names: Vec<String> = outputs.iter().map(|d| d.name.clone()).collect();
+    let in_names: Vec<String> = inputs.iter().map(|d| d.name.clone()).collect();
+    let pairs = match_virtual_cable_pairs(&out_names, &in_names);
+
+    if enabled {
+        if pairs.is_empty() {
+            return Err(
+                "No virtual audio cables detected. Install free VB-Cable (1-cable Shared Live EQ) or VoiceMeeter Potato + VB-Cable (full 4-channel Sonar Mode) and click Refresh."
+                    .to_string(),
+            );
+        }
+
+        // Guarantee physical Personal Master Output is a real speaker/headset (never a virtual cable!)
+        let first_physical = outputs
+            .iter()
+            .find(|d| !is_virtual_audio_device_name(&d.name))
+            .map(|d| d.name.clone())
+            .ok_or_else(|| "No physical playback output device found.".to_string())?;
+
+        let primary_sink = pairs[0].render_name.clone();
+        let (updated, routes, targets, ch_outputs) = {
+            let mut rt = state.runtime.lock().unwrap();
+            let chosen_physical = rt
+                .preset
+                .personal_output_device
+                .as_deref()
+                .filter(|d| !is_virtual_audio_device_name(d))
+                .map(|s| s.to_string())
+                .unwrap_or(first_physical);
+
+            rt.preset.personal_output_device = Some(chosen_physical.clone());
+            for ch_idx in 0..4 {
+                if rt.preset.channels[ch_idx]
+                    .output_device
+                    .as_deref()
+                    .map(is_virtual_audio_device_name)
+                    .unwrap_or(true)
+                {
+                    rt.preset.channels[ch_idx].output_device = Some(chosen_physical.clone());
+                }
+                rt.preset.channels[ch_idx].input_device = None;
+                rt.preset.channel_virtual_sinks[ch_idx] = None;
+            }
+
+            if pairs.len() == 1 {
+                // Single-Cable Shared Live DSP Mode: all Windows apps feed pairs[0] -> processed live by GAME DSP strip
+                rt.preset.channels[0].input_device = Some(pairs[0].capture_name.clone());
+                rt.preset.channel_virtual_sinks[0] = Some(pairs[0].render_name.clone());
+            } else {
+                // Multi-Cable Sonar Mode: map each available cable to Game / Chat / Media / Aux
+                for (i, pair) in pairs.iter().take(4).enumerate() {
+                    rt.preset.channels[i].input_device = Some(pair.capture_name.clone());
+                    rt.preset.channel_virtual_sinks[i] = Some(pair.render_name.clone());
+                }
+            }
+
+            rt.preset.virtual_dsp_mode = true;
+            save_last_session(&rt.preset);
+            (
+                rt.preset.clone(),
+                rt.routes.clone(),
+                rt.compute_session_targets(),
+                rt.channel_effective_outputs(),
+            )
+        };
+
+        // Route Windows default output to primary virtual cable sink & pin routed apps to their channel sinks
+        let _ = set_system_default_render_device(&primary_sink);
+        let sessions = enumerate_and_sync(&routes, Some(&targets));
+        {
+            let mut rt = state.runtime.lock().unwrap();
+            sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+        }
+        state.rebuild_audio();
+        let _ = app.emit("mixer://devices-changed", ());
+        refresh_tray_ui(&app, None);
+        Ok(updated)
+    } else {
+        let (updated, physical_dev, routes, targets, ch_outputs) = {
+            let mut rt = state.runtime.lock().unwrap();
+            rt.preset.virtual_dsp_mode = false;
+            rt.preset.channel_virtual_sinks = [None, None, None, None];
+            for ch_idx in 0..4 {
+                if rt.preset.channels[ch_idx]
+                    .input_device
+                    .as_deref()
+                    .map(is_virtual_audio_device_name)
+                    .unwrap_or(false)
+                {
+                    rt.preset.channels[ch_idx].input_device = None;
+                }
+            }
+            let phys = rt
+                .preset
+                .personal_output_device
+                .clone()
+                .filter(|d| !is_virtual_audio_device_name(d))
+                .or_else(|| {
+                    outputs
+                        .iter()
+                        .find(|d| !is_virtual_audio_device_name(&d.name))
+                        .map(|d| d.name.clone())
+                });
+            save_last_session(&rt.preset);
+            (
+                rt.preset.clone(),
+                phys,
+                rt.routes.clone(),
+                rt.compute_session_targets(),
+                rt.channel_effective_outputs(),
+            )
+        };
+
+        if let Some(dev) = physical_dev.as_deref() {
+            let _ = set_system_default_render_device(dev);
+        }
+        let sessions = enumerate_and_sync(&routes, Some(&targets));
+        {
+            let mut rt = state.runtime.lock().unwrap();
+            sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+        }
+        state.rebuild_audio();
+        let _ = app.emit("mixer://devices-changed", ());
+        refresh_tray_ui(&app, None);
+        Ok(updated)
+    }
 }
 
 #[tauri::command]
@@ -1573,7 +1777,9 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                         if default_changed_externally {
                             if let Some(new_def) = cur_default {
                                 let mut rt = state.runtime.lock().unwrap();
-                                if rt.preset.link_output_devices
+                                if !rt.preset.virtual_dsp_mode
+                                    && rt.preset.link_output_devices
+                                    && !is_virtual_audio_device_name(&new_def)
                                     && rt.preset.personal_output_device.as_deref()
                                         != Some(new_def.as_str())
                                 {
@@ -1960,8 +2166,13 @@ pub fn run() {
                                 rt.tray_dev_names.get(idx).cloned()
                             };
                             if let Some(dev_name) = chosen {
-                                let (routes, targets, ch_outputs) = {
+                                let (is_virt, routes, targets, ch_outputs) = {
                                     let mut rt = state.runtime.lock().unwrap();
+                                    if rt.preset.virtual_dsp_mode
+                                        && is_virtual_audio_device_name(&dev_name)
+                                    {
+                                        return;
+                                    }
                                     rt.preset.link_output_devices = true;
                                     rt.preset.personal_output_device = Some(dev_name.clone());
                                     for ch_id in [
@@ -1975,12 +2186,15 @@ pub fn run() {
                                     }
                                     save_last_session(&rt.preset);
                                     (
+                                        rt.preset.virtual_dsp_mode,
                                         rt.routes.clone(),
                                         rt.compute_session_targets(),
                                         rt.channel_effective_outputs(),
                                     )
                                 };
-                                let _ = set_system_default_render_device(&dev_name);
+                                if !is_virt {
+                                    let _ = set_system_default_render_device(&dev_name);
+                                }
                                 let sessions = enumerate_and_sync(&routes, Some(&targets));
                                 {
                                     let mut rt = state.runtime.lock().unwrap();
@@ -2018,6 +2232,16 @@ pub fn run() {
                         if let Some(state) = app.try_state::<AppState>() {
                             let p = state.runtime.lock().unwrap().preset.clone();
                             save_last_session(&p);
+                            // Restore physical speakers as Windows default so audio never goes silent after exiting AudioMix
+                            if p.virtual_dsp_mode {
+                                if let Some(phys) = p
+                                    .personal_output_device
+                                    .as_deref()
+                                    .filter(|d| !is_virtual_audio_device_name(d))
+                                {
+                                    let _ = set_system_default_render_device(phys);
+                                }
+                            }
                         }
                         app.exit(0);
                     }
@@ -2092,6 +2316,7 @@ pub fn run() {
             set_app_route,
             set_app_hidden,
             set_show_test_gen,
+            set_virtual_dsp_mode,
             set_selected_channel,
             set_channel_input_gain,
             set_channel_fader,

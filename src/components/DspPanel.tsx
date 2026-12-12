@@ -39,9 +39,11 @@ interface DspPanelProps {
   channel: ChannelState;
   channelIndex: number;
   channelColor?: { color: string; glow: string };
+  streamerMode: boolean;
   sampleRate: number;
   meterRef: React.MutableRefObject<MeterFrame>;
   spectrumRef: React.MutableRefObject<number[]>;
+  onOpenRouter: () => void;
   onInputGainChange: (db: number) => void;
   onDenoiseChange: (cfg: DenoiseConfig) => void;
   onGateChange: (cfg: GateConfig) => void;
@@ -65,9 +67,11 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   channel,
   channelIndex,
   channelColor,
+  streamerMode,
   sampleRate,
   meterRef,
   spectrumRef,
+  onOpenRouter,
   onInputGainChange,
   onDenoiseChange,
   onGateChange,
@@ -100,6 +104,11 @@ export const DspPanel: React.FC<DspPanelProps> = ({
 
   const meta = CHANNEL_META[channel.id];
   const accentColor = channelColor?.color ?? meta.color;
+  const isLiveDsp =
+    channel.test_signal !== "off" ||
+    (channel.id === "mic"
+      ? channel.input_device !== null && (!channel.personal_mute || streamerMode)
+      : channel.input_device !== null);
   const enhancer: ChannelEnhancerConfig = channel.enhancer ?? {
     deesser_enabled: false,
     deesser_amount: 0.45,
@@ -626,6 +635,31 @@ export const DspPanel: React.FC<DspPanelProps> = ({
               title="Toggle live real-time FFT spectrum analyzer overlay behind the 10-band EQ"
             >
               <Activity size={10} /> RTA
+            </button>
+            <button
+              className="btn small"
+              onClick={onOpenRouter}
+              style={
+                isLiveDsp
+                  ? {
+                      background: "rgba(52, 211, 153, 0.14)",
+                      borderColor: "rgba(52, 211, 153, 0.55)",
+                      color: "#34d399",
+                    }
+                  : {
+                      opacity: 0.78,
+                      color: "var(--text-muted)",
+                    }
+              }
+              title={
+                isLiveDsp
+                  ? `Live Rust DSP active on ${meta.label} — 10-band EQ, Compressor & Enhancers are processing real audio`
+                  : channel.id === "mic"
+                    ? "Enable MON or Streamer Mode to audition live Mic EQ/DSP"
+                    : "Volume/Pan/Ducking only — click to enable Sonar Virtual DSP Mode (via VB-Cable) for live 10-band EQ on playback apps"
+              }
+            >
+              {isLiveDsp ? "● LIVE DSP" : "○ VOL ONLY"}
             </button>
           </div>
 

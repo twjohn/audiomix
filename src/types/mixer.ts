@@ -119,6 +119,8 @@ export interface MixerPreset {
   hidden_apps: string[];
   show_test_gen: boolean;
   ducking: DuckingConfig;
+  virtual_dsp_mode: boolean;
+  channel_virtual_sinks: (string | null)[];
 }
 
 export interface ChannelMeter {
@@ -153,9 +155,16 @@ export interface AudioDeviceInfo {
   channels: number;
 }
 
+export interface VirtualCablePair {
+  label: string;
+  render_name: string;
+  capture_name: string;
+}
+
 export interface AudioDeviceList {
   inputs: AudioDeviceInfo[];
   outputs: AudioDeviceInfo[];
+  virtual_cables: VirtualCablePair[];
   engine_sample_rate: number;
   active_personal_output: string | null;
   active_stream_output: string | null;
