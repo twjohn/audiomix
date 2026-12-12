@@ -52,7 +52,7 @@ interface AppRouterModalProps {
 const APP_CHANNELS: ChannelId[] = ["game", "chat", "media", "aux"];
 
 const ADMIN_BOOT_TASK_CMD =
-  '$exe = "$env:USERPROFILE\\OneDrive\\Desktop\\AudioMix\\src-tauri\\target\\release\\audiomix.exe"; ' +
+  '$exe = "$env:USERPROFILE\\OneDrive\\Desktop\\AudioMix\\target\\release\\audiomix.exe"; ' +
   '$act = New-ScheduledTaskAction -Execute $exe -Argument "--minimized"; ' +
   '$trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; ' +
   '$set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); ' +
