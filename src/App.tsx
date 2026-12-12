@@ -79,6 +79,9 @@ const MasterLufsBadge: React.FC<{ meterRef: React.MutableRefObject<MeterFrame> }
 };
 
 export default function App() {
+  const isOverlayWindow =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("view") === "overlay";
   const [preset, setPreset] = useState<MixerPreset>(fallbackPreset);
   const [presets, setPresets] = useState<PresetSummary[]>([]);
   const [devices, setDevices] = useState<AudioDeviceList>({
@@ -116,8 +119,7 @@ export default function App() {
   const [customColors, setCustomColors] = useState<CustomColorConfig>(() =>
     loadCustomColors()
   );
-  const [miniMode, setMiniMode] = useState(false);
-  const [miniPinned, setMiniPinned] = useState(true);
+  const [miniPinned, setMiniPinned] = useState(false);
   const [compactFaders, setCompactFaders] = useState(() =>
     typeof window !== "undefined" ? window.innerHeight <= 800 : false
   );
@@ -206,15 +208,34 @@ export default function App() {
         showToast(`Loaded preset "${updated.name}"`);
       });
       unlistenMini = await mixerApi.subscribeMiniMode((payload) => {
-        setMiniMode(payload.enabled);
-        setMiniPinned(payload.pinned);
-        if (payload.enabled) {
-          void refreshDevicesAndSessions();
+        if (isOverlayWindow) {
+          setMiniPinned(payload.pinned);
+          if (payload.enabled) {
+            void mixerApi.getMixerState().then(setPreset);
+            void refreshDevicesAndSessions();
+          }
         }
       });
     })();
 
+    const onWindowFocus = () => {
+      void mixerApi.getMixerState().then(setPreset);
+      void refreshDevicesAndSessions();
+    };
+    const onStorageSync = () => {
+      const nextTheme = loadSavedTheme();
+      const nextColors = loadCustomColors();
+      setTheme(nextTheme);
+      applyTheme(nextTheme);
+      setCustomColors(nextColors);
+      applyCustomColors(nextColors);
+    };
+    window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("storage", onStorageSync);
+
     return () => {
+      window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("storage", onStorageSync);
       unlistenMeters?.();
       unlistenSpectrum?.();
       unlistenDevices?.();
@@ -223,7 +244,7 @@ export default function App() {
       unlistenPreset?.();
       unlistenMini?.();
     };
-  }, [refreshDevicesAndSessions, showToast]);
+  }, [isOverlayWindow, refreshDevicesAndSessions, showToast]);
 
   // Keep backend RT spectrum tap aligned with the selected channel strip
   useEffect(() => {
@@ -364,8 +385,7 @@ export default function App() {
     try {
       setRouterOpen(false);
       setSonarImportOpen(false);
-      await mixerApi.setMiniMode(true, miniPinned);
-      setMiniMode(true);
+      await mixerApi.setMiniMode(true, true);
     } catch (err) {
       showToast(String(err), true);
     }
@@ -374,7 +394,6 @@ export default function App() {
   const handleExitMiniMode = async () => {
     try {
       await mixerApi.setMiniMode(false, false);
-      setMiniMode(false);
     } catch (err) {
       showToast(String(err), true);
     }
@@ -816,7 +835,7 @@ export default function App() {
     }
   };
 
-  if (miniMode) {
+  if (isOverlayWindow) {
     return (
       <>
         <MiniConsole

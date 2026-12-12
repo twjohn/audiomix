@@ -42,7 +42,8 @@ use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
 };
 
 use crate::audio_host::{enumerate_devices, AudioDeviceList, AudioSupervisor, StreamMeta};
@@ -74,10 +75,8 @@ struct MixerRuntime {
     selected_channel: ChannelId,
     duck_media_gain: f32,
     duck_game_gain: f32,
-    is_mini_mode: bool,
     mini_pinned: bool,
     overlay_opened_at: Instant,
-    overlay_pos: Option<(i32, i32)>,
     sessions_dirty: bool,
     mic_vol_dirty: bool,
     preset_dirty: bool,
@@ -1323,13 +1322,14 @@ struct MiniModePayload {
     pinned: bool,
 }
 
-/// Apply native Windows 11 Game Bar HUD styling: frameless, skip taskbar, DWM rounded corners,
-/// and hardware-composited translucent glass (`WS_EX_LAYERED` ~92% alpha) while in Overlay Mode;
-/// restore full opaque bordered window cleanly when returning to the Full Console.
-fn apply_overlay_native_style(win: &tauri::WebviewWindow, overlay: bool) {
-    let _ = win.set_decorations(!overlay);
-    let _ = win.set_skip_taskbar(overlay);
+/// Apply native Windows 11 Game Bar HUD styling to the dedicated `"overlay"` window:
+/// frameless, rounded DWM corners, `WS_EX_TOOLWINDOW` (no taskbar/Alt+Tab clutter),
+/// `WS_EX_LAYERED` 92% hardware-composited translucency, and `HWND_TOPMOST` Z-order.
+fn apply_overlay_native_style(win: &tauri::WebviewWindow, promote_topmost: bool) {
+    let _ = win.set_decorations(false);
+    let _ = win.set_skip_taskbar(true);
     let _ = win.set_shadow(true);
+    let _ = win.set_always_on_top(true);
 
     #[cfg(windows)]
     if let Ok(hwnd_raw) = win.hwnd() {
@@ -1338,8 +1338,9 @@ fn apply_overlay_native_style(win: &tauri::WebviewWindow, overlay: bool) {
             DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE,
-            LWA_ALPHA, WS_EX_LAYERED,
+            GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+            GWL_EXSTYLE, HWND_TOPMOST, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_SHOWWINDOW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
         };
         unsafe {
             let hwnd = HWND(hwnd_raw.0);
@@ -1352,109 +1353,94 @@ fn apply_overlay_native_style(win: &tauri::WebviewWindow, overlay: bool) {
             );
 
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            if overlay {
-                let new_ex = ex | (WS_EX_LAYERED.0 as isize);
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex);
-                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 236, LWA_ALPHA);
-            } else if (ex & (WS_EX_LAYERED.0 as isize)) != 0 {
-                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
+            let desired = (ex | (WS_EX_LAYERED.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize))
+                & !(WS_EX_APPWINDOW.0 as isize);
+            if desired != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
+            }
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 236, LWA_ALPHA);
+
+            if promote_topmost {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                );
             }
         }
     }
 }
 
-fn apply_mini_mode_window(
-    app: &AppHandle,
-    state: &AppState,
-    enabled: bool,
-    pinned: bool,
-    center_if_unplaced: bool,
-) -> Result<(), String> {
-    let win = app
-        .get_webview_window("main")
-        .ok_or_else(|| "Main window unavailable".to_string())?;
-
-    if enabled {
-        let (was_mini, saved_pos) = {
-            let rt = state.runtime.lock().unwrap();
-            (rt.is_mini_mode, rt.overlay_pos)
-        };
-        if !was_mini {
-            capture_and_save_window_geometry(&win.as_ref().window());
-        }
-        {
-            let mut rt = state.runtime.lock().unwrap();
-            rt.is_mini_mode = true;
-            rt.mini_pinned = pinned;
-            rt.overlay_opened_at = Instant::now();
-            rt.sessions_dirty = true;
-        }
-        if win.is_maximized().unwrap_or(false) {
-            let _ = win.unmaximize();
-        }
-        apply_overlay_native_style(&win, true);
-        let _ = win.set_min_size(Some(LogicalSize::new(MINI_OVERLAY_MIN_W, MINI_OVERLAY_MIN_H)));
-        let _ = win.set_size(LogicalSize::new(MINI_OVERLAY_W, MINI_OVERLAY_H));
-        if let Some((ox, oy)) = saved_pos {
-            let _ = win.set_position(PhysicalPosition::new(ox, oy));
-        } else if center_if_unplaced {
-            let _ = win.center();
-        }
-        // Always stay on top of borderless games while visible; `mini_pinned` controls
-        // whether clicking back into your game auto-hides the HUD (Game Bar behavior) or keeps it pinned!
-        let _ = win.set_always_on_top(true);
-    } else {
-        {
-            let mut rt = state.runtime.lock().unwrap();
-            rt.is_mini_mode = false;
-            rt.mini_pinned = false;
-        }
-        apply_overlay_native_style(&win, false);
-        let _ = win.set_always_on_top(false);
-        let _ = win.set_min_size(Some(LogicalSize::new(1040.0_f64, 640.0_f64)));
-        if let Some(g) = load_window_geometry() {
-            let _ = win.set_size(PhysicalSize::new(g.width, g.height));
-            let _ = win.set_position(PhysicalPosition::new(g.x, g.y));
-            if g.maximized {
-                let _ = win.maximize();
-            }
-        } else {
-            let _ = win.set_size(LogicalSize::new(1280.0_f64, 760.0_f64));
-        }
+fn ensure_overlay_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window("overlay") {
+        return Ok(existing);
     }
+    let overlay = WebviewWindowBuilder::new(
+        app,
+        "overlay",
+        WebviewUrl::App("index.html?view=overlay".into()),
+    )
+    .title("AudioMix HUD")
+    .inner_size(MINI_OVERLAY_W, MINI_OVERLAY_H)
+    .min_inner_size(MINI_OVERLAY_MIN_W, MINI_OVERLAY_MIN_H)
+    .decorations(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .shadow(true)
+    .resizable(true)
+    .visible(false)
+    .center()
+    .build()
+    .map_err(|e| format!("Failed to create HUD overlay window: {e}"))?;
+    apply_overlay_native_style(&overlay, false);
+    Ok(overlay)
+}
+
+fn show_overlay_window(app: &AppHandle, state: &AppState, pinned: bool) -> Result<(), String> {
+    let overlay = ensure_overlay_window(app)?;
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.mini_pinned = pinned;
+        rt.overlay_opened_at = Instant::now();
+        rt.sessions_dirty = true;
+    }
+    let _ = overlay.emit(
+        "mixer://mini-mode",
+        MiniModePayload {
+            enabled: true,
+            pinned,
+        },
+    );
+    let _ = overlay.unminimize();
+    let _ = overlay.show();
+    apply_overlay_native_style(&overlay, true);
+    let _ = overlay.set_focus();
     Ok(())
 }
 
-/// Toggle the floating frameless Game Bar-style Quick-Mixer HUD from the global Windows hotkey.
+/// Toggle the dedicated frameless Game Bar-style Quick-Mixer HUD from the global Windows hotkey.
+/// Never touches or shrinks the main console window.
 fn toggle_quick_overlay(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(state) = handle.try_state::<AppState>() else {
             return;
         };
-        let Some(win) = handle.get_webview_window("main") else {
+        let Ok(overlay) = ensure_overlay_window(&handle) else {
             return;
         };
-        let visible = win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false);
-        let is_mini = state.runtime.lock().unwrap().is_mini_mode;
+        let visible =
+            overlay.is_visible().unwrap_or(false) && !overlay.is_minimized().unwrap_or(false);
 
-        if visible && is_mini {
-            // Already showing the HUD overlay -> dismiss cleanly back to tray
-            let _ = win.hide();
+        if visible {
+            let _ = overlay.hide();
         } else {
-            // Game Bar behavior: pop open unpinned (click outside / Esc / hotkey dismisses)
-            let _ = apply_mini_mode_window(&handle, &state, true, false, true);
-            let _ = handle.emit(
-                "mixer://mini-mode",
-                MiniModePayload {
-                    enabled: true,
-                    pinned: false,
-                },
-            );
-            let _ = win.unminimize();
-            let _ = win.show();
-            let _ = win.set_focus();
+            // Game Bar behavior: pop open unpinned (click back into game / Esc / hotkey dismisses)
+            let _ = show_overlay_window(&handle, &state, false);
         }
     });
 }
@@ -1466,23 +1452,35 @@ fn set_mini_mode(
     enabled: bool,
     always_on_top: Option<bool>,
 ) -> Result<(), String> {
-    apply_mini_mode_window(&app, &state, enabled, always_on_top.unwrap_or(true), true)
+    if enabled {
+        if let Some(main_win) = app.get_webview_window("main") {
+            capture_and_save_window_geometry(&main_win.as_ref().window());
+            let _ = main_win.hide();
+        }
+        show_overlay_window(&app, &state, always_on_top.unwrap_or(true))
+    } else {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.hide();
+        }
+        show_main_window(&app);
+        Ok(())
+    }
 }
 
 #[tauri::command]
 fn dismiss_mini_overlay(app: AppHandle) -> Result<(), String> {
-    let win = app
-        .get_webview_window("main")
-        .ok_or_else(|| "Main window unavailable".to_string())?;
-    let _ = win.hide();
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.hide();
+    }
     Ok(())
 }
 
 #[tauri::command]
 fn start_overlay_drag(app: AppHandle) -> Result<(), String> {
     let win = app
-        .get_webview_window("main")
-        .ok_or_else(|| "Main window unavailable".to_string())?;
+        .get_webview_window("overlay")
+        .or_else(|| app.get_webview_window("main"))
+        .ok_or_else(|| "Overlay window unavailable".to_string())?;
     win.start_dragging()
         .map_err(|e| format!("Failed to start drag: {e}"))
 }
@@ -1512,18 +1510,11 @@ fn set_always_on_top(
     state: State<'_, AppState>,
     pinned: bool,
 ) -> Result<(), String> {
-    let win = app
-        .get_webview_window("main")
-        .ok_or_else(|| "Main window unavailable".to_string())?;
-    let is_mini = {
-        let mut rt = state.runtime.lock().unwrap();
-        rt.mini_pinned = pinned;
-        rt.is_mini_mode
-    };
-    // In HUD overlay mode keep window on top of borderless games while visible;
-    // `mini_pinned` governs whether clicking outside keeps the widget pinned or auto-hides it.
-    win.set_always_on_top(if is_mini { true } else { pinned })
-        .map_err(|e| format!("Failed to update always-on-top: {e}"))
+    state.runtime.lock().unwrap().mini_pinned = pinned;
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.set_always_on_top(true);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2461,13 +2452,11 @@ fn refresh_tray_ui(app: &AppHandle, mic_muted_override: Option<bool>) {
 }
 
 fn capture_and_save_window_geometry(window: &tauri::Window) {
-    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+    if window.label() != "main" {
         return;
     }
-    if let Some(state) = window.app_handle().try_state::<AppState>() {
-        if state.runtime.lock().unwrap().is_mini_mode {
-            return;
-        }
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
     }
     let maximized = window.is_maximized().unwrap_or(false);
     if maximized {
@@ -2491,22 +2480,6 @@ fn capture_and_save_window_geometry(window: &tauri::Window) {
 
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
-        // If AudioMix was hidden after dismissing the Quick-Mixer Overlay, clicking the tray
-        // icon or desktop shortcut restores the full mixing console cleanly.
-        if !win.is_visible().unwrap_or(false) {
-            if let Some(state) = app.try_state::<AppState>() {
-                if state.runtime.lock().unwrap().is_mini_mode {
-                    let _ = apply_mini_mode_window(app, &state, false, false, false);
-                    let _ = app.emit(
-                        "mixer://mini-mode",
-                        MiniModePayload {
-                            enabled: false,
-                            pinned: false,
-                        },
-                    );
-                }
-            }
-        }
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
@@ -2546,10 +2519,8 @@ pub fn run() {
         selected_channel: ChannelId::Game,
         duck_media_gain: 1.0,
         duck_game_gain: 1.0,
-        is_mini_mode: false,
         mini_pinned: false,
         overlay_opened_at: Instant::now(),
-        overlay_pos: None,
         sessions_dirty: true,
         mic_vol_dirty: false,
         preset_dirty: false,
@@ -2580,6 +2551,11 @@ pub fn run() {
                     let _ = win.hide();
                 }
             }
+
+            // Pre-create the dedicated hidden frameless Game Bar HUD overlay window so
+            // `Ctrl+Alt+M` pops it open instantaneously on every single toggle without ever
+            // mutating the main window's decorations or size.
+            let _ = ensure_overlay_window(app.handle());
 
             // Determine initial hardware mic mute state and align physical Alias red-"X" LED
             let initial_mic_muted = if let Some(state) = app.try_state::<AppState>() {
@@ -2882,43 +2858,38 @@ pub fn run() {
             });
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            // Clicking window Close (X) saves window geometry and minimizes to system tray
-            WindowEvent::CloseRequested { api, .. } => {
-                capture_and_save_window_geometry(window);
-                api.prevent_close();
-                let _ = window.hide();
-            }
-            WindowEvent::Moved(pos) => {
-                if let Some(state) = window.app_handle().try_state::<AppState>() {
-                    let mut rt = state.runtime.lock().unwrap();
-                    if rt.is_mini_mode {
-                        rt.overlay_pos = Some((pos.x, pos.y));
-                    } else {
-                        drop(rt);
+        .on_window_event(|window, event| {
+            let is_overlay = window.label() == "overlay";
+            match event {
+                // Clicking window Close (X) saves main window geometry and hides to tray
+                WindowEvent::CloseRequested { api, .. } => {
+                    if !is_overlay {
+                        capture_and_save_window_geometry(window);
+                    }
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    if !is_overlay {
                         capture_and_save_window_geometry(window);
                     }
                 }
-            }
-            WindowEvent::Resized(_) => {
-                capture_and_save_window_geometry(window);
-            }
-            WindowEvent::Focused(false) => {
-                // Game Bar HUD behavior: when unpinned, clicking back into your game/app
-                // automatically dismisses the overlay cleanly to the tray!
-                if let Some(state) = window.app_handle().try_state::<AppState>() {
-                    let should_hide = {
-                        let rt = state.runtime.lock().unwrap();
-                        rt.is_mini_mode
-                            && !rt.mini_pinned
-                            && rt.overlay_opened_at.elapsed() >= Duration::from_millis(280)
-                    };
-                    if should_hide {
-                        let _ = window.hide();
+                WindowEvent::Focused(false) if is_overlay => {
+                    // Game Bar HUD behavior: when unpinned, clicking back into your game/app
+                    // automatically dismisses the overlay cleanly to the tray!
+                    if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        let should_hide = {
+                            let rt = state.runtime.lock().unwrap();
+                            !rt.mini_pinned
+                                && rt.overlay_opened_at.elapsed() >= Duration::from_millis(280)
+                        };
+                        if should_hide {
+                            let _ = window.hide();
+                        }
                     }
                 }
+                _ => {}
             }
-            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_mixer_state,
