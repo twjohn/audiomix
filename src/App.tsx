@@ -172,6 +172,7 @@ export default function App() {
     let unlistenSessions: (() => void) | null = null;
     let unlistenMicHw: (() => void) | null = null;
     let unlistenPreset: (() => void) | null = null;
+    let unlistenMini: (() => void) | null = null;
 
     (async () => {
       const [initialState, presetList, bootEnabled] = await Promise.all([
@@ -204,6 +205,13 @@ export default function App() {
         setPreset(updated);
         showToast(`Loaded preset "${updated.name}"`);
       });
+      unlistenMini = await mixerApi.subscribeMiniMode((enabled) => {
+        setMiniMode(enabled);
+        if (enabled) {
+          setMiniPinned(true);
+          void refreshDevicesAndSessions();
+        }
+      });
     })();
 
     return () => {
@@ -213,6 +221,7 @@ export default function App() {
       unlistenSessions?.();
       unlistenMicHw?.();
       unlistenPreset?.();
+      unlistenMini?.();
     };
   }, [refreshDevicesAndSessions, showToast]);
 
@@ -713,6 +722,28 @@ export default function App() {
     }
   };
 
+  const handleSetOverlayHotkey = async (hotkey: string) => {
+    try {
+      const updated = await mixerApi.setOverlayHotkey(hotkey);
+      setPreset(updated);
+      showToast(
+        hotkey === "None"
+          ? "Disabled Quick-Mixer global shortcut"
+          : `Quick-Mixer global shortcut set to ${hotkey}`
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleDismissMiniOverlay = async () => {
+    try {
+      await mixerApi.dismissMiniOverlay();
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
   const handleLaunchUsbipInstaller = async () => {
     try {
       const path = await mixerApi.launchUsbipInstaller();
@@ -790,11 +821,14 @@ export default function App() {
       <>
         <MiniConsole
           preset={preset}
+          sessions={sessions}
           outputDevices={devices.outputs}
           micHwStatus={micHwStatus}
+          customColors={customColors}
           pinned={miniPinned}
           meterRef={meterRef}
           onExitMiniMode={() => void handleExitMiniMode()}
+          onDismissOverlay={() => void handleDismissMiniOverlay()}
           onTogglePin={() => void handleToggleMiniPin()}
           onToggleMicMute={() => void handleMicHardwareMuteToggle(!micHwStatus.muted)}
           onToggleMasterMute={() =>
@@ -803,6 +837,10 @@ export default function App() {
           onToggleDucking={() => void handleToggleDucking()}
           onMasterFader={(f) => handleMasterFader("personal", f)}
           onChatMix={handleChatMix}
+          onChannelFader={(ch, f) => handleFaderChange(ch, "personal", f)}
+          onChannelMute={(ch, m) => handleMuteToggle(ch, "personal", m)}
+          onChannelSolo={(ch, s) => handleSoloToggle(ch, s)}
+          onAssignApp={(proc, ch) => void handleAssignApp(proc, ch)}
           onOutputDeviceChange={(dev) => void handleSetOutputDevice("personal", dev)}
         />
         {toast && (
@@ -1224,6 +1262,7 @@ export default function App() {
           onToggleNativeVirtualSpeakers={() =>
             void handleToggleNativeVirtualSpeakers()
           }
+          onSetOverlayHotkey={(hk) => void handleSetOverlayHotkey(hk)}
           onOpenUsbipDownload={() => void handleOpenUsbipDownload()}
           onLaunchUsbipInstaller={() => void handleLaunchUsbipInstaller()}
           onExportFullBackup={() => void handleExportFullBackup()}

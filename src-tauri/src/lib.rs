@@ -1,5 +1,6 @@
 mod audio_host;
 mod autostart;
+mod hotkey;
 mod presets;
 mod sonar_import;
 
@@ -48,6 +49,7 @@ use crate::audio_host::{enumerate_devices, AudioDeviceList, AudioSupervisor, Str
 use crate::autostart::{
     is_autostart_enabled, set_autostart_enabled, spawn_focus_listener, SingleInstanceGuard,
 };
+use crate::hotkey::GlobalHotkeyManager;
 use crate::presets::{
     delete_user_preset, list_all_presets, load_all_user_presets, load_last_session,
     load_preset_by_name, load_window_geometry, restore_user_presets, save_last_session,
@@ -218,6 +220,7 @@ struct AppState {
     meter_rx: Arc<Mutex<HeapCons<MeterFrame>>>,
     tap_rx: Arc<Mutex<HeapCons<[f32; 5]>>>,
     native_host: Arc<NativeVirtualAudioHost>,
+    hotkey_mgr: Mutex<Option<GlobalHotkeyManager>>,
 }
 
 impl AppState {
@@ -894,6 +897,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         let existing_virt_mode = rt.preset.virtual_dsp_mode;
         let existing_native_virt = rt.preset.native_virtual_speakers;
         let existing_virt_sinks = rt.preset.channel_virtual_sinks.clone();
+        let existing_hotkey = rt.preset.overlay_hotkey.clone();
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -910,6 +914,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         rt.preset.virtual_dsp_mode = existing_virt_mode;
         rt.preset.native_virtual_speakers = existing_native_virt;
         rt.preset.channel_virtual_sinks = existing_virt_sinks;
+        rt.preset.overlay_hotkey = existing_hotkey;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -1304,12 +1309,17 @@ fn set_show_test_gen(state: State<'_, AppState>, show: bool) -> MixerPreset {
     copy
 }
 
-#[tauri::command]
-fn set_mini_mode(
-    app: AppHandle,
-    state: State<'_, AppState>,
+const MINI_OVERLAY_W: f64 = 540.0;
+const MINI_OVERLAY_H: f64 = 520.0;
+const MINI_OVERLAY_MIN_W: f64 = 450.0;
+const MINI_OVERLAY_MIN_H: f64 = 380.0;
+
+fn apply_mini_mode_window(
+    app: &AppHandle,
+    state: &AppState,
     enabled: bool,
-    always_on_top: Option<bool>,
+    always_on_top: bool,
+    center_window: bool,
 ) -> Result<(), String> {
     let win = app
         .get_webview_window("main")
@@ -1320,13 +1330,20 @@ fn set_mini_mode(
         if !was_mini {
             capture_and_save_window_geometry(&win.as_ref().window());
         }
-        state.runtime.lock().unwrap().is_mini_mode = true;
+        {
+            let mut rt = state.runtime.lock().unwrap();
+            rt.is_mini_mode = true;
+            rt.sessions_dirty = true;
+        }
         if win.is_maximized().unwrap_or(false) {
             let _ = win.unmaximize();
         }
-        let _ = win.set_min_size(Some(LogicalSize::new(380.0_f64, 134.0_f64)));
-        let _ = win.set_size(LogicalSize::new(476.0_f64, 162.0_f64));
-        let _ = win.set_always_on_top(always_on_top.unwrap_or(true));
+        let _ = win.set_min_size(Some(LogicalSize::new(MINI_OVERLAY_MIN_W, MINI_OVERLAY_MIN_H)));
+        let _ = win.set_size(LogicalSize::new(MINI_OVERLAY_W, MINI_OVERLAY_H));
+        if center_window {
+            let _ = win.center();
+        }
+        let _ = win.set_always_on_top(always_on_top);
     } else {
         state.runtime.lock().unwrap().is_mini_mode = false;
         let _ = win.set_always_on_top(false);
@@ -1342,6 +1359,70 @@ fn set_mini_mode(
         }
     }
     Ok(())
+}
+
+/// Toggle the floating Quick-Mixer Mini Overlay from the global Windows hotkey.
+fn toggle_quick_overlay(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(state) = handle.try_state::<AppState>() else {
+            return;
+        };
+        let Some(win) = handle.get_webview_window("main") else {
+            return;
+        };
+        let visible = win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false);
+        let is_mini = state.runtime.lock().unwrap().is_mini_mode;
+
+        if visible && is_mini {
+            // Already showing the quick overlay -> dismiss cleanly back to tray
+            let _ = win.hide();
+        } else {
+            let _ = apply_mini_mode_window(&handle, &state, true, true, !is_mini);
+            let _ = handle.emit("mixer://mini-mode", true);
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    });
+}
+
+#[tauri::command]
+fn set_mini_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+    always_on_top: Option<bool>,
+) -> Result<(), String> {
+    apply_mini_mode_window(&app, &state, enabled, always_on_top.unwrap_or(true), false)
+}
+
+#[tauri::command]
+fn dismiss_mini_overlay(app: AppHandle) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window unavailable".to_string())?;
+    let _ = win.hide();
+    Ok(())
+}
+
+#[tauri::command]
+fn set_overlay_hotkey(
+    state: State<'_, AppState>,
+    hotkey: String,
+) -> Result<MixerPreset, String> {
+    let normalized = hotkey.trim().to_string();
+    {
+        let guard = state.hotkey_mgr.lock().unwrap();
+        if let Some(mgr) = guard.as_ref() {
+            mgr.update(&normalized)?;
+        }
+    }
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset.overlay_hotkey = normalized;
+    let copy = rt.preset.clone();
+    save_last_session(&copy);
+    Ok(copy)
 }
 
 #[tauri::command]
@@ -2318,6 +2399,16 @@ fn capture_and_save_window_geometry(window: &tauri::Window) {
 
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
+        // If AudioMix was hidden after dismissing the Quick-Mixer Overlay, clicking the tray
+        // icon or desktop shortcut restores the full mixing console cleanly.
+        if !win.is_visible().unwrap_or(false) {
+            if let Some(state) = app.try_state::<AppState>() {
+                if state.runtime.lock().unwrap().is_mini_mode {
+                    let _ = apply_mini_mode_window(app, &state, false, false, false);
+                    let _ = app.emit("mixer://mini-mode", false);
+                }
+            }
+        }
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
@@ -2335,6 +2426,7 @@ pub fn run() {
 
     let initial_preset = load_last_session();
     let auto_attach_native = initial_preset.native_virtual_speakers;
+    let initial_hotkey = initial_preset.overlay_hotkey.clone();
     let native_host = Arc::new(NativeVirtualAudioHost::new(USBIP_DEFAULT_PORT));
     let (supervisor, stream_meta, handle, meter_rx, tap_rx) =
         AudioSupervisor::spawn(&initial_preset, Arc::clone(&native_host));
@@ -2371,6 +2463,7 @@ pub fn run() {
             meter_rx,
             tap_rx,
             native_host,
+            hotkey_mgr: Mutex::new(None),
         })
         .setup(move |app| {
             // Restore remembered window size & position before showing (or hide if `--minimized`)
@@ -2652,6 +2745,13 @@ pub fn run() {
             }
 
             spawn_telemetry_and_session_worker(app.handle().clone());
+            let hotkey_app = app.handle().clone();
+            let mgr = GlobalHotkeyManager::spawn(&initial_hotkey, move || {
+                toggle_quick_overlay(&hotkey_app);
+            });
+            if let Some(state) = app.try_state::<AppState>() {
+                *state.hotkey_mgr.lock().unwrap() = Some(mgr);
+            }
             let focus_handle = app.handle().clone();
             spawn_focus_listener(move || {
                 show_main_window(&focus_handle);
@@ -2726,6 +2826,8 @@ pub fn run() {
             set_ducking,
             set_test_signal,
             set_mini_mode,
+            dismiss_mini_overlay,
+            set_overlay_hotkey,
             set_always_on_top,
             export_full_backup,
             import_full_backup,

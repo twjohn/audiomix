@@ -394,6 +394,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_overlay_hotkey() -> String {
+    "Ctrl+Alt+M".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppRouteEntry {
     pub process_name: String,
@@ -440,6 +444,9 @@ pub struct MixerPreset {
     /// Per-playback-channel virtual render sink name (Game/Chat/Media/Aux) when `virtual_dsp_mode` is active.
     #[serde(default)]
     pub channel_virtual_sinks: [Option<String>; 4],
+    /// Global Windows shortcut to pop open/hide the compact Quick-Mixer Overlay from any app (e.g. "Ctrl+Alt+M").
+    #[serde(default = "default_overlay_hotkey")]
+    pub overlay_hotkey: String,
 }
 
 impl Default for MixerPreset {
@@ -495,6 +502,7 @@ impl Default for MixerPreset {
             virtual_dsp_mode: false,
             native_virtual_speakers: false,
             channel_virtual_sinks: [None, None, None, None],
+            overlay_hotkey: default_overlay_hotkey(),
         }
     }
 }

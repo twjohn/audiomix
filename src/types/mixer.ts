@@ -122,6 +122,7 @@ export interface MixerPreset {
   virtual_dsp_mode: boolean;
   native_virtual_speakers: boolean;
   channel_virtual_sinks: (string | null)[];
+  overlay_hotkey: string;
 }
 
 export interface ChannelMeter {

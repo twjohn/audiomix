@@ -118,6 +118,7 @@ export function fallbackPreset(): MixerPreset {
     virtual_dsp_mode: false,
     native_virtual_speakers: false,
     channel_virtual_sinks: [null, null, null, null],
+    overlay_hotkey: "Ctrl+Alt+M",
   };
 }
 
@@ -272,6 +273,16 @@ export const mixerApi = {
   async setMiniMode(enabled: boolean, alwaysOnTop = true): Promise<void> {
     if (!isTauriRuntime()) return;
     return invoke("set_mini_mode", { enabled, alwaysOnTop });
+  },
+
+  async dismissMiniOverlay(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke("dismiss_mini_overlay");
+  },
+
+  async setOverlayHotkey(hotkey: string): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return { ...fallbackPreset(), overlay_hotkey: hotkey };
+    return invoke<MixerPreset>("set_overlay_hotkey", { hotkey });
   },
 
   async setAlwaysOnTop(pinned: boolean): Promise<void> {
@@ -498,5 +509,10 @@ export const mixerApi = {
   async subscribeSpectrum(cb: (bins: number[]) => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return listen<number[]>("mixer://spectrum", (e) => cb(e.payload));
+  },
+
+  async subscribeMiniMode(cb: (enabled: boolean) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<boolean>("mixer://mini-mode", (e) => cb(e.payload));
   },
 };

@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   Headphones,
+  Keyboard,
   Link2,
   Power,
   Radio,
@@ -48,6 +49,7 @@ interface AppRouterModalProps {
   onSetDucking: (cfg: DuckingConfig) => void;
   onToggleVirtualDspMode: () => void;
   onToggleNativeVirtualSpeakers: () => void;
+  onSetOverlayHotkey: (hotkey: string) => void;
   onOpenUsbipDownload: () => void;
   onLaunchUsbipInstaller: () => void;
   onExportFullBackup: () => void;
@@ -85,6 +87,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onSetDucking,
   onToggleVirtualDspMode,
   onToggleNativeVirtualSpeakers,
+  onSetOverlayHotkey,
   onOpenUsbipDownload,
   onLaunchUsbipInstaller,
   onExportFullBackup,
@@ -443,6 +446,33 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                 </button>
               </div>
             )}
+          </div>
+
+          {/* Global Quick-Mixer Overlay Hotkey (Win+G-style instant compact mixer) */}
+          <div className="dsp-module-card" style={{ gap: 6 }}>
+            <div className="dsp-module-header">
+              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <Keyboard size={13} color="var(--accent-personal)" />
+                Quick-Mixer Overlay Shortcut (Global Windows Hotkey)
+              </span>
+              <select
+                value={preset.overlay_hotkey || "None"}
+                onChange={(e) => onSetOverlayHotkey(e.target.value)}
+                style={{ width: 170, fontSize: 11 }}
+                title="Press this shortcut anywhere in Windows or games to pop open/hide the compact Mini Mixer Overlay"
+              >
+                <option value="Ctrl+Alt+M">Ctrl + Alt + M (Default)</option>
+                <option value="Win+Alt+A">Win + Alt + A</option>
+                <option value="Alt+Shift+M">Alt + Shift + M</option>
+                <option value="Ctrl+Shift+A">Ctrl + Shift + A</option>
+                <option value="Ctrl+Alt+A">Ctrl + Alt + A</option>
+                <option value="F9">F9</option>
+                <option value="None">Disabled</option>
+              </select>
+            </div>
+            <div style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.4 }}>
+              Press <b>{preset.overlay_hotkey && preset.overlay_hotkey !== "None" ? preset.overlay_hotkey : "your chosen shortcut"}</b> from any app or borderless game — even while AudioMix is in the system tray — to toggle a floating Quick-Mixer with all 5 channels, active apps, volume sliders, live VU meters, and 1-click mute. Press again or hit <b>Esc</b> to hide.
+            </div>
           </div>
 
           {/* Optional External Virtual Cable Fallback (only prominent if external cables are installed or active) */}
