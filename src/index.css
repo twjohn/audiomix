@@ -1561,47 +1561,313 @@ input[type="text"]:focus {
   cursor: pointer;
 }
 
-/* Compact Floating Mini-Mode / Game Bar-Style Translucent HUD Overlay Shell */
-.mini-shell {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  height: 100vh;
-  width: 100vw;
-  padding: 9px 11px;
-  background: linear-gradient(180deg, var(--bg-topbar-top) 0%, var(--bg-chassis) 100%);
-  border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+/* True Per-Pixel Transparent WebView2 Overlay Mode */
+html[data-overlay="true"],
+html[data-overlay="true"] body,
+html[data-overlay="true"] #root {
+  background: transparent !important;
   overflow: hidden;
 }
 
-.mini-header {
+@keyframes hudFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Full-Monitor Xbox Game Bar-Style Translucent HUD Scrim (Unpinned) */
+.hud-backdrop {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  background: rgba(4, 7, 13, 0.28);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 20px 24px 16px;
+  gap: 18px;
+  animation: hudFadeIn 0.13s ease-out;
+  color: #f8fafc;
+}
+
+.hud-pinned-root {
+  width: 100vw;
+  height: 100vh;
+  padding: 2px;
+  background: transparent;
+  color: #f8fafc;
+}
+
+/* Top-Center Floating Game Bar Command Pill */
+.hud-topbar-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 14px;
+  background: rgba(9, 13, 22, calc(var(--hud-alpha, 0.48) + 0.08));
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+.hud-topbar-divider {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.hud-stage {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 8px;
+  pointer-events: none;
+}
+
+/* Floating Frosted-Glass Audio Mixer Widget (Controls stay 100% crisp & opaque) */
+.hud-widget {
+  pointer-events: auto;
+  width: min(510px, 92vw);
+  max-height: min(500px, 78vh);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(9, 13, 22, var(--hud-alpha, 0.48));
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.hud-widget.pinned-fill {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+}
+
+.hud-widget-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   flex-shrink: 0;
-  cursor: grab;
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--border-subtle);
 }
 
-.mini-header:active {
+.hud-widget-header.draggable {
+  cursor: grab;
+}
+
+.hud-widget-header.draggable:active {
   cursor: grabbing;
 }
 
-.mini-preset-tag {
+.hud-title {
+  font-weight: 800;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: #f8fafc;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+}
+
+.hud-chip {
   font-size: 10px;
-  color: var(--text-muted);
-  background: var(--bg-well);
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
+  color: #cbd5e1;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
   padding: 1px 6px;
-  max-width: 106px;
+  max-width: 116px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.hud-opacity-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #cbd5e1;
+}
+
+.hud-opacity-control input[type="range"] {
+  width: 48px;
+  height: 10px;
+  margin: 0;
+  accent-color: #38bdf8;
+  cursor: ew-resize;
+}
+
+.hud-btn {
+  background: rgba(15, 23, 42, 0.62) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  color: #f1f5f9 !important;
+}
+
+.hud-btn:hover {
+  background: rgba(30, 41, 59, 0.82) !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
+}
+
+.hud-btn.active {
+  background: rgba(56, 189, 248, 0.24) !important;
+  border-color: rgba(56, 189, 248, 0.65) !important;
+  color: #e0f2fe !important;
+}
+
+.hud-select {
+  background: rgba(15, 23, 42, 0.68) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  color: #f8fafc !important;
+}
+
+.hud-lufs {
+  background: rgba(15, 23, 42, 0.62) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  font-size: 9.5px;
+}
+
+.hud-ch-card {
+  display: flex;
+  align-items: stretch;
+  border-radius: 9px;
+  background: rgba(12, 18, 30, calc(var(--hud-alpha, 0.48) * 0.92));
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.hud-ch-card .mini-ch-name {
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
+}
+
+.hud-empty-text {
+  font-size: 9.5px;
+  color: rgba(203, 213, 225, 0.65);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-app-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 7px;
+  border-radius: 99px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #f8fafc;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hud-db {
+  font-family: "Consolas", monospace;
+  font-size: 10px;
+  font-weight: 700;
+  color: #f1f5f9;
+  min-width: 44px;
+  text-align: right;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+
+.hud-led {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #e2e8f0;
+}
+
+.hud-track {
+  background: rgba(6, 10, 18, 0.75) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+.hud-unassigned-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(12, 18, 30, calc(var(--hud-alpha, 0.48) * 0.85));
+  border: 1px dashed rgba(255, 255, 255, 0.18);
+  flex-shrink: 0;
+}
+
+.hud-unassigned-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 10px;
+  color: #f8fafc;
+}
+
+.hud-footer-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+.hud-slider-box {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(12, 18, 30, calc(var(--hud-alpha, 0.48) * 0.92));
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.hud-slider-box .param-label span:last-child {
+  color: #f8fafc;
+}
+
+.hud-slider-box input[type="range"] {
+  width: 100%;
+  height: 12px;
+  margin: 0;
+  accent-color: #38bdf8;
+}
+
+.hud-dismiss-hint {
+  font-size: 10.5px;
+  color: rgba(226, 232, 240, 0.82);
+  background: rgba(9, 13, 22, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 99px;
+  padding: 4px 12px;
+  backdrop-filter: blur(12px);
+  pointer-events: none;
+  flex-shrink: 0;
 }
 
 .mini-hotkey-badge {

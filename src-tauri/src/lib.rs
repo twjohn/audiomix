@@ -1311,10 +1311,8 @@ fn set_show_test_gen(state: State<'_, AppState>, show: bool) -> MixerPreset {
     copy
 }
 
-const MINI_OVERLAY_W: f64 = 520.0;
-const MINI_OVERLAY_H: f64 = 490.0;
-const MINI_OVERLAY_MIN_W: f64 = 440.0;
-const MINI_OVERLAY_MIN_H: f64 = 360.0;
+const PINNED_WIDGET_W: f64 = 500.0;
+const PINNED_WIDGET_H: f64 = 480.0;
 
 #[derive(Debug, Clone, serde::Serialize)]
 struct MiniModePayload {
@@ -1322,44 +1320,63 @@ struct MiniModePayload {
     pinned: bool,
 }
 
-/// Apply native Windows 11 Game Bar HUD styling to the dedicated `"overlay"` window:
-/// frameless, rounded DWM corners, `WS_EX_TOOLWINDOW` (no taskbar/Alt+Tab clutter),
-/// `WS_EX_LAYERED` 92% hardware-composited translucency, and `HWND_TOPMOST` Z-order.
+/// Return `(x, y, width, height)` in physical pixels of the monitor currently containing the cursor.
+#[cfg(windows)]
+fn active_monitor_rect() -> Option<(i32, i32, u32, u32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    unsafe {
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut info).as_bool() {
+            let r = info.rcMonitor;
+            let w = (r.right - r.left).max(640) as u32;
+            let h = (r.bottom - r.top).max(480) as u32;
+            return Some((r.left, r.top, w, h));
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn active_monitor_rect() -> Option<(i32, i32, u32, u32)> {
+    None
+}
+
+/// Apply native Windows Game Bar HUD window flags to the dedicated per-pixel-transparent
+/// `"overlay"` window (`WS_EX_TOOLWINDOW`, no taskbar/Alt+Tab clutter, `HWND_TOPMOST`).
+/// Note: deliberately does NOT set `WS_EX_LAYERED` so DirectComposition per-pixel alpha
+/// keeps text, sliders, and VU meters 100% sharp over semi-transparent frosted glass!
 fn apply_overlay_native_style(win: &tauri::WebviewWindow, promote_topmost: bool) {
     let _ = win.set_decorations(false);
     let _ = win.set_skip_taskbar(true);
-    let _ = win.set_shadow(true);
+    let _ = win.set_shadow(false);
     let _ = win.set_always_on_top(true);
 
     #[cfg(windows)]
     if let Ok(hwnd_raw) = win.hwnd() {
-        use windows::Win32::Foundation::{COLORREF, HWND};
-        use windows::Win32::Graphics::Dwm::{
-            DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-        };
+        use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-            GWL_EXSTYLE, HWND_TOPMOST, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_SHOWWINDOW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
+            SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, WS_EX_APPWINDOW,
+            WS_EX_TOOLWINDOW,
         };
         unsafe {
             let hwnd = HWND(hwnd_raw.0);
-            let corner = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&corner as *const _) as *const core::ffi::c_void,
-                core::mem::size_of_val(&corner) as u32,
-            );
-
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let desired = (ex | (WS_EX_LAYERED.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize))
-                & !(WS_EX_APPWINDOW.0 as isize);
+            let desired = (ex | (WS_EX_TOOLWINDOW.0 as isize)) & !(WS_EX_APPWINDOW.0 as isize);
             if desired != ex {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
             }
-            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 236, LWA_ALPHA);
-
             if promote_topmost {
                 let _ = SetWindowPos(
                     hwnd,
@@ -1375,6 +1392,30 @@ fn apply_overlay_native_style(win: &tauri::WebviewWindow, promote_topmost: bool)
     }
 }
 
+fn layout_overlay_bounds(win: &tauri::WebviewWindow, pinned: bool) {
+    if pinned {
+        // Compact floating translucent widget (stays over game while playing)
+        let _ = win.set_size(tauri::LogicalSize::new(PINNED_WIDGET_W, PINNED_WIDGET_H));
+        if let Some((mx, my, mw, _mh)) = active_monitor_rect() {
+            let scale = win.scale_factor().unwrap_or(1.0);
+            let pw = (PINNED_WIDGET_W * scale) as i32;
+            let margin = (24.0 * scale) as i32;
+            let px = mx + (mw as i32 - pw - margin).max(margin);
+            let py = my + margin;
+            let _ = win.set_position(PhysicalPosition::new(px, py));
+        } else {
+            let _ = win.center();
+        }
+    } else if let Some((mx, my, mw, mh)) = active_monitor_rect() {
+        // Full-monitor transparent Game Bar HUD scrim over active game monitor
+        let _ = win.set_position(PhysicalPosition::new(mx, my));
+        let _ = win.set_size(PhysicalSize::new(mw, mh));
+    } else {
+        let _ = win.set_size(tauri::LogicalSize::new(1280.0, 720.0));
+        let _ = win.center();
+    }
+}
+
 fn ensure_overlay_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window("overlay") {
         return Ok(existing);
@@ -1385,15 +1426,14 @@ fn ensure_overlay_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String
         WebviewUrl::App("index.html?view=overlay".into()),
     )
     .title("AudioMix HUD")
-    .inner_size(MINI_OVERLAY_W, MINI_OVERLAY_H)
-    .min_inner_size(MINI_OVERLAY_MIN_W, MINI_OVERLAY_MIN_H)
+    .inner_size(PINNED_WIDGET_W, PINNED_WIDGET_H)
+    .transparent(true)
     .decorations(false)
     .skip_taskbar(true)
     .always_on_top(true)
-    .shadow(true)
-    .resizable(true)
+    .shadow(false)
+    .resizable(false)
     .visible(false)
-    .center()
     .build()
     .map_err(|e| format!("Failed to create HUD overlay window: {e}"))?;
     apply_overlay_native_style(&overlay, false);
@@ -1408,6 +1448,7 @@ fn show_overlay_window(app: &AppHandle, state: &AppState, pinned: bool) -> Resul
         rt.overlay_opened_at = Instant::now();
         rt.sessions_dirty = true;
     }
+    layout_overlay_bounds(&overlay, pinned);
     let _ = overlay.emit(
         "mixer://mini-mode",
         MiniModePayload {
@@ -1422,7 +1463,7 @@ fn show_overlay_window(app: &AppHandle, state: &AppState, pinned: bool) -> Resul
     Ok(())
 }
 
-/// Toggle the dedicated frameless Game Bar-style Quick-Mixer HUD from the global Windows hotkey.
+/// Toggle the dedicated per-pixel-transparent Game Bar HUD from the global Windows hotkey.
 /// Never touches or shrinks the main console window.
 fn toggle_quick_overlay(app: &AppHandle) {
     let handle = app.clone();
@@ -1439,7 +1480,7 @@ fn toggle_quick_overlay(app: &AppHandle) {
         if visible {
             let _ = overlay.hide();
         } else {
-            // Game Bar behavior: pop open unpinned (click back into game / Esc / hotkey dismisses)
+            // Game Bar HUD mode: full-monitor translucent scrim + floating frosted widgets
             let _ = show_overlay_window(&handle, &state, false);
         }
     });
@@ -1510,9 +1551,14 @@ fn set_always_on_top(
     state: State<'_, AppState>,
     pinned: bool,
 ) -> Result<(), String> {
-    state.runtime.lock().unwrap().mini_pinned = pinned;
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.mini_pinned = pinned;
+        rt.overlay_opened_at = Instant::now();
+    }
     if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.set_always_on_top(true);
+        layout_overlay_bounds(&overlay, pinned);
+        apply_overlay_native_style(&overlay, true);
     }
     Ok(())
 }

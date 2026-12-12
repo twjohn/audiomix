@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   AudioLines,
+  Eye,
   GripHorizontal,
   Headphones,
   Keyboard,
@@ -60,6 +61,21 @@ const ROUTE_TARGETS: { id: ChannelId; short: string }[] = [
   { id: "aux", short: "A" },
 ];
 
+const HUD_OPACITY_KEY = "audiomix-hud-bg-opacity";
+
+function loadHudOpacity(): number {
+  try {
+    const raw = window.localStorage.getItem(HUD_OPACITY_KEY);
+    if (raw) {
+      const n = parseFloat(raw);
+      if (Number.isFinite(n) && n >= 0.2 && n <= 0.9) return n;
+    }
+  } catch {
+    // ignore
+  }
+  return 0.48;
+}
+
 export const MiniConsole: React.FC<MiniConsoleProps> = ({
   preset,
   sessions,
@@ -88,6 +104,7 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
     duckingActive: false,
     duckingDb: 0,
   });
+  const [bgAlpha, setBgAlpha] = useState<number>(() => loadHudOpacity());
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -101,7 +118,7 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
     return () => window.clearInterval(id);
   }, [meterRef]);
 
-  // Press Escape to dismiss the quick overlay straight back to the system tray
+  // Press Escape to dismiss the Game Bar HUD straight back into your game
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -113,16 +130,26 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onDismissOverlay]);
 
+  const handleAlphaChange = (val: number) => {
+    const clamped = Math.max(0.2, Math.min(0.9, val));
+    setBgAlpha(clamped);
+    try {
+      window.localStorage.setItem(HUD_OPACITY_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+  };
+
   const lufsColor =
     live.lufs <= -69.5
-      ? "var(--text-muted)"
+      ? "rgba(203, 213, 225, 0.72)"
       : live.lufs > -9
-        ? "#f43f5e"
+        ? "#fb7185"
         : live.lufs > -12
           ? "#fbbf24"
           : live.lufs >= -20
             ? "#34d399"
-            : "var(--text-secondary)";
+            : "#e2e8f0";
 
   const chatPct = Math.round(((preset.chatmix + 1) / 2) * 100);
   const gamePct = 100 - chatPct;
@@ -139,80 +166,94 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
       ? preset.overlay_hotkey
       : null;
 
-  return (
-    <div className="mini-shell">
-      {/* Frameless Draggable HUD Header Bar */}
+  const hudStyle = { "--hud-alpha": bgAlpha } as React.CSSProperties;
+
+  const mixerWidget = (
+    <div
+      className={`hud-widget ${pinned ? "pinned-fill" : ""}`}
+      style={hudStyle}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {/* Widget Header (Draggable when pinned over game) */}
       <div
-        className="mini-header"
-        data-tauri-drag-region
+        className={`hud-widget-header ${pinned ? "draggable" : ""}`}
+        data-tauri-drag-region={pinned ? true : undefined}
         onMouseDown={(e) => {
-          if (e.button === 0 && !(e.target as HTMLElement).closest("button")) {
+          if (
+            pinned &&
+            e.button === 0 &&
+            !(e.target as HTMLElement).closest("button, input, select")
+          ) {
             onStartDrag();
           }
         }}
-        title="Drag to reposition overlay anywhere on screen"
+        title={pinned ? "Drag to reposition pinned widget anywhere over your game" : undefined}
       >
-        <div
-          style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}
-          data-tauri-drag-region
-        >
-          <GripHorizontal size={12} color="var(--text-muted)" style={{ flexShrink: 0 }} />
-          <div className="brand-mark" style={{ width: 20, height: 20, borderRadius: 5 }}>
-            <SlidersHorizontal size={11} color="#ffffff" />
+        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+          {pinned && (
+            <GripHorizontal size={12} color="rgba(203, 213, 225, 0.7)" style={{ flexShrink: 0 }} />
+          )}
+          <div className="brand-mark" style={{ width: 19, height: 19, borderRadius: 5 }}>
+            <SlidersHorizontal size={10} color="#ffffff" />
           </div>
-          <span style={{ fontWeight: 700, fontSize: 11.5, letterSpacing: "0.06em" }}>
-            AUDIOMIX
-          </span>
-          <span className="mini-preset-tag" title={`Active preset: ${preset.name}`}>
+          <span className="hud-title">AUDIO MIXER</span>
+          <span className="hud-chip" title={`Active preset: ${preset.name}`}>
             {preset.name}
           </span>
-          {hotkeyLabel && (
-            <span
-              className="mini-hotkey-badge"
-              title={`Press ${hotkeyLabel} anywhere to toggle this HUD · Esc or click outside to hide`}
-            >
-              <Keyboard size={9} /> {hotkeyLabel}
-            </span>
-          )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-          <span
-            className="lufs-badge"
-            style={{ color: lufsColor, fontSize: 9.5 }}
-            title="Master Short-Term Loudness (ITU-R BS.1770-4)"
+        <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+          <label
+            className="hud-opacity-control"
+            title={`HUD Background Opacity: ${Math.round(bgAlpha * 100)}% (controls stay 100% sharp)`}
           >
-            {formatLufs(live.lufs)}
-          </span>
-          <button
-            className={`btn small ${pinned ? "active" : ""}`}
-            onClick={onTogglePin}
-            title={
-              pinned
-                ? "Pinned over game (click to unpin and auto-hide when clicking back into your game)"
-                : "Auto-hides when you click outside (click to pin HUD over your game like Game Bar)"
-            }
-          >
-            {pinned ? <Pin size={11} /> : <PinOff size={11} />}
-          </button>
-          <button
-            className="btn small"
-            onClick={onExitMiniMode}
-            title="Expand back to full mixing console"
-          >
-            <Maximize2 size={11} /> Full
-          </button>
-          <button
-            className="btn small"
-            onClick={onDismissOverlay}
-            title="Hide overlay to system tray (Esc)"
-          >
-            <X size={11} />
-          </button>
+            <Eye size={10} />
+            <input
+              type="range"
+              min={0.2}
+              max={0.88}
+              step={0.02}
+              value={bgAlpha}
+              onChange={(e) => handleAlphaChange(parseFloat(e.target.value))}
+            />
+          </label>
+
+          {pinned && (
+            <>
+              <span
+                className="lufs-badge hud-lufs"
+                style={{ color: lufsColor }}
+                title="Master Short-Term Loudness (ITU-R BS.1770-4)"
+              >
+                {formatLufs(live.lufs)}
+              </span>
+              <button
+                className="btn small hud-btn active"
+                onClick={onTogglePin}
+                title="Unpin widget (returns to full Game Bar overlay)"
+              >
+                <Pin size={10} />
+              </button>
+              <button
+                className="btn small hud-btn"
+                onClick={onExitMiniMode}
+                title="Expand to full mixing console"
+              >
+                <Maximize2 size={10} />
+              </button>
+              <button
+                className="btn small hud-btn"
+                onClick={onDismissOverlay}
+                title="Hide overlay (Esc)"
+              >
+                <X size={10} />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Scrollable 5-Channel Quick Mixer Deck (Channels + Routed Apps + Volume + Live VU + Mute/Solo) */}
+      {/* 5 Channel Frosted-Glass Strips (Channels + Active Apps + Volume + Live VU + Mute/Solo) */}
       <div className="mini-channels-list">
         {preset.channels.map((ch, idx) => {
           const meta = CHANNEL_META[ch.id];
@@ -224,12 +265,11 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
           return (
             <div
               key={ch.id}
-              className="mini-ch-card"
+              className="hud-ch-card"
               style={{ "--ch-color": chColor } as React.CSSProperties}
             >
               <div className="mini-ch-accent" />
               <div className="mini-ch-body">
-                {/* Top Line: Channel Name + Routed Apps + dB + Mute/Solo */}
                 <div className="mini-ch-top">
                   <div className="mini-ch-title-apps">
                     <span className="mini-ch-name" style={{ color: chColor }}>
@@ -237,14 +277,14 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
                     </span>
                     <div className="mini-ch-apps">
                       {chApps.length === 0 ? (
-                        <span className="mini-ch-empty">
-                          {isMic ? micHwStatus.device_name.slice(0, 26) : "No apps"}
+                        <span className="hud-empty-text">
+                          {isMic ? micHwStatus.device_name.slice(0, 26) : "No active apps"}
                         </span>
                       ) : (
                         chApps.map((app) => (
                           <span
                             key={`${app.process_name}-${app.kind}`}
-                            className="mini-app-chip"
+                            className="hud-app-chip"
                             title={
                               app.kind === "playback"
                                 ? `${app.display_name} (${app.process_name})`
@@ -253,7 +293,7 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
                           >
                             <span
                               className="mini-app-dot"
-                              style={{ background: app.is_active ? chColor : "var(--text-muted)" }}
+                              style={{ background: app.is_active ? chColor : "#64748b" }}
                             />
                             <span className="mini-app-label">{app.display_name}</span>
                             {app.kind === "playback" && (
@@ -272,11 +312,11 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
                   </div>
 
                   <div className="mini-ch-actions">
-                    <span className="mini-ch-db">{dbText}</span>
+                    <span className="hud-db">{dbText}</span>
                     {isMic ? (
                       <>
                         <button
-                          className={`led-btn mini-led ${micHwStatus.muted ? "muted" : ""}`}
+                          className={`led-btn mini-led hud-led ${micHwStatus.muted ? "muted" : ""}`}
                           onClick={onToggleMicMute}
                           title={`Toggle hardware mute on ${micHwStatus.device_name}`}
                         >
@@ -284,7 +324,7 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
                           {micHwStatus.muted ? "MUTED" : "MIC"}
                         </button>
                         <button
-                          className={`led-btn mini-led ${!ch.personal_mute ? "active" : ""}`}
+                          className={`led-btn mini-led hud-led ${!ch.personal_mute ? "active" : ""}`}
                           onClick={() => onChannelMute("mic", !ch.personal_mute)}
                           title="Toggle live mic headphone monitoring (MON)"
                         >
@@ -294,7 +334,7 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
                     ) : (
                       <>
                         <button
-                          className={`led-btn mini-led ${ch.personal_mute ? "muted" : ""}`}
+                          className={`led-btn mini-led hud-led ${ch.personal_mute ? "muted" : ""}`}
                           onClick={() => onChannelMute(ch.id, !ch.personal_mute)}
                           title={`Mute / unmute ${meta.label}`}
                         >
@@ -302,7 +342,7 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
                           {ch.personal_mute ? "MUTED" : "MUTE"}
                         </button>
                         <button
-                          className={`led-btn mini-led ${ch.solo ? "solo" : ""}`}
+                          className={`led-btn mini-led hud-led ${ch.solo ? "solo" : ""}`}
                           onClick={() => onChannelSolo(ch.id, !ch.solo)}
                           title={`Solo ${meta.label}`}
                         >
@@ -313,10 +353,9 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
                   </div>
                 </div>
 
-                {/* Bottom Line: Full-Width Horizontal Fader + Compact Live Stereo VU */}
                 <div className="mini-ch-fader-row">
                   <div className="horizontal-fader-wrap" style={{ height: 18 }}>
-                    <div className="h-fader-track-bg" />
+                    <div className="h-fader-track-bg hud-track" />
                     <div className="h-fader-unity-mark" title="0 dB Unity" />
                     <input
                       type="range"
@@ -341,7 +380,7 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
                       title={`${meta.label} volume · Scroll to fine-tune · Double-click for 0.0 dB`}
                     />
                   </div>
-                  <div style={{ width: 96, flexShrink: 0 }}>
+                  <div style={{ width: 92, flexShrink: 0 }}>
                     <MeterCanvas
                       meterRef={meterRef}
                       selector={(frame) => frame.channels[idx]}
@@ -356,13 +395,13 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
           );
         })}
 
-        {/* Quick-Assign Unassigned Playback Apps (appears only if unrouted apps are running) */}
+        {/* Quick-Assign Unrouted Apps */}
         {unassignedSessions.length > 0 && (
-          <div className="mini-unassigned-strip">
-            <span className="mini-unassigned-title">Unrouted Apps</span>
+          <div className="hud-unassigned-strip">
+            <span className="mini-unassigned-title">Unrouted Apps — Quick Assign</span>
             <div className="mini-unassigned-list">
               {unassignedSessions.map((app) => (
-                <div key={app.process_name} className="mini-unassigned-item">
+                <div key={app.process_name} className="hud-unassigned-item">
                   <span className="mini-app-label" title={app.process_name}>
                     {app.display_name}
                   </span>
@@ -373,7 +412,7 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
                         <button
                           key={t.id}
                           className="mini-route-btn"
-                          style={{ color: col, borderColor: `${col}55` }}
+                          style={{ color: col, borderColor: `${col}77` }}
                           onClick={() => onAssignApp(app.process_name, t.id)}
                           title={`Route ${app.display_name} to ${CHANNEL_META[t.id].label}`}
                         >
@@ -389,59 +428,63 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
         )}
       </div>
 
-      {/* Bottom Master Controls + ChatMix + Output Switcher */}
-      <div className="mini-footer-block">
-        <div className="mini-actions-row">
-          <button
-            className={`led-btn ${preset.personal_master_mute ? "muted" : ""}`}
-            onClick={onToggleMasterMute}
-            title="Mute / unmute Master Personal output"
-          >
-            {preset.personal_master_mute ? <VolumeX size={11} /> : <Headphones size={11} />}
-            {preset.personal_master_mute ? "MUTED" : "MASTER"}
-          </button>
+      {/* Bottom Master Volume, ChatMix & Output Switcher */}
+      <div className="hud-footer-block">
+        {pinned && (
+          <div className="mini-actions-row">
+            <button
+              className={`led-btn hud-led ${preset.personal_master_mute ? "muted" : ""}`}
+              onClick={onToggleMasterMute}
+              title="Mute / unmute Master Personal output"
+            >
+              {preset.personal_master_mute ? <VolumeX size={11} /> : <Headphones size={11} />}
+              {preset.personal_master_mute ? "MUTED" : "MASTER"}
+            </button>
 
-          <button
-            className={`btn small ${
-              live.duckingActive
-                ? "ducking-live"
+            <button
+              className={`btn small hud-btn ${
+                live.duckingActive
+                  ? "ducking-live"
+                  : preset.ducking.enabled
+                    ? "active"
+                    : ""
+              }`}
+              onClick={onToggleDucking}
+              title="Toggle Auto-Ducking (Voice Priority)"
+            >
+              <AudioLines size={11} />
+              {live.duckingActive
+                ? `DUCK ${live.duckingDb.toFixed(0)}dB`
                 : preset.ducking.enabled
-                  ? "active"
-                  : ""
-            }`}
-            onClick={onToggleDucking}
-            title="Toggle Auto-Ducking (Voice Priority)"
-          >
-            <AudioLines size={11} />
-            {live.duckingActive
-              ? `DUCK ${live.duckingDb.toFixed(0)}dB`
-              : preset.ducking.enabled
-                ? "DUCK ON"
-                : "DUCK"}
-          </button>
+                  ? "DUCK ON"
+                  : "DUCK"}
+            </button>
 
-          <select
-            className="mini-device-select"
-            style={{ gridColumn: "span 2" }}
-            value={preset.personal_output_device ?? ""}
-            onChange={(e) => onOutputDeviceChange(e.target.value || null)}
-            title="Switch active output device"
-          >
-            <option value="">System Default Output</option>
-            {outputDevices
-              .filter((d) => !(preset.native_virtual_speakers || preset.virtual_dsp_mode) || !d.is_virtual)
-              .map((d) => (
-                <option key={d.name} value={d.name}>
-                  {d.name}
-                </option>
-              ))}
-          </select>
-        </div>
+            <select
+              className="mini-device-select hud-select"
+              style={{ gridColumn: "span 2" }}
+              value={preset.personal_output_device ?? ""}
+              onChange={(e) => onOutputDeviceChange(e.target.value || null)}
+              title="Switch active output device"
+            >
+              <option value="">System Default Output</option>
+              {outputDevices
+                .filter(
+                  (d) => !(preset.native_virtual_speakers || preset.virtual_dsp_mode) || !d.is_virtual
+                )
+                .map((d) => (
+                  <option key={d.name} value={d.name}>
+                    {d.name}
+                  </option>
+                ))}
+            </select>
+          </div>
+        )}
 
         <div className="mini-sliders-row">
-          <div className="mini-slider-box">
+          <div className="hud-slider-box">
             <div className="param-label">
-              <span style={{ color: "var(--accent-personal)", fontWeight: 700 }}>MASTER VOL</span>
+              <span style={{ color: "#38bdf8", fontWeight: 700 }}>MASTER VOL</span>
               <span>{formatDb(faderToDb(preset.personal_master_fader))}</span>
             </div>
             <input
@@ -465,10 +508,10 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
             />
           </div>
 
-          <div className="mini-slider-box">
+          <div className="hud-slider-box">
             <div className="param-label">
               <span style={{ color: "#22d3ee", fontWeight: 700 }}>GAME {gamePct}%</span>
-              <span style={{ color: "#a78bfa", fontWeight: 700 }}>CHAT {chatPct}%</span>
+              <span style={{ color: "#c084fc", fontWeight: 700 }}>CHAT {chatPct}%</span>
             </div>
             <input
               type="range"
@@ -491,6 +534,131 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
             />
           </div>
         </div>
+      </div>
+    </div>
+  );
+
+  // Pinned Mode: compact floating translucent widget over game (zero scrim)
+  if (pinned) {
+    return (
+      <div className="hud-pinned-root" style={hudStyle}>
+        {mixerWidget}
+      </div>
+    );
+  }
+
+  // Unpinned Mode (Default on Ctrl+Alt+M): True Xbox Game Bar Full-Screen Translucent HUD Overlay
+  return (
+    <div
+      className="hud-backdrop"
+      style={hudStyle}
+      onClick={onDismissOverlay}
+    >
+      {/* Top-Center Floating Game Bar Command Pill */}
+      <div className="hud-topbar-pill" onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+          <div className="brand-mark" style={{ width: 22, height: 22, borderRadius: 6 }}>
+            <SlidersHorizontal size={12} color="#ffffff" />
+          </div>
+          <span className="hud-title" style={{ fontSize: 12 }}>
+            AUDIOMIX HUD
+          </span>
+          {hotkeyLabel && (
+            <span className="mini-hotkey-badge">
+              <Keyboard size={9} /> {hotkeyLabel}
+            </span>
+          )}
+        </div>
+
+        <div className="hud-topbar-divider" />
+
+        <button
+          className={`led-btn hud-led ${preset.personal_master_mute ? "muted" : ""}`}
+          onClick={onToggleMasterMute}
+          title="Mute / unmute Master Personal output"
+        >
+          {preset.personal_master_mute ? <VolumeX size={11} /> : <Headphones size={11} />}
+          {preset.personal_master_mute ? "MUTED" : "MASTER"}
+        </button>
+
+        <button
+          className={`btn small hud-btn ${
+            live.duckingActive
+              ? "ducking-live"
+              : preset.ducking.enabled
+                ? "active"
+                : ""
+          }`}
+          onClick={onToggleDucking}
+          title="Toggle Auto-Ducking (Voice Priority)"
+        >
+          <AudioLines size={11} />
+          {live.duckingActive
+            ? `DUCK ${live.duckingDb.toFixed(0)}dB`
+            : preset.ducking.enabled
+              ? "DUCK ON"
+              : "DUCK"}
+        </button>
+
+        <select
+          className="mini-device-select hud-select"
+          style={{ width: 175 }}
+          value={preset.personal_output_device ?? ""}
+          onChange={(e) => onOutputDeviceChange(e.target.value || null)}
+          title="Switch active output device"
+        >
+          <option value="">System Default Output</option>
+          {outputDevices
+            .filter(
+              (d) => !(preset.native_virtual_speakers || preset.virtual_dsp_mode) || !d.is_virtual
+            )
+            .map((d) => (
+              <option key={d.name} value={d.name}>
+                {d.name}
+              </option>
+            ))}
+        </select>
+
+        <span
+          className="lufs-badge hud-lufs"
+          style={{ color: lufsColor }}
+          title="Master Short-Term Loudness (ITU-R BS.1770-4)"
+        >
+          {formatLufs(live.lufs)}
+        </span>
+
+        <div className="hud-topbar-divider" />
+
+        <button
+          className="btn small hud-btn"
+          onClick={onTogglePin}
+          title="Pin mixer widget over your game (like Xbox Game Bar Pin)"
+        >
+          <PinOff size={11} /> Pin
+        </button>
+
+        <button
+          className="btn small hud-btn"
+          onClick={onExitMiniMode}
+          title="Open full AudioMix DSP Console"
+        >
+          <Maximize2 size={11} /> Full
+        </button>
+
+        <button
+          className="btn small hud-btn"
+          onClick={onDismissOverlay}
+          title="Close overlay (Esc or click outside)"
+        >
+          <X size={11} />
+        </button>
+      </div>
+
+      {/* Floating Frosted-Glass Mixer Widget */}
+      <div className="hud-stage">{mixerWidget}</div>
+
+      <div className="hud-dismiss-hint">
+        Click anywhere outside, press <b>Esc</b>, or press <b>{hotkeyLabel ?? "shortcut"}</b> to return to your game
       </div>
     </div>
   );

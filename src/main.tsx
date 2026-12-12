@@ -4,6 +4,10 @@ import App from "./App";
 import { applyCustomColors, applyTheme, loadCustomColors, loadSavedTheme } from "./themes";
 import "./index.css";
 
+if (new URLSearchParams(window.location.search).get("view") === "overlay") {
+  document.documentElement.dataset.overlay = "true";
+}
+
 applyTheme(loadSavedTheme());
 applyCustomColors(loadCustomColors());
 
