@@ -206,3 +206,65 @@ pub fn save_window_geometry(g: WindowGeometry) {
         let _ = fs::write(window_state_path(), json);
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FullBackupBundle {
+    pub backup_schema_version: u32,
+    pub app_version: String,
+    pub active_session: MixerPreset,
+    #[serde(default)]
+    pub user_presets: Vec<MixerPreset>,
+    #[serde(default)]
+    pub window_geometry: Option<WindowGeometry>,
+    #[serde(default)]
+    pub frontend_prefs: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FullBackupImportResult {
+    pub preset: MixerPreset,
+    pub restored_presets_count: usize,
+    pub frontend_prefs: serde_json::Value,
+}
+
+pub fn load_all_user_presets() -> Vec<MixerPreset> {
+    let factory_names: Vec<String> = factory_presets()
+        .into_iter()
+        .map(|p| p.name.to_ascii_lowercase())
+        .collect();
+    let mut out = Vec::new();
+    let dir = presets_dir();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.file_name().and_then(|n| n.to_str()) == Some("_last_session.json") {
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if let Ok(preset) = serde_json::from_str::<MixerPreset>(&raw) {
+                        if !factory_names.contains(&preset.name.to_ascii_lowercase()) {
+                            out.push(preset);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn restore_user_presets(presets: &[MixerPreset]) -> usize {
+    let mut count = 0usize;
+    for p in presets {
+        if !factory_presets()
+            .iter()
+            .any(|fp| fp.name.eq_ignore_ascii_case(&p.name))
+        {
+            if save_user_preset(p.clone()).is_ok() {
+                count += 1;
+            }
+        }
+    }
+    count
+}

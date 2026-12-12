@@ -26,10 +26,12 @@ A Sonar-style desktop digital audio mixer built with a **lock-free, zero-allocat
 - **Streamer Mode (`ON / OFF`):**
   - **OFF (Standard):** Single `MIX` fader per channel feeding your Personal Mix output.
   - **ON (Dual-Mix):** Splits every channel and the Master Bus into two independent mixes — **Personal (`PERS`)** for your headphones/speakers and **Stream (`STRM`)** for OBS or a virtual capture cable — each with its own fader and mute toggle (`P-MUTE` / `S-MUTE`).
+- **Auto-Ducking (`Ducking: ON / OFF`):** Voice-priority toggle that smoothly attenuates `MEDIA` (and optionally `GAME`) whenever `CHAT` or `MIC` exceeds your configured threshold, then fades back up smoothly after the release tail (pulses amber with live dB reduction while actively ducking; configure triggers, targets, threshold, depth, and release inside **Apps & Devices**).
 - **Import GG:** Opens the read-only SteelSeries GG (Sonar) importer & preset library browser (see [§6](#6-import-gg-modal-steelseries-gg-sonar-importer)).
 - **Boot (`ON / OFF`):** Registers or removes AudioMix in Windows startup (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`) using `--minimized` so it starts silently in the system tray on boot and keeps all routing, volumes, and hardware mute sync active.
-- **Apps & Devices:** Opens the WASAPI device routing, running app sessions, hidden apps, and `Test Gen` toggle modal (see [§5](#5-apps--devices-modal)).
-- **Console Theme Picker (Palette Icon):** Switch live between 6 hardware-inspired themes — **Midnight Studio**, **Pitch Black OLED**, **Synthwave Neon**, **Vintage Analog**, **Broadcast Emerald**, and **Studio Light** — with automatic persistence across restarts and live repainting of all panels, faders, VU meters, and the 10-band EQ canvas.
+- **Apps & Devices:** Opens the WASAPI device routing, running app sessions, hidden apps, Auto-Ducking rules, Full Settings Backup/Restore, and `Test Gen` toggle modal (see [§5](#5-apps--devices-modal)).
+- **Mini-Mode (`Mini`):** Shrinks AudioMix into a sleek always-on-top floating second-monitor bar (`476 × 162`) with Mic Mute LED, Master Mute, Ducking toggle, Output Switcher, Master Volume, ChatMix, Master LUFS, Pin toggle, and 1-click return to the full console (preserving your saved full-console window size/position).
+- **Console Theme & Custom Color Picker (Palette Icon):** Switch live between 6 hardware-inspired themes — **Midnight Studio**, **Pitch Black OLED**, **Synthwave Neon**, **Vintage Analog**, **Broadcast Emerald**, and **Studio Light** — plus customize your **UI Accent** and individual **per-channel colors** (`GAME`, `CHAT`, `MEDIA`, `AUX`, `MIC`) with live repainting across strips, VU meters, EQ curves, and the RTA spectrum.
 - **Live Telemetry Pill (`48.0kHz · DSP X.X% · XRUN 0`):**
   - Displays the engine sample rate, percentage of the real-time audio callback deadline consumed by DSP (~2.67 ms budget per 128-sample block at 48 kHz), and `XRUN` (buffer dropout counter). The status dot turns amber if stream health degrades or DSP load exceeds 50%.
 
@@ -85,7 +87,7 @@ Click any strip to select it and edit its dedicated DSP chain in the bottom rack
 
 Each channel processes audio in a fixed, deterministic order:
 
-`Input Gain → AI RNNoise (Mic only) → Noise Gate → 10-Band Parametric EQ → Compressor → Brickwall Limiter → Pan → Dual-Bus Faders`
+`Input Gain → AI RNNoise (Mic only) → Noise Gate → 10-Band Parametric EQ → De-Esser / Bass Boost / Stereo Width → Compressor → Brickwall Limiter → Pan → Dual-Bus Faders`
 
 ### Left Card — Input Stage, AI RNNoise & Noise Gate
 - **Input Gain (`-24.0 dB` to `+24.0 dB`):** Pre-DSP gain stage (also wired into Windows per-app session gain on playback channels and hardware mic level on `MIC`). Scroll wheel nudges `±0.5 dB`; double-click resets to `0.0 dB`.
@@ -107,6 +109,9 @@ Each channel processes audio in a fixed, deterministic order:
 ### Right Card — Compressor & Brickwall Limiter
 - **Soft-Knee Compressor:** Controls dynamic range with a live **Gain Reduction (`dB`)** bar and adjustable **Threshold (`-48` to `0 dB`)**, **Ratio (`1:1`–`12:1`)**, **Makeup Gain (`0`–`+18 dB`)**, **Attack (`1–60 ms`)**, and **Release (`20–500 ms`)**.
 - **Brickwall Limiter:** Final lookahead/ceiling stage (`-12.0` to `0.0 dBFS`, default `-0.5 dBFS`) that prevents sudden loud peaks or boosted EQ from clipping or distorting your output.
+- **Extra Real-Time DSP Enhancers:**
+  - **`MIC` — Split-Band De-Esser (`6.5 kHz`):** Dynamically tames harsh "S/T" vocal sibilance (`0–100%`) without dulling the rest of your voice.
+  - **`GAME` / `CHAT` / `MEDIA` / `AUX` — Tone & Space DSP:** Smooth `85 Hz` **Bass Boost** (`0.0` to `+12.0 dB`) and Mid/Side **Stereo Width** (`0%` Mono · `100%` Natural · `200%` Wide).
 
 ---
 
@@ -120,6 +125,8 @@ Each channel processes audio in a fixed, deterministic order:
   - **`GAME` / `CHAT` / `MEDIA` / `AUX`:** Leave on **`None / App Mix`** for normal Windows app mixing. Assign a virtual audio cable (e.g., VB-Cable) or physical Line-In / capture card here if you want AudioMix's real-time Rust DSP engine to process external audio streams with automatic sample-rate conversion (**Adaptive ASRC**).
 - **Running Windows Audio Apps (`IAudioSessionManager2`):** Lists active playback and capture sessions with live volume/peak stats, one-click channel assignment buttons, and an **Eye** toggle to hide/unhide background apps.
 - **Hidden Apps:** Displays chips for any hidden processes so you can restore them to `Apps to be routed` in one click.
+- **Auto-Ducking (Voice Priority) Rules:** Enable/disable Auto-Ducking, choose triggers (`CHAT`, `MIC`) and duck targets (`MEDIA`, `GAME`), and tune Voice Threshold, Duck Amount (`-24` to `-3 dB`), and Hold/Release time.
+- **Full Settings Backup & Restore:** 1-click **Export Full Backup** / **Restore Backup** bundling your active mixer session, all saved user presets, app routes, hidden apps, auto-ducking rules, console theme, and custom colors into a single portable `.json` file.
 
 ---
 

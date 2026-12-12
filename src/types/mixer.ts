@@ -45,6 +45,36 @@ export interface DenoiseConfig {
   strength: number;
 }
 
+export interface ChannelEnhancerConfig {
+  deesser_enabled: boolean;
+  deesser_amount: number;
+  bass_boost_db: number;
+  stereo_width: number;
+}
+
+export interface DuckingConfig {
+  enabled: boolean;
+  trigger_chat: boolean;
+  trigger_mic: boolean;
+  target_media: boolean;
+  target_game: boolean;
+  threshold_db: number;
+  reduction_db: number;
+  release_ms: number;
+}
+
+export interface FullBackupImportResult {
+  preset: MixerPreset;
+  restored_presets_count: number;
+  frontend_prefs: {
+    theme?: string;
+    custom_colors?: {
+      accent?: string | null;
+      channels?: Partial<Record<ChannelId, string>>;
+    };
+  };
+}
+
 export interface ChannelState {
   id: ChannelId;
   input_gain_db: number;
@@ -52,6 +82,7 @@ export interface ChannelState {
   gate: GateConfig;
   eq_enabled: boolean;
   eq_bands: EqBandConfig[];
+  enhancer: ChannelEnhancerConfig;
   compressor: CompressorConfig;
   limiter: LimiterConfig;
   personal_fader: number;
@@ -86,6 +117,7 @@ export interface MixerPreset {
   app_routes: AppRouteEntry[];
   hidden_apps: string[];
   show_test_gen: boolean;
+  ducking: DuckingConfig;
 }
 
 export interface ChannelMeter {
@@ -104,6 +136,8 @@ export interface MeterFrame {
   stream_master: ChannelMeter;
   master_lufs: number;
   mic_lufs: number;
+  ducking_active: boolean;
+  ducking_db: number;
   callback_load_pct: number;
   xrun_count: number;
   sample_rate: number;
@@ -302,6 +336,8 @@ export function emptyMeterFrame(): MeterFrame {
     stream_master: emptyMeter(),
     master_lufs: -96,
     mic_lufs: -96,
+    ducking_active: false,
+    ducking_db: 0,
     callback_load_pct: 0,
     xrun_count: 0,
     sample_rate: 48000,

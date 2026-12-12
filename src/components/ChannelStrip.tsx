@@ -28,6 +28,7 @@ import { AppDropZone, DropTargetId } from "./AppDropZone";
 interface ChannelStripProps {
   channel: ChannelState;
   channelIndex: number;
+  channelColor?: { color: string; glow: string };
   streamerMode: boolean;
   showTestGen: boolean;
   selected: boolean;
@@ -58,6 +59,7 @@ interface ChannelStripProps {
 export const ChannelStrip: React.FC<ChannelStripProps> = ({
   channel,
   channelIndex,
+  channelColor,
   streamerMode,
   showTestGen,
   selected,
@@ -85,6 +87,8 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
   onToggleLinkOutputs,
 }) => {
   const meta = CHANNEL_META[channel.id];
+  const accentColor = channelColor?.color ?? meta.color;
+  const accentGlow = channelColor?.glow ?? meta.glow;
   const personalDb = faderToDb(channel.personal_fader);
   const streamDb = faderToDb(channel.stream_fader);
   const isMic = channel.id === "mic";
@@ -94,8 +98,8 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
       className={`channel-strip ${selected ? "selected" : ""}`}
       style={
         {
-          "--ch-color": meta.color,
-          "--ch-glow": meta.glow,
+          "--ch-color": accentColor,
+          "--ch-glow": accentGlow,
         } as React.CSSProperties
       }
       onClick={onSelect}
@@ -124,7 +128,7 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
           >
             <Waves
               size={11}
-              color={channel.test_signal !== "off" ? meta.color : "#64748b"}
+              color={channel.test_signal !== "off" ? accentColor : "#64748b"}
             />
             <select
               value={channel.test_signal}
@@ -146,7 +150,7 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
         {isMic ? (
           <>
             <span className="device-row-icon" title="Microphone Input Device (independent from playback link)">
-              <Mic size={11} color={meta.color} />
+              <Mic size={11} color={accentColor} />
             </span>
             <select
               className="channel-device-select"
@@ -211,6 +215,15 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
         )}
         <span className={`dsp-chip ${channel.gate.enabled ? "on" : ""}`}>GATE</span>
         <span className={`dsp-chip ${channel.eq_enabled ? "on" : ""}`}>EQ</span>
+        {isMic && channel.enhancer?.deesser_enabled && (
+          <span className="dsp-chip on">DE-ESS</span>
+        )}
+        {!isMic && (channel.enhancer?.bass_boost_db ?? 0) > 0.1 && (
+          <span className="dsp-chip on">BASS</span>
+        )}
+        {!isMic && Math.abs((channel.enhancer?.stereo_width ?? 1) - 1) > 0.05 && (
+          <span className="dsp-chip on">WIDE</span>
+        )}
         <span className={`dsp-chip ${channel.compressor.enabled ? "on" : ""}`}>
           COMP
         </span>
@@ -260,7 +273,7 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
             meterRef={meterRef}
             selector={(frame) => frame.channels[channelIndex]}
             width={24}
-            accentColor={meta.color}
+            accentColor={accentColor}
           />
           <span className="fader-readout" style={{ opacity: 0.45 }}>
             dBFS
@@ -417,7 +430,7 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
       <AppDropZone
         dropTarget={channel.id}
         title="Apps"
-        accentColor={meta.color}
+        accentColor={accentColor}
         sessions={assignedSessions}
         isDraggingAny={isDraggingAny}
         isDropHover={dropHoverTarget === channel.id}

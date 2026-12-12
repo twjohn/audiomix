@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   CHANNEL_META,
+  ChannelEnhancerConfig,
   ChannelId,
   ChannelState,
   CompressorConfig,
@@ -37,6 +38,7 @@ interface MicCheckResult {
 interface DspPanelProps {
   channel: ChannelState;
   channelIndex: number;
+  channelColor?: { color: string; glow: string };
   sampleRate: number;
   meterRef: React.MutableRefObject<MeterFrame>;
   spectrumRef: React.MutableRefObject<number[]>;
@@ -46,6 +48,7 @@ interface DspPanelProps {
   onEqEnabledChange: (enabled: boolean) => void;
   onEqBandChange: (bandIdx: number, cfg: EqBandConfig) => void;
   onApplyEqBands: (bands: EqBandConfig[]) => void;
+  onEnhancerChange: (cfg: ChannelEnhancerConfig) => void;
   onCompressorChange: (cfg: CompressorConfig) => void;
   onLimiterChange: (cfg: LimiterConfig) => void;
 }
@@ -61,6 +64,7 @@ const FILTER_LABELS: Record<FilterType, string> = {
 export const DspPanel: React.FC<DspPanelProps> = ({
   channel,
   channelIndex,
+  channelColor,
   sampleRate,
   meterRef,
   spectrumRef,
@@ -70,6 +74,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   onEqEnabledChange,
   onEqBandChange,
   onApplyEqBands,
+  onEnhancerChange,
   onCompressorChange,
   onLimiterChange,
 }) => {
@@ -94,6 +99,13 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   >({});
 
   const meta = CHANNEL_META[channel.id];
+  const accentColor = channelColor?.color ?? meta.color;
+  const enhancer: ChannelEnhancerConfig = channel.enhancer ?? {
+    deesser_enabled: false,
+    deesser_amount: 0.45,
+    bass_boost_db: 0,
+    stereo_width: 1.0,
+  };
   const activeBand = channel.eq_bands[selectedBand] ?? channel.eq_bands[0];
   const abSlot: "A" | "B" = eqAbRef.current[channel.id]?.active ?? "A";
 
@@ -258,7 +270,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
       {/* Left Column: Input Stage, RNNoise (Mic), Noise Gate */}
       <div className="dsp-module-card">
         <div className="dsp-module-header">
-          <span style={{ color: meta.color }}>{meta.label} INPUT &amp; GATE</span>
+          <span style={{ color: accentColor }}>{meta.label} INPUT &amp; GATE</span>
           <span
             style={{
               fontSize: 9,
@@ -586,7 +598,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
           }}
         >
           <div className="dsp-module-header" style={{ gap: 6 }}>
-            <Sliders size={12} color={meta.color} />
+            <Sliders size={12} color={accentColor} />
             <span>10-BAND PARAMETRIC EQ ({meta.label})</span>
             <button
               className={`btn small ${channel.eq_enabled ? "active" : ""}`}
@@ -648,7 +660,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
               </span>
               {activeBand.filter_type !== "high_pass" &&
                 activeBand.filter_type !== "low_pass" && (
-                  <span style={{ fontFamily: "Consolas, monospace", color: meta.color }}>
+                  <span style={{ fontFamily: "Consolas, monospace", color: accentColor }}>
                     {activeBand.gain_db > 0 ? "+" : ""}
                     {activeBand.gain_db.toFixed(1)} dB
                   </span>
@@ -664,7 +676,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
           bands={channel.eq_bands}
           enabled={channel.eq_enabled}
           sampleRate={sampleRate}
-          accentColor={meta.color}
+          accentColor={accentColor}
           selectedBand={selectedBand}
           spectrumRef={spectrumRef}
           showSpectrum={showSpectrum}
@@ -683,7 +695,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
                 <span>
                   B{idx + 1} {FILTER_LABELS[band.filter_type]}
                 </span>
-                <span style={{ color: band.enabled ? meta.color : "#475569" }}>
+                <span style={{ color: band.enabled ? accentColor : "#475569" }}>
                   {band.enabled ? "●" : "○"}
                 </span>
               </div>
@@ -891,6 +903,109 @@ export const DspPanel: React.FC<DspPanelProps> = ({
             }
           />
         </div>
+
+        {/* Extra Real-Time DSP Enhancer: Mic De-Esser OR Playback Bass Boost + Stereo Width */}
+        <div
+          className="dsp-module-header"
+          style={{
+            marginTop: 3,
+            paddingTop: 6,
+            borderTop: "1px solid var(--border-subtle)",
+          }}
+        >
+          <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <Sparkles size={11} color={accentColor} />
+            {channel.id === "mic" ? "De-Esser (6.5 kHz)" : "Tone & Space DSP"}
+          </span>
+          {channel.id === "mic" && (
+            <button
+              className={`btn small ${enhancer.deesser_enabled ? "active" : ""}`}
+              onClick={() =>
+                onEnhancerChange({
+                  ...enhancer,
+                  deesser_enabled: !enhancer.deesser_enabled,
+                })
+              }
+            >
+              <Power size={10} /> {enhancer.deesser_enabled ? "ON" : "OFF"}
+            </button>
+          )}
+        </div>
+
+        {channel.id === "mic" ? (
+          <div className="param-row">
+            <div className="param-label">
+              <span>Sibilance Cut</span>
+              <span>{Math.round(enhancer.deesser_amount * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={enhancer.deesser_amount}
+              onChange={(e) =>
+                onEnhancerChange({
+                  ...enhancer,
+                  deesser_amount: parseFloat(e.target.value),
+                })
+              }
+              onDoubleClick={() =>
+                onEnhancerChange({ ...enhancer, deesser_amount: 0.45 })
+              }
+              title="Tames harsh S/T vocal sibilance · Double-click to reset (45%)"
+            />
+          </div>
+        ) : (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <div className="param-row">
+              <div className="param-label">
+                <span>Bass Boost</span>
+                <span>+{enhancer.bass_boost_db.toFixed(1)} dB</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={12}
+                step={0.5}
+                value={enhancer.bass_boost_db}
+                onChange={(e) =>
+                  onEnhancerChange({
+                    ...enhancer,
+                    bass_boost_db: parseFloat(e.target.value),
+                  })
+                }
+                onDoubleClick={() =>
+                  onEnhancerChange({ ...enhancer, bass_boost_db: 0 })
+                }
+                title="85 Hz sub-bass shelf enhancer · Double-click to reset (0 dB)"
+              />
+            </div>
+            <div className="param-row">
+              <div className="param-label">
+                <span>Stereo Width</span>
+                <span>{Math.round(enhancer.stereo_width * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={2}
+                step={0.05}
+                value={enhancer.stereo_width}
+                onChange={(e) =>
+                  onEnhancerChange({
+                    ...enhancer,
+                    stereo_width: parseFloat(e.target.value),
+                  })
+                }
+                onDoubleClick={() =>
+                  onEnhancerChange({ ...enhancer, stereo_width: 1.0 })
+                }
+                title="Mid/Side spatial width (0% Mono · 100% Natural · 200% Wide)"
+              />
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

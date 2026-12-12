@@ -163,6 +163,58 @@ impl Default for DenoiseConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ChannelEnhancerConfig {
+    pub deesser_enabled: bool,
+    /// 0.0..=1.0 sibilance suppression intensity (Mic)
+    pub deesser_amount: f32,
+    /// 0.0..=12.0 dB low-shelf bass enhancer (85 Hz)
+    pub bass_boost_db: f32,
+    /// 0.0 (mono) .. 1.0 (natural) .. 2.0 (wide stereo)
+    pub stereo_width: f32,
+}
+
+impl Default for ChannelEnhancerConfig {
+    fn default() -> Self {
+        Self {
+            deesser_enabled: false,
+            deesser_amount: 0.45,
+            bass_boost_db: 0.0,
+            stereo_width: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct DuckingConfig {
+    pub enabled: bool,
+    pub trigger_chat: bool,
+    pub trigger_mic: bool,
+    pub target_media: bool,
+    pub target_game: bool,
+    /// Trigger threshold in dBFS (e.g. -34.0)
+    pub threshold_db: f32,
+    /// Attenuation depth in dB (e.g. -10.0)
+    pub reduction_db: f32,
+    /// Hold + release tail in ms (e.g. 650.0)
+    pub release_ms: f32,
+}
+
+impl Default for DuckingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            trigger_chat: true,
+            trigger_mic: true,
+            target_media: true,
+            target_game: false,
+            threshold_db: -34.0,
+            reduction_db: -10.0,
+            release_ms: 650.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TestSignalType {
@@ -269,6 +321,8 @@ pub struct ChannelState {
     pub eq_enabled: bool,
     #[serde(deserialize_with = "deserialize_eq_bands")]
     pub eq_bands: [EqBandConfig; NUM_EQ_BANDS],
+    #[serde(default)]
+    pub enhancer: ChannelEnhancerConfig,
     pub compressor: CompressorConfig,
     pub limiter: LimiterConfig,
     /// Fader position 0.0..=1.0 (0.0 = -inf mute, 0.75 = 0 dB, 1.0 = +12 dB)
@@ -305,6 +359,7 @@ impl ChannelState {
             },
             eq_enabled: true,
             eq_bands: default_eq_bands(is_mic),
+            enhancer: ChannelEnhancerConfig::default(),
             compressor: CompressorConfig {
                 enabled: is_mic,
                 threshold_db: -18.0,
@@ -362,6 +417,9 @@ pub struct MixerPreset {
     /// Whether the built-in DSP Test Signal Generator dropdown is shown on channel headers.
     #[serde(default)]
     pub show_test_gen: bool,
+    /// Auto-Ducking (Voice Priority) configuration.
+    #[serde(default)]
+    pub ducking: DuckingConfig,
 }
 
 impl Default for MixerPreset {
@@ -409,6 +467,7 @@ impl Default for MixerPreset {
             ],
             hidden_apps: Vec::new(),
             show_test_gen: false,
+            ducking: DuckingConfig::default(),
         }
     }
 }
@@ -486,6 +545,14 @@ pub enum EngineCommand {
     SetSelectedChannel {
         ch: ChannelId,
     },
+    SetEnhancer {
+        ch: ChannelId,
+        config: ChannelEnhancerConfig,
+    },
+    SetDuckingGain {
+        media_gain: f32,
+        game_gain: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -520,6 +587,8 @@ pub struct MeterFrame {
     pub stream_master: ChannelMeter,
     pub master_lufs: f32,
     pub mic_lufs: f32,
+    pub ducking_active: bool,
+    pub ducking_db: f32,
     pub callback_load_pct: f32,
     pub xrun_count: u64,
     pub sample_rate: u32,
@@ -534,6 +603,8 @@ impl Default for MeterFrame {
             stream_master: ChannelMeter::default(),
             master_lufs: -96.0,
             mic_lufs: -96.0,
+            ducking_active: false,
+            ducking_db: 0.0,
             callback_load_pct: 0.0,
             xrun_count: 0,
             sample_rate: 48_000,

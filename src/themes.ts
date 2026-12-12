@@ -1,3 +1,5 @@
+import { CHANNEL_META, ChannelId } from "./types/mixer";
+
 export type ThemeId =
   | "midnight"
   | "oled"
@@ -12,6 +14,16 @@ export interface ThemeOption {
   description: string;
   swatches: [string, string, string];
 }
+
+export interface CustomColorConfig {
+  accent: string | null;
+  channels: Partial<Record<ChannelId, string>>;
+}
+
+export const EMPTY_CUSTOM_COLORS: CustomColorConfig = {
+  accent: null,
+  channels: {},
+};
 
 export const THEMES: ThemeOption[] = [
   {
@@ -53,6 +65,19 @@ export const THEMES: ThemeOption[] = [
 ];
 
 const STORAGE_KEY = "audiomix_theme";
+const COLORS_STORAGE_KEY = "audiomix_custom_colors";
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace("#", "").trim();
+  if (clean.length !== 6) return `rgba(56, 189, 248, ${alpha})`;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return `rgba(56, 189, 248, ${alpha})`;
+  }
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
 
 export function loadSavedTheme(): ThemeId {
   try {
@@ -73,4 +98,67 @@ export function applyTheme(theme: ThemeId): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+export function loadCustomColors(): CustomColorConfig {
+  try {
+    const raw = window.localStorage.getItem(COLORS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<CustomColorConfig>;
+      return {
+        accent: typeof parsed.accent === "string" ? parsed.accent : null,
+        channels: parsed.channels && typeof parsed.channels === "object" ? parsed.channels : {},
+      };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return { accent: null, channels: {} };
+}
+
+export function applyCustomColors(colors: CustomColorConfig): void {
+  const root = document.documentElement.style;
+  if (colors.accent) {
+    root.setProperty("--accent-personal", colors.accent);
+    root.setProperty("--accent-personal-soft", hexToRgba(colors.accent, 0.17));
+    root.setProperty("--accent-personal-border", hexToRgba(colors.accent, 0.62));
+    root.setProperty("--accent-personal-text", colors.accent);
+    root.setProperty("--border-master", hexToRgba(colors.accent, 0.36));
+    root.setProperty(
+      "--brand-grad",
+      `linear-gradient(135deg, ${colors.accent} 0%, var(--accent-stream) 100%)`
+    );
+    root.setProperty("--brand-glow", hexToRgba(colors.accent, 0.38));
+  } else {
+    root.removeProperty("--accent-personal");
+    root.removeProperty("--accent-personal-soft");
+    root.removeProperty("--accent-personal-border");
+    root.removeProperty("--accent-personal-text");
+    root.removeProperty("--border-master");
+    root.removeProperty("--brand-grad");
+    root.removeProperty("--brand-glow");
+  }
+
+  try {
+    window.localStorage.setItem(COLORS_STORAGE_KEY, JSON.stringify(colors));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function resolveChannelColor(
+  id: ChannelId,
+  customColors: CustomColorConfig
+): { color: string; glow: string } {
+  const override = customColors.channels[id];
+  if (override && /^#[0-9a-fA-F]{6}$/.test(override)) {
+    return {
+      color: override,
+      glow: hexToRgba(override, 0.4),
+    };
+  }
+  return {
+    color: CHANNEL_META[id].color,
+    glow: CHANNEL_META[id].glow,
+  };
 }

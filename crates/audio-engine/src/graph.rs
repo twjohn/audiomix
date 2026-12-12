@@ -6,6 +6,7 @@ use ringbuf::{HeapCons, HeapProd};
 use crate::dsp::biquad::{compute_biquad_coeffs, ParametricEq};
 use crate::dsp::denoise::MicDenoiser;
 use crate::dsp::dynamics::{Compressor, Limiter, NoiseGate};
+use crate::dsp::enhancer::ChannelEnhancer;
 use crate::dsp::meter::MeterAccumulator;
 use crate::dsp::smoother::{
     chatmix_gains, db_to_linear, fader_to_linear, pan_gains, OnePoleSmoother,
@@ -133,6 +134,7 @@ pub struct ChannelStrip {
     denoiser: Option<MicDenoiser>,
     gate: NoiseGate,
     eq: ParametricEq,
+    enhancer: ChannelEnhancer,
     compressor: Compressor,
     limiter: Limiter,
     pan_l: OnePoleSmoother,
@@ -161,6 +163,7 @@ impl ChannelStrip {
             },
             gate: NoiseGate::new(sample_rate),
             eq: ParametricEq::new(sample_rate),
+            enhancer: ChannelEnhancer::new(sample_rate),
             compressor: Compressor::new(sample_rate),
             limiter: Limiter::new(sample_rate),
             pan_l: OnePoleSmoother::new(1.0, 10.0, sample_rate),
@@ -181,6 +184,7 @@ impl ChannelStrip {
         self.input_gain.set_time_ms(10.0, sample_rate);
         self.gate.set_sample_rate(sample_rate);
         self.eq.set_sample_rate(sample_rate);
+        self.enhancer.set_sample_rate(sample_rate);
         self.compressor.set_sample_rate(sample_rate);
         self.limiter.set_sample_rate(sample_rate);
         self.pan_l.set_time_ms(10.0, sample_rate);
@@ -232,6 +236,8 @@ pub struct MixerGraph {
     xrun_count: u64,
     last_load_pct: f32,
     selected_channel: usize,
+    duck_media_gain: OnePoleSmoother,
+    duck_game_gain: OnePoleSmoother,
     cmd_rx: Option<HeapCons<EngineCommand>>,
     meter_tx: Option<HeapProd<MeterFrame>>,
     tap_tx: Option<HeapProd<[f32; 5]>>,
@@ -267,6 +273,8 @@ impl MixerGraph {
             xrun_count: 0,
             last_load_pct: 0.0,
             selected_channel: 0,
+            duck_media_gain: OnePoleSmoother::new(1.0, 25.0, sr),
+            duck_game_gain: OnePoleSmoother::new(1.0, 25.0, sr),
             cmd_rx,
             meter_tx,
             tap_tx: None,
@@ -292,6 +300,8 @@ impl MixerGraph {
         self.personal_master_limiter.set_sample_rate(sr);
         self.stream_master_gain.set_time_ms(10.0, sr);
         self.stream_master_limiter.set_sample_rate(sr);
+        self.duck_media_gain.set_time_ms(25.0, sr);
+        self.duck_game_gain.set_time_ms(25.0, sr);
     }
 
     pub fn apply_preset_immediate(&mut self, preset: &MixerPreset) {
@@ -314,6 +324,7 @@ impl MixerGraph {
                 let coeffs = compute_biquad_coeffs(band, self.sample_rate);
                 strip.eq.snap_band(b_idx, band.enabled, coeffs);
             }
+            strip.enhancer.set_config(st.enhancer);
             strip.compressor.set_config(st.compressor);
             strip.limiter.set_config(st.limiter);
             let (pl, pr) = pan_gains(st.pan);
@@ -446,6 +457,16 @@ impl MixerGraph {
             EngineCommand::SetSelectedChannel { ch } => {
                 self.selected_channel = ch.index();
             }
+            EngineCommand::SetEnhancer { ch, config } => {
+                self.channels[ch.index()].enhancer.set_config(config);
+            }
+            EngineCommand::SetDuckingGain {
+                media_gain,
+                game_gain,
+            } => {
+                self.duck_media_gain.set_target(media_gain.clamp(0.05, 1.0));
+                self.duck_game_gain.set_target(game_gain.clamp(0.05, 1.0));
+            }
         }
     }
 
@@ -530,6 +551,8 @@ impl MixerGraph {
             let mut tap_sel_mono = 0.0_f32;
             let mut tap_mic_l = 0.0_f32;
             let mut tap_mic_r = 0.0_f32;
+            let duck_media = self.duck_media_gain.next_sample();
+            let duck_game = self.duck_game_gain.next_sample();
 
             for ch_idx in 0..NUM_CHANNELS {
                 let (in_l_slice, in_r_slice) = channel_inputs[ch_idx];
@@ -555,6 +578,9 @@ impl MixerGraph {
                 // 4. Parametric EQ (10-band Biquad TDF-II)
                 (l, r) = ch.eq.process_sample(l, r);
 
+                // 4b. De-Esser / Bass Enhancer / Stereo Width
+                (l, r) = ch.enhancer.process_sample(l, r);
+
                 if ch_idx == self.selected_channel {
                     tap_sel_mono = 0.5 * (l + r);
                 }
@@ -571,9 +597,16 @@ impl MixerGraph {
                 let panned_l = l * pl;
                 let panned_r = r * pr;
 
-                // 8. Dual-Bus Output Faders (Personal + Stream)
-                let p_gain = ch.personal_gain.next_sample();
-                let s_gain = ch.stream_gain.next_sample();
+                // 8. Dual-Bus Output Faders (Personal + Stream) + Auto-Ducking multiplier
+                let duck_mult = if ch_idx == ChannelId::Media.index() {
+                    duck_media
+                } else if ch_idx == ChannelId::Game.index() {
+                    duck_game
+                } else {
+                    1.0
+                };
+                let p_gain = ch.personal_gain.next_sample() * duck_mult;
+                let s_gain = ch.stream_gain.next_sample() * duck_mult;
 
                 let post_p_l = panned_l * p_gain;
                 let post_p_r = panned_r * p_gain;
@@ -658,6 +691,8 @@ impl MixerGraph {
                         stream_master: self.stream_master_meter.take_snapshot(),
                         master_lufs: -96.0,
                         mic_lufs: -96.0,
+                        ducking_active: false,
+                        ducking_db: 0.0,
                         callback_load_pct: self.last_load_pct,
                         xrun_count: self.xrun_count,
                         sample_rate: self.sample_rate as u32,

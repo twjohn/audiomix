@@ -4,10 +4,13 @@ import {
   AppAudioSession,
   AudioDeviceList,
   BusId,
+  ChannelEnhancerConfig,
   ChannelId,
   CompressorConfig,
   DenoiseConfig,
+  DuckingConfig,
   EqBandConfig,
+  FullBackupImportResult,
   GateConfig,
   HardwareMicStatus,
   LimiterConfig,
@@ -51,6 +54,12 @@ function defaultChannel(id: ChannelId) {
       { enabled: true, filter_type: "peaking" as const, freq_hz: 8000, gain_db: 0, q: 0.707 },
       { enabled: true, filter_type: "high_shelf" as const, freq_hz: 16000, gain_db: 0, q: 0.707 },
     ],
+    enhancer: {
+      deesser_enabled: false,
+      deesser_amount: 0.45,
+      bass_boost_db: 0,
+      stereo_width: 1.0,
+    },
     compressor: {
       enabled: isMic,
       threshold_db: -18,
@@ -95,6 +104,16 @@ export function fallbackPreset(): MixerPreset {
     app_routes: [],
     hidden_apps: [],
     show_test_gen: false,
+    ducking: {
+      enabled: false,
+      trigger_chat: true,
+      trigger_mic: true,
+      target_media: true,
+      target_game: false,
+      threshold_db: -34,
+      reduction_db: -10,
+      release_ms: 650,
+    },
   };
 }
 
@@ -221,6 +240,49 @@ export const mixerApi = {
   setDenoise(channel: ChannelId, config: DenoiseConfig) {
     if (!isTauriRuntime()) return;
     void invoke("set_denoise", { channel, config });
+  },
+
+  setEnhancer(channel: ChannelId, config: ChannelEnhancerConfig) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_enhancer", { channel, config });
+  },
+
+  async setDucking(config: DuckingConfig): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("set_ducking", { config });
+  },
+
+  async setMiniMode(enabled: boolean, alwaysOnTop = true): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke("set_mini_mode", { enabled, alwaysOnTop });
+  },
+
+  async setAlwaysOnTop(pinned: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke("set_always_on_top", { pinned });
+  },
+
+  async exportFullBackup(frontendPrefs: Record<string, unknown>): Promise<string> {
+    if (!isTauriRuntime()) {
+      return JSON.stringify(
+        { backup_schema_version: 1, active_session: fallbackPreset(), user_presets: [], frontend_prefs: frontendPrefs },
+        null,
+        2
+      );
+    }
+    return invoke<string>("export_full_backup", { frontendPrefs });
+  },
+
+  async importFullBackup(json: string): Promise<FullBackupImportResult> {
+    if (!isTauriRuntime()) {
+      const parsed = JSON.parse(json);
+      return {
+        preset: parsed.active_session ?? fallbackPreset(),
+        restored_presets_count: parsed.user_presets?.length ?? 0,
+        frontend_prefs: parsed.frontend_prefs ?? {},
+      };
+    }
+    return invoke<FullBackupImportResult>("import_full_backup", { json });
   },
 
   setTestSignal(channel: ChannelId, signal: TestSignalType) {

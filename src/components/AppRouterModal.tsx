@@ -1,5 +1,20 @@
-import React from "react";
-import { Cable, Eye, EyeOff, Headphones, Link2, Radio, RefreshCw, Unlink, Waves, X } from "lucide-react";
+import React, { useRef } from "react";
+import {
+  AudioLines,
+  Cable,
+  Download,
+  Eye,
+  EyeOff,
+  Headphones,
+  Link2,
+  Power,
+  Radio,
+  RefreshCw,
+  Unlink,
+  Upload,
+  Waves,
+  X,
+} from "lucide-react";
 import {
   AppAudioSession,
   AudioDeviceList,
@@ -7,6 +22,7 @@ import {
   CHANNEL_META,
   CHANNEL_ORDER,
   ChannelId,
+  DuckingConfig,
   MixerPreset,
 } from "../types/mixer";
 
@@ -23,6 +39,9 @@ interface AppRouterModalProps {
   onSetChannelInputDevice: (channel: ChannelId, device: string | null) => void;
   onSetAppHidden: (processName: string, hidden: boolean) => void;
   onToggleShowTestGen: () => void;
+  onSetDucking: (cfg: DuckingConfig) => void;
+  onExportFullBackup: () => void;
+  onImportFullBackup: (json: string) => void;
 }
 
 const APP_CHANNELS: ChannelId[] = ["game", "chat", "media", "aux"];
@@ -40,8 +59,35 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onSetChannelInputDevice,
   onSetAppHidden,
   onToggleShowTestGen,
+  onSetDucking,
+  onExportFullBackup,
+  onImportFullBackup,
 }) => {
   const hiddenSet = new Set(preset.hidden_apps.map((h) => h.toLowerCase()));
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const duck = preset.ducking ?? {
+    enabled: false,
+    trigger_chat: true,
+    trigger_mic: true,
+    target_media: true,
+    target_game: false,
+    threshold_db: -34,
+    reduction_db: -10,
+    release_ms: 650,
+  };
+
+  const handleBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        onImportFullBackup(reader.result);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
@@ -335,6 +381,159 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
               </div>
             </div>
           )}
+
+          {/* Auto-Ducking (Voice Priority) Settings */}
+          <div className="dsp-module-card" style={{ gap: 8 }}>
+            <div className="dsp-module-header">
+              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <AudioLines size={13} color="var(--accent-personal)" />
+                Auto-Ducking (Voice Priority)
+              </span>
+              <button
+                className={`btn small ${duck.enabled ? "active" : ""}`}
+                onClick={() => onSetDucking({ ...duck, enabled: !duck.enabled })}
+              >
+                <Power size={10} /> {duck.enabled ? "ON" : "OFF"}
+              </button>
+            </div>
+
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr",
+                gap: 10,
+                fontSize: 11.5,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Triggers:</span>
+                <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={duck.trigger_chat}
+                    onChange={(e) =>
+                      onSetDucking({ ...duck, trigger_chat: e.target.checked })
+                    }
+                  />
+                  CHAT
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={duck.trigger_mic}
+                    onChange={(e) =>
+                      onSetDucking({ ...duck, trigger_mic: e.target.checked })
+                    }
+                  />
+                  MIC
+                </label>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Duck Targets:</span>
+                <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={duck.target_media}
+                    onChange={(e) =>
+                      onSetDucking({ ...duck, target_media: e.target.checked })
+                    }
+                  />
+                  MEDIA
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={duck.target_game}
+                    onChange={(e) =>
+                      onSetDucking({ ...duck, target_game: e.target.checked })
+                    }
+                  />
+                  GAME
+                </label>
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
+              <div className="param-row">
+                <div className="param-label">
+                  <span>Voice Threshold</span>
+                  <span>{duck.threshold_db.toFixed(0)} dBFS</span>
+                </div>
+                <input
+                  type="range"
+                  min={-54}
+                  max={-12}
+                  step={1}
+                  value={duck.threshold_db}
+                  onChange={(e) =>
+                    onSetDucking({ ...duck, threshold_db: parseFloat(e.target.value) })
+                  }
+                />
+              </div>
+              <div className="param-row">
+                <div className="param-label">
+                  <span>Duck Amount</span>
+                  <span>{duck.reduction_db.toFixed(0)} dB</span>
+                </div>
+                <input
+                  type="range"
+                  min={-24}
+                  max={-3}
+                  step={1}
+                  value={duck.reduction_db}
+                  onChange={(e) =>
+                    onSetDucking({ ...duck, reduction_db: parseFloat(e.target.value) })
+                  }
+                />
+              </div>
+              <div className="param-row">
+                <div className="param-label">
+                  <span>Hold / Release</span>
+                  <span>{duck.release_ms.toFixed(0)} ms</span>
+                </div>
+                <input
+                  type="range"
+                  min={150}
+                  max={2000}
+                  step={50}
+                  value={duck.release_ms}
+                  onChange={(e) =>
+                    onSetDucking({ ...duck, release_ms: parseFloat(e.target.value) })
+                  }
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Full Settings Backup & Restore */}
+          <div className="dsp-module-card" style={{ gap: 6 }}>
+            <div className="dsp-module-header">
+              <span>Full Settings Backup &amp; Restore</span>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button className="btn small" onClick={onExportFullBackup}>
+                  <Download size={11} /> Export Full Backup
+                </button>
+                <button
+                  className="btn small active"
+                  onClick={() => backupInputRef.current?.click()}
+                >
+                  <Upload size={11} /> Restore Backup
+                </button>
+                <input
+                  ref={backupInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  style={{ display: "none" }}
+                  onChange={handleBackupFile}
+                />
+              </div>
+            </div>
+            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              Exports or restores your active mixer session, all saved user presets, app routes,
+              hidden apps, auto-ducking rules, console theme, and custom colors in one portable file.
+            </div>
+          </div>
         </div>
       </div>
     </div>

@@ -19,8 +19,9 @@ use audio_engine::policy_config::{
     list_active_render_endpoints, set_process_render_device, set_system_default_render_device,
 };
 use audio_engine::protocol::{
-    AppRouteEntry, BusId, ChannelId, CompressorConfig, DenoiseConfig, EngineCommand, EqBandConfig,
-    GateConfig, LimiterConfig, MeterFrame, MixerPreset, TestSignalType, NUM_CHANNELS,
+    AppRouteEntry, BusId, ChannelEnhancerConfig, ChannelId, CompressorConfig, DenoiseConfig,
+    DuckingConfig, EngineCommand, EqBandConfig, GateConfig, LimiterConfig, MeterFrame, MixerPreset,
+    TestSignalType, NUM_CHANNELS,
 };
 use audio_engine::wasapi_loopback::spawn_wasapi_loopback_analyzer;
 use audio_engine::wasapi_sessions::{
@@ -33,15 +34,18 @@ use ringbuf::HeapCons;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent,
+};
 
 use crate::audio_host::{enumerate_devices, AudioDeviceList, AudioSupervisor, StreamMeta};
 use crate::autostart::{
     is_autostart_enabled, set_autostart_enabled, spawn_focus_listener, SingleInstanceGuard,
 };
 use crate::presets::{
-    delete_user_preset, list_all_presets, load_last_session, load_preset_by_name,
-    load_window_geometry, save_last_session, save_user_preset, save_window_geometry,
+    delete_user_preset, list_all_presets, load_all_user_presets, load_last_session,
+    load_preset_by_name, load_window_geometry, restore_user_presets, save_last_session,
+    save_user_preset, save_window_geometry, FullBackupBundle, FullBackupImportResult,
     PresetSummary, WindowGeometry,
 };
 use crate::sonar_import::{
@@ -60,6 +64,9 @@ struct MixerRuntime {
     tray_dev_names: Vec<String>,
     tray_preset_names: Vec<String>,
     selected_channel: ChannelId,
+    duck_media_gain: f32,
+    duck_game_gain: f32,
+    is_mini_mode: bool,
     sessions_dirty: bool,
     mic_vol_dirty: bool,
     preset_dirty: bool,
@@ -122,7 +129,12 @@ impl MixerRuntime {
             // from attenuating it smoothly across the full 0..100% range.
             let in_gain = db_to_linear(ch.input_gain_db.clamp(-24.0, 24.0));
             let ch_lin = (fader_to_linear(ch.personal_fader) * in_gain).clamp(0.0, 1.0);
-            let lin = (ch_lin * cm * master_lin).clamp(0.0, 1.0);
+            let duck_mult = match ch.id {
+                ChannelId::Media => self.duck_media_gain,
+                ChannelId::Game => self.duck_game_gain,
+                _ => 1.0,
+            };
+            let lin = (ch_lin * cm * master_lin * duck_mult).clamp(0.0, 1.0);
             gains[idx] = lin;
             mutes[idx] = muted;
 
@@ -550,6 +562,35 @@ fn set_denoise(state: State<'_, AppState>, channel: ChannelId, config: DenoiseCo
 }
 
 #[tauri::command]
+fn set_enhancer(state: State<'_, AppState>, channel: ChannelId, config: ChannelEnhancerConfig) {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset.channels[channel.index()].enhancer = config;
+    rt.mark_preset_dirty();
+    rt.handle.send(EngineCommand::SetEnhancer {
+        ch: channel,
+        config,
+    });
+}
+
+#[tauri::command]
+fn set_ducking(state: State<'_, AppState>, config: DuckingConfig) -> MixerPreset {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset.ducking = config;
+    if !config.enabled {
+        rt.duck_media_gain = 1.0;
+        rt.duck_game_gain = 1.0;
+        rt.handle.send(EngineCommand::SetDuckingGain {
+            media_gain: 1.0,
+            game_gain: 1.0,
+        });
+        rt.sessions_dirty = true;
+    }
+    let copy = rt.preset.clone();
+    save_last_session(&copy);
+    copy
+}
+
+#[tauri::command]
 fn set_test_signal(state: State<'_, AppState>, channel: ChannelId, signal: TestSignalType) {
     let mut rt = state.runtime.lock().unwrap();
     rt.preset.channels[channel.index()].test_signal = signal;
@@ -767,6 +808,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         let existing_routes = rt.preset.app_routes.clone();
         let existing_hidden = rt.preset.hidden_apps.clone();
         let show_test_gen = rt.preset.show_test_gen;
+        let existing_ducking = rt.preset.ducking;
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -779,6 +821,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         rt.preset.app_routes = existing_routes;
         rt.preset.hidden_apps = existing_hidden;
         rt.preset.show_test_gen = show_test_gen;
+        rt.preset.ducking = existing_ducking;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -859,6 +902,146 @@ fn set_show_test_gen(state: State<'_, AppState>, show: bool) -> MixerPreset {
     let copy = rt.preset.clone();
     save_last_session(&copy);
     copy
+}
+
+#[tauri::command]
+fn set_mini_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+    always_on_top: Option<bool>,
+) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window unavailable".to_string())?;
+
+    if enabled {
+        let was_mini = state.runtime.lock().unwrap().is_mini_mode;
+        if !was_mini {
+            capture_and_save_window_geometry(&win.as_ref().window());
+        }
+        state.runtime.lock().unwrap().is_mini_mode = true;
+        if win.is_maximized().unwrap_or(false) {
+            let _ = win.unmaximize();
+        }
+        let _ = win.set_min_size(Some(LogicalSize::new(380.0_f64, 134.0_f64)));
+        let _ = win.set_size(LogicalSize::new(476.0_f64, 162.0_f64));
+        let _ = win.set_always_on_top(always_on_top.unwrap_or(true));
+    } else {
+        state.runtime.lock().unwrap().is_mini_mode = false;
+        let _ = win.set_always_on_top(false);
+        let _ = win.set_min_size(Some(LogicalSize::new(1040.0_f64, 640.0_f64)));
+        if let Some(g) = load_window_geometry() {
+            let _ = win.set_size(PhysicalSize::new(g.width, g.height));
+            let _ = win.set_position(PhysicalPosition::new(g.x, g.y));
+            if g.maximized {
+                let _ = win.maximize();
+            }
+        } else {
+            let _ = win.set_size(LogicalSize::new(1280.0_f64, 760.0_f64));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_always_on_top(app: AppHandle, pinned: bool) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window unavailable".to_string())?;
+    win.set_always_on_top(pinned)
+        .map_err(|e| format!("Failed to update always-on-top: {e}"))
+}
+
+#[tauri::command]
+fn export_full_backup(
+    state: State<'_, AppState>,
+    frontend_prefs: serde_json::Value,
+) -> Result<String, String> {
+    let active_session = state.runtime.lock().unwrap().preset.clone();
+    let bundle = FullBackupBundle {
+        backup_schema_version: 1,
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        active_session,
+        user_presets: load_all_user_presets(),
+        window_geometry: load_window_geometry(),
+        frontend_prefs,
+    };
+    serde_json::to_string_pretty(&bundle)
+        .map_err(|e| format!("Failed to serialize backup bundle: {e}"))
+}
+
+#[tauri::command]
+fn import_full_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    json: String,
+) -> Result<FullBackupImportResult, String> {
+    let bundle: FullBackupBundle = serde_json::from_str(&json)
+        .map_err(|e| format!("Invalid AudioMix backup file: {e}"))?;
+
+    let restored_presets_count = restore_user_presets(&bundle.user_presets);
+    if let Some(g) = bundle.window_geometry {
+        save_window_geometry(g);
+    }
+
+    let (avail_in, avail_out) = enumerate_devices();
+    let has_out = |name: &str| avail_out.iter().any(|d| d.name.eq_ignore_ascii_case(name));
+    let has_in = |name: &str| avail_in.iter().any(|d| d.name.eq_ignore_ascii_case(name));
+
+    let preset_copy = {
+        let mut rt = state.runtime.lock().unwrap();
+        let prev_personal = rt.preset.personal_output_device.clone();
+        let prev_stream = rt.preset.stream_output_device.clone();
+        let prev_in: [Option<String>; NUM_CHANNELS] =
+            core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
+        let prev_out: [Option<String>; NUM_CHANNELS] =
+            core::array::from_fn(|i| rt.preset.channels[i].output_device.clone());
+
+        let mut next = bundle.active_session;
+        if let Some(ref d) = next.personal_output_device {
+            if !has_out(d) {
+                next.personal_output_device = prev_personal;
+            }
+        }
+        if let Some(ref d) = next.stream_output_device {
+            if !has_out(d) {
+                next.stream_output_device = prev_stream;
+            }
+        }
+        for i in 0..NUM_CHANNELS {
+            if let Some(ref d) = next.channels[i].input_device {
+                if !has_in(d) {
+                    next.channels[i].input_device = prev_in[i].clone();
+                }
+            }
+            if let Some(ref d) = next.channels[i].output_device {
+                if !has_out(d) {
+                    next.channels[i].output_device = prev_out[i].clone();
+                }
+            }
+        }
+
+        rt.preset = next;
+        rt.duck_media_gain = 1.0;
+        rt.duck_game_gain = 1.0;
+        rt.rebuild_routes_map();
+        rt.mic_vol_dirty = true;
+        let copy = rt.preset.clone();
+        rt.handle.push_preset(&copy);
+        save_last_session(&copy);
+        copy
+    };
+
+    state.rebuild_audio();
+    refresh_tray_ui(&app, None);
+    let _ = app.emit("mixer://devices-changed", ());
+
+    Ok(FullBackupImportResult {
+        preset: preset_copy,
+        restored_presets_count,
+        frontend_prefs: bundle.frontend_prefs,
+    })
 }
 
 #[tauri::command]
@@ -1064,6 +1247,13 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
         // Fallback 3.0 s mic loudness ring (90 x ~33 ms) when MON & Streamer Mode are off
         let mut win_mic_sq_ring = [0.0_f64; 90];
         let mut win_mic_sq_pos = 0usize;
+        // Auto-Ducking (Voice Priority) envelope state
+        let mut duck_media_gain: f32 = 1.0;
+        let mut duck_game_gain: f32 = 1.0;
+        let mut last_sent_duck_media: f32 = 1.0;
+        let mut last_sent_duck_game: f32 = 1.0;
+        let mut last_voice_trigger: Option<Instant> = None;
+        let mut last_duck_session_sync = Instant::now();
         let mut tick_count: u64 = 0;
 
         loop {
@@ -1110,13 +1300,13 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 .map(|g| *g)
                 .unwrap_or_default();
 
-            let (mic_dsp_active, selected_ch) = {
+            let (mic_dsp_active, selected_ch, duck_cfg) = {
                 let rt = state.runtime.lock().unwrap();
                 let mic = &rt.preset.channels[ChannelId::Mic.index()];
                 let active = mic.test_signal != TestSignalType::Off
                     || (mic.input_device.is_some()
                         && (!mic.personal_mute || rt.preset.streamer_mode));
-                (active, rt.selected_channel)
+                (active, rt.selected_channel, rt.preset.ducking)
             };
 
             // Update 3-second Windows Mic loudness estimate on every 2nd tick (~30 Hz)
@@ -1160,6 +1350,80 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 } else {
                     (-0.691 + 10.0 * (avg_sq * 2.0).log10()).clamp(-70.0, 3.0) as f32
                 }
+            };
+
+            // Auto-Ducking (Voice Priority): smoothly attenuate Media and/or Game while Chat or Mic speaks
+            if duck_cfg.enabled {
+                let chat_peak = merged.channels[ChannelId::Chat.index()]
+                    .peak_l_db
+                    .max(merged.channels[ChannelId::Chat.index()].peak_r_db);
+                let mic_peak = merged.channels[ChannelId::Mic.index()]
+                    .peak_l_db
+                    .max(merged.channels[ChannelId::Mic.index()].peak_r_db);
+                let triggered = (duck_cfg.trigger_chat && chat_peak > duck_cfg.threshold_db)
+                    || (duck_cfg.trigger_mic && mic_peak > duck_cfg.threshold_db);
+                if triggered {
+                    last_voice_trigger = Some(Instant::now());
+                }
+                let in_hold = last_voice_trigger
+                    .map(|t| {
+                        t.elapsed().as_secs_f32() * 1000.0
+                            < duck_cfg.release_ms.clamp(120.0, 3000.0)
+                    })
+                    .unwrap_or(false);
+
+                let atten_lin = db_to_linear(duck_cfg.reduction_db.clamp(-24.0, -3.0));
+                let target_media = if in_hold && duck_cfg.target_media {
+                    atten_lin
+                } else {
+                    1.0
+                };
+                let target_game = if in_hold && duck_cfg.target_game {
+                    atten_lin
+                } else {
+                    1.0
+                };
+
+                let step_m = if target_media < duck_media_gain { 0.36 } else { 0.085 };
+                let step_g = if target_game < duck_game_gain { 0.36 } else { 0.085 };
+                duck_media_gain += (target_media - duck_media_gain) * step_m;
+                duck_game_gain += (target_game - duck_game_gain) * step_g;
+                if (1.0 - duck_media_gain).abs() < 0.005 {
+                    duck_media_gain = 1.0;
+                }
+                if (1.0 - duck_game_gain).abs() < 0.005 {
+                    duck_game_gain = 1.0;
+                }
+            } else {
+                duck_media_gain = 1.0;
+                duck_game_gain = 1.0;
+                last_voice_trigger = None;
+            }
+
+            if (duck_media_gain - last_sent_duck_media).abs() > 0.006
+                || (duck_game_gain - last_sent_duck_game).abs() > 0.006
+            {
+                last_sent_duck_media = duck_media_gain;
+                last_sent_duck_game = duck_game_gain;
+                let mut rt = state.runtime.lock().unwrap();
+                rt.duck_media_gain = duck_media_gain;
+                rt.duck_game_gain = duck_game_gain;
+                rt.handle.send(EngineCommand::SetDuckingGain {
+                    media_gain: duck_media_gain,
+                    game_gain: duck_game_gain,
+                });
+                if last_duck_session_sync.elapsed() >= Duration::from_millis(60) {
+                    rt.sessions_dirty = true;
+                    last_duck_session_sync = Instant::now();
+                }
+            }
+
+            let min_duck = duck_media_gain.min(duck_game_gain);
+            merged.ducking_active = duck_cfg.enabled && min_duck < 0.96;
+            merged.ducking_db = if min_duck < 0.995 {
+                (20.0 * min_duck.log10()).clamp(-24.0, 0.0)
+            } else {
+                0.0
             };
 
             let _ = app.emit("mixer://meters", merged);
@@ -1519,6 +1783,11 @@ fn capture_and_save_window_geometry(window: &tauri::Window) {
     if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
         return;
     }
+    if let Some(state) = window.app_handle().try_state::<AppState>() {
+        if state.runtime.lock().unwrap().is_mini_mode {
+            return;
+        }
+    }
     let maximized = window.is_maximized().unwrap_or(false);
     if maximized {
         // Keep last normal bounds while updating maximized flag if possible
@@ -1574,6 +1843,9 @@ pub fn run() {
         tray_dev_names: Vec::new(),
         tray_preset_names: Vec::new(),
         selected_channel: ChannelId::Game,
+        duck_media_gain: 1.0,
+        duck_game_gain: 1.0,
+        is_mini_mode: false,
         sessions_dirty: true,
         mic_vol_dirty: false,
         preset_dirty: false,
@@ -1820,7 +2092,13 @@ pub fn run() {
             set_compressor,
             set_limiter,
             set_denoise,
+            set_enhancer,
+            set_ducking,
             set_test_signal,
+            set_mini_mode,
+            set_always_on_top,
+            export_full_backup,
+            import_full_backup,
             set_channel_input_device,
             set_channel_output_device,
             set_link_output_devices,

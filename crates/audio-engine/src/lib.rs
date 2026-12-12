@@ -129,6 +129,10 @@ impl EngineHandle {
             for (idx, band) in ch.eq_bands.iter().enumerate() {
                 let _ = self.send_eq_band(id, idx, band);
             }
+            let _ = self.send(EngineCommand::SetEnhancer {
+                ch: id,
+                config: ch.enhancer,
+            });
             let _ = self.send(EngineCommand::SetCompressor {
                 ch: id,
                 config: ch.compressor,

@@ -5,9 +5,11 @@ import {
   AudioDeviceList,
   BusId,
   CHANNEL_ORDER,
+  ChannelEnhancerConfig,
   ChannelId,
   CompressorConfig,
   DenoiseConfig,
+  DuckingConfig,
   emptyMeterFrame,
   EqBandConfig,
   faderToDb,
@@ -22,7 +24,16 @@ import {
   TestSignalType,
 } from "./types/mixer";
 import { fallbackPreset, mixerApi } from "./utils/tauriBridge";
-import { applyTheme, loadSavedTheme, THEMES, ThemeId } from "./themes";
+import {
+  applyCustomColors,
+  applyTheme,
+  CustomColorConfig,
+  loadCustomColors,
+  loadSavedTheme,
+  resolveChannelColor,
+  THEMES,
+  ThemeId,
+} from "./themes";
 import { TopBar } from "./components/TopBar";
 import { ChannelStrip } from "./components/ChannelStrip";
 import { MeterCanvas } from "./components/MeterCanvas";
@@ -31,6 +42,7 @@ import { DspPanel } from "./components/DspPanel";
 import { AppRouterModal } from "./components/AppRouterModal";
 import { SonarImportModal } from "./components/SonarImportModal";
 import { AppDropZone, DropTargetId } from "./components/AppDropZone";
+import { MiniConsole } from "./components/MiniConsole";
 
 /** Isolated low-frequency (6 Hz) Master Short-Term LUFS readout so App never re-renders on meter frames. */
 const MasterLufsBadge: React.FC<{ meterRef: React.MutableRefObject<MeterFrame> }> = ({
@@ -88,6 +100,11 @@ export default function App() {
   const [sonarImportOpen, setSonarImportOpen] = useState(false);
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [theme, setTheme] = useState<ThemeId>(() => loadSavedTheme());
+  const [customColors, setCustomColors] = useState<CustomColorConfig>(() =>
+    loadCustomColors()
+  );
+  const [miniMode, setMiniMode] = useState(false);
+  const [miniPinned, setMiniPinned] = useState(true);
   const [dragState, setDragState] = useState<{
     session: AppAudioSession;
     x: number;
@@ -268,9 +285,125 @@ export default function App() {
   const handleChangeTheme = (next: ThemeId) => {
     setTheme(next);
     applyTheme(next);
+    applyCustomColors(customColors);
     const meta = THEMES.find((t) => t.id === next);
     if (meta) {
       showToast(`Theme switched to ${meta.name}`);
+    }
+  };
+
+  const handleChangeCustomColors = (next: CustomColorConfig) => {
+    setCustomColors(next);
+    applyCustomColors(next);
+  };
+
+  const handleSetDucking = async (cfg: DuckingConfig) => {
+    try {
+      const updated = await mixerApi.setDucking(cfg);
+      setPreset(updated);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleToggleDucking = async () => {
+    const cur = preset.ducking ?? {
+      enabled: false,
+      trigger_chat: true,
+      trigger_mic: true,
+      target_media: true,
+      target_game: false,
+      threshold_db: -34,
+      reduction_db: -10,
+      release_ms: 650,
+    };
+    const next = { ...cur, enabled: !cur.enabled };
+    await handleSetDucking(next);
+    showToast(
+      next.enabled
+        ? "Auto-Ducking (Voice Priority) enabled"
+        : "Auto-Ducking disabled"
+    );
+  };
+
+  const handleEnterMiniMode = async () => {
+    try {
+      setRouterOpen(false);
+      setSonarImportOpen(false);
+      await mixerApi.setMiniMode(true, miniPinned);
+      setMiniMode(true);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleExitMiniMode = async () => {
+    try {
+      await mixerApi.setMiniMode(false, false);
+      setMiniMode(false);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleToggleMiniPin = async () => {
+    const next = !miniPinned;
+    setMiniPinned(next);
+    try {
+      await mixerApi.setAlwaysOnTop(next);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleExportFullBackup = async () => {
+    try {
+      const json = await mixerApi.exportFullBackup({
+        theme,
+        custom_colors: customColors,
+      });
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `audiomix-backup-${stamp}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("Exported full AudioMix backup");
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleImportFullBackup = async (json: string) => {
+    try {
+      const res = await mixerApi.importFullBackup(json);
+      setPreset(res.preset);
+      setPresets(await mixerApi.listPresets());
+      await refreshDevicesAndSessions();
+      if (res.frontend_prefs?.theme) {
+        const t = res.frontend_prefs.theme as ThemeId;
+        if (THEMES.some((item) => item.id === t)) {
+          setTheme(t);
+          applyTheme(t);
+        }
+      }
+      if (res.frontend_prefs?.custom_colors) {
+        const cc: CustomColorConfig = {
+          accent: res.frontend_prefs.custom_colors.accent ?? null,
+          channels: res.frontend_prefs.custom_colors.channels ?? {},
+        };
+        setCustomColors(cc);
+        applyCustomColors(cc);
+      }
+      showToast(
+        `Restored backup (${res.restored_presets_count} user preset${
+          res.restored_presets_count === 1 ? "" : "s"
+        } + settings)`
+      );
+    } catch (err) {
+      showToast(String(err), true);
     }
   };
 
@@ -331,6 +464,11 @@ export default function App() {
   const handleCompressor = (cfg: CompressorConfig) => {
     mixerApi.setCompressor(selectedChannel, cfg);
     updateChannelLocal(selectedChannel, (c) => ({ ...c, compressor: cfg }));
+  };
+
+  const handleEnhancer = (cfg: ChannelEnhancerConfig) => {
+    mixerApi.setEnhancer(selectedChannel, cfg);
+    updateChannelLocal(selectedChannel, (c) => ({ ...c, enhancer: cfg }));
   };
 
   const handleLimiter = (cfg: LimiterConfig) => {
@@ -570,19 +708,53 @@ export default function App() {
     }
   };
 
+  if (miniMode) {
+    return (
+      <>
+        <MiniConsole
+          preset={preset}
+          outputDevices={devices.outputs}
+          micHwStatus={micHwStatus}
+          pinned={miniPinned}
+          meterRef={meterRef}
+          onExitMiniMode={() => void handleExitMiniMode()}
+          onTogglePin={() => void handleToggleMiniPin()}
+          onToggleMicMute={() => void handleMicHardwareMuteToggle(!micHwStatus.muted)}
+          onToggleMasterMute={() =>
+            handleMasterMute("personal", !preset.personal_master_mute)
+          }
+          onToggleDucking={() => void handleToggleDucking()}
+          onMasterFader={(f) => handleMasterFader("personal", f)}
+          onChatMix={handleChatMix}
+          onOutputDeviceChange={(dev) => void handleSetOutputDevice("personal", dev)}
+        />
+        {toast && (
+          <div className={`toast-banner ${toast.isError ? "error" : ""}`}>
+            {toast.text}
+          </div>
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="app-shell">
       <TopBar
         presetName={preset.name}
         presets={presets}
         streamerMode={preset.streamer_mode}
+        duckingEnabled={preset.ducking?.enabled ?? false}
         autostartEnabled={autostartEnabled}
         theme={theme}
+        customColors={customColors}
         devices={devices}
         meterRef={meterRef}
         onToggleStreamerMode={handleToggleStreamerMode}
+        onToggleDucking={() => void handleToggleDucking()}
         onToggleAutostart={() => void handleToggleAutostart()}
+        onEnterMiniMode={() => void handleEnterMiniMode()}
         onChangeTheme={handleChangeTheme}
+        onChangeCustomColors={handleChangeCustomColors}
         onOpenRouter={() => {
           void refreshDevicesAndSessions();
           setRouterOpen(true);
@@ -607,6 +779,7 @@ export default function App() {
                 key={ch.id}
                 channel={ch}
                 channelIndex={idx}
+                channelColor={resolveChannelColor(ch.id, customColors)}
                 streamerMode={preset.streamer_mode}
                 showTestGen={preset.show_test_gen}
                 selected={selectedChannel === ch.id}
@@ -823,6 +996,7 @@ export default function App() {
         <DspPanel
           channel={activeChannel}
           channelIndex={selectedIndex}
+          channelColor={resolveChannelColor(activeChannel.id, customColors)}
           sampleRate={devices.engine_sample_rate}
           meterRef={meterRef}
           spectrumRef={spectrumRef}
@@ -832,6 +1006,7 @@ export default function App() {
           onEqEnabledChange={handleEqEnabled}
           onEqBandChange={handleEqBand}
           onApplyEqBands={handleApplyEqBands}
+          onEnhancerChange={handleEnhancer}
           onCompressorChange={handleCompressor}
           onLimiterChange={handleLimiter}
         />
@@ -855,6 +1030,9 @@ export default function App() {
           }
           onSetAppHidden={(p, h) => void handleSetAppHidden(p, h)}
           onToggleShowTestGen={() => void handleToggleShowTestGen()}
+          onSetDucking={(cfg) => void handleSetDucking(cfg)}
+          onExportFullBackup={() => void handleExportFullBackup()}
+          onImportFullBackup={(json) => void handleImportFullBackup(json)}
         />
       )}
 

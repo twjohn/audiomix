@@ -1,32 +1,47 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
+  AudioLines,
   Cable,
   Check,
   Download,
   Palette,
+  PictureInPicture2,
   Power,
   Radio,
+  RotateCcw,
   Save,
   SlidersHorizontal,
   Sparkles,
   Trash2,
   Upload,
 } from "lucide-react";
-import { AudioDeviceList, MeterFrame, PresetSummary } from "../types/mixer";
-import { THEMES, ThemeId } from "../themes";
+import {
+  AudioDeviceList,
+  CHANNEL_META,
+  CHANNEL_ORDER,
+  ChannelId,
+  MeterFrame,
+  PresetSummary,
+} from "../types/mixer";
+import { CustomColorConfig, resolveChannelColor, THEMES, ThemeId } from "../themes";
 
 interface TopBarProps {
   presetName: string;
   presets: PresetSummary[];
   streamerMode: boolean;
+  duckingEnabled: boolean;
   autostartEnabled: boolean;
   theme: ThemeId;
+  customColors: CustomColorConfig;
   devices: AudioDeviceList;
   meterRef: React.MutableRefObject<MeterFrame>;
   onToggleStreamerMode: () => void;
+  onToggleDucking: () => void;
   onToggleAutostart: () => void;
+  onEnterMiniMode: () => void;
   onChangeTheme: (theme: ThemeId) => void;
+  onChangeCustomColors: (colors: CustomColorConfig) => void;
   onOpenRouter: () => void;
   onOpenSonarImport: () => void;
   onApplyPreset: (name: string) => void;
@@ -40,13 +55,18 @@ export const TopBar: React.FC<TopBarProps> = ({
   presetName,
   presets,
   streamerMode,
+  duckingEnabled,
   autostartEnabled,
   theme,
+  customColors,
   devices,
   meterRef,
   onToggleStreamerMode,
+  onToggleDucking,
   onToggleAutostart,
+  onEnterMiniMode,
   onChangeTheme,
+  onChangeCustomColors,
   onOpenRouter,
   onOpenSonarImport,
   onApplyPreset,
@@ -63,6 +83,8 @@ export const TopBar: React.FC<TopBarProps> = ({
     xruns: 0,
     sr: 48000,
     buf: 128,
+    duckingActive: false,
+    duckingDb: 0,
   });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const themePickerRef = useRef<HTMLDivElement | null>(null);
@@ -101,6 +123,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         xruns: m.xrun_count,
         sr: m.sample_rate || devices.engine_sample_rate,
         buf: m.buffer_frames || 128,
+        duckingActive: m.ducking_active,
+        duckingDb: m.ducking_db,
       });
     }, 250);
     return () => window.clearInterval(id);
@@ -231,6 +255,24 @@ export const TopBar: React.FC<TopBarProps> = ({
           Streamer Mode: {streamerMode ? "ON" : "OFF"}
         </button>
 
+        {/* Auto-Ducking (Voice Priority) Toggle */}
+        <button
+          className={`btn small ${
+            telemetry.duckingActive
+              ? "ducking-live"
+              : duckingEnabled
+                ? "active"
+                : ""
+          }`}
+          onClick={onToggleDucking}
+          title="Auto-Ducking (Voice Priority): smoothly dips Media/Game when Chat or Mic speaks (configure in Apps & Devices)"
+        >
+          <AudioLines size={12} />
+          {telemetry.duckingActive
+            ? `Duck ${telemetry.duckingDb.toFixed(0)}dB`
+            : `Ducking: ${duckingEnabled ? "ON" : "OFF"}`}
+        </button>
+
         {/* SteelSeries GG Sonar Importer */}
         <button
           className="btn"
@@ -255,12 +297,21 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Cable size={13} /> Apps &amp; Devices
         </button>
 
-        {/* Console Theme Switcher */}
+        {/* Compact Floating Mini-Mode Button */}
+        <button
+          className="btn small"
+          onClick={onEnterMiniMode}
+          title="Switch to compact always-on-top Mini-Mode bar for a second monitor"
+        >
+          <PictureInPicture2 size={13} /> Mini
+        </button>
+
+        {/* Console Theme & Custom Color Switcher */}
         <div className="theme-picker-wrap" ref={themePickerRef}>
           <button
             className={`btn small ${themeOpen ? "active" : ""}`}
             onClick={() => setThemeOpen((o) => !o)}
-            title="Switch console color theme"
+            title="Switch console theme & customize accent/channel colors"
           >
             <Palette size={13} />
           </button>
@@ -275,7 +326,6 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className={`theme-option-btn ${isSelected ? "selected" : ""}`}
                     onClick={() => {
                       onChangeTheme(t.id);
-                      setThemeOpen(false);
                     }}
                   >
                     <div style={{ minWidth: 0 }}>
@@ -307,6 +357,77 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </button>
                 );
               })}
+
+              {/* Custom Accent & Per-Channel Color Overrides */}
+              <div className="color-picker-section">
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    marginBottom: 4,
+                  }}
+                >
+                  <span className="theme-popover-title" style={{ padding: 0 }}>
+                    Custom Colors
+                  </span>
+                  {(customColors.accent ||
+                    Object.keys(customColors.channels).length > 0) && (
+                    <button
+                      className="btn small"
+                      style={{ padding: "1px 5px", fontSize: 10 }}
+                      onClick={() =>
+                        onChangeCustomColors({ accent: null, channels: {} })
+                      }
+                      title="Reset custom accent & channel colors to theme defaults"
+                    >
+                      <RotateCcw size={9} /> Reset
+                    </button>
+                  )}
+                </div>
+
+                <label className="color-row">
+                  <span>UI Accent</span>
+                  <input
+                    type="color"
+                    value={customColors.accent ?? "#38bdf8"}
+                    onChange={(e) =>
+                      onChangeCustomColors({
+                        ...customColors,
+                        accent: e.target.value,
+                      })
+                    }
+                  />
+                </label>
+
+                <div className="channel-color-grid">
+                  {CHANNEL_ORDER.map((chId: ChannelId) => {
+                    const resolved = resolveChannelColor(chId, customColors).color;
+                    return (
+                      <label
+                        key={chId}
+                        className="channel-color-item"
+                        title={`Customize ${CHANNEL_META[chId].label} strip & EQ color`}
+                      >
+                        <input
+                          type="color"
+                          value={resolved}
+                          onChange={(e) =>
+                            onChangeCustomColors({
+                              ...customColors,
+                              channels: {
+                                ...customColors.channels,
+                                [chId]: e.target.value,
+                              },
+                            })
+                          }
+                        />
+                        <span>{CHANNEL_META[chId].label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           )}
         </div>
