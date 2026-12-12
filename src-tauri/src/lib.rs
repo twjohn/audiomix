@@ -1783,11 +1783,44 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                     .map(|e| e.display_name.clone());
                 let cur_sig = (names, cur_default.clone());
 
+                let mut virtual_reconnect: Option<(
+                    Option<String>,
+                    Option<String>,
+                    HashMap<String, ChannelId>,
+                    ChannelSessionTargets,
+                    [Option<String>; NUM_CHANNELS],
+                )> = None;
+
                 if let Some(prev_sig) = &last_render_sig {
                     if prev_sig != &cur_sig {
                         devices_changed = true;
                         let default_changed_externally = prev_sig.1 != cur_sig.1;
-                        if default_changed_externally {
+                        let is_virt = {
+                            let rt = state.runtime.lock().unwrap();
+                            rt.preset.virtual_dsp_mode
+                        };
+                        if is_virt {
+                            // Virtual cables finished attaching (e.g. shortly after Windows boot):
+                            // automatically rebuild audio streams and re-lock default sink & physical mic.
+                            let rt = state.runtime.lock().unwrap();
+                            let primary_sink = rt.preset.channel_virtual_sinks[0]
+                                .clone()
+                                .filter(|s| cur_sig.0.iter().any(|n| n.eq_ignore_ascii_case(s)));
+                            let phys_mic = rt.preset.channels[ChannelId::Mic.index()]
+                                .input_device
+                                .clone()
+                                .filter(|d| !is_virtual_audio_device_name(d));
+                            if primary_sink.is_some() {
+                                needs_rebuild = true;
+                                virtual_reconnect = Some((
+                                    primary_sink,
+                                    phys_mic,
+                                    rt.routes.clone(),
+                                    rt.compute_session_targets(),
+                                    rt.channel_effective_outputs(),
+                                ));
+                            }
+                        } else if default_changed_externally {
                             if let Some(new_def) = cur_default {
                                 let mut rt = state.runtime.lock().unwrap();
                                 if !rt.preset.virtual_dsp_mode
@@ -1814,6 +1847,25 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                     }
                 }
                 last_render_sig = Some(cur_sig);
+
+                if let Some((primary_sink, phys_mic, routes, targets, ch_outputs)) =
+                    virtual_reconnect
+                {
+                    if let Some(sink) = primary_sink.as_deref() {
+                        let _ = set_system_default_render_device(sink);
+                    }
+                    if let Some(mic) = phys_mic.as_deref() {
+                        let _ = set_system_default_capture_device(mic);
+                    }
+                    let sessions = enumerate_and_sync(&routes, Some(&targets));
+                    let mut rt = state.runtime.lock().unwrap();
+                    sync_windows_app_endpoints(
+                        &sessions,
+                        &ch_outputs,
+                        &mut rt.applied_pid_devices,
+                        true,
+                    );
+                }
 
                 if needs_rebuild {
                     state.rebuild_audio();
