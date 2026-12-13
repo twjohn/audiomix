@@ -6,6 +6,12 @@ export type ThemeId =
   | "cyberpunk"
   | "amber"
   | "emerald"
+  | "crimson"
+  | "nord"
+  | "dracula"
+  | "sakura"
+  | "ocean"
+  | "graphite"
   | "daylight";
 
 export interface ThemeOption {
@@ -55,6 +61,42 @@ export const THEMES: ThemeOption[] = [
     name: "Broadcast Emerald",
     description: "Obsidian pine & mint broadcast desk",
     swatches: ["#06100c", "#0f1e17", "#10b981"],
+  },
+  {
+    id: "crimson",
+    name: "Crimson Tactical",
+    description: "Stealth obsidian & esports crimson",
+    swatches: ["#0c080a", "#1c1015", "#f43f5e"],
+  },
+  {
+    id: "nord",
+    name: "Arctic Nord",
+    description: "Polar night slate & glacial frost blue",
+    swatches: ["#1b2029", "#283040", "#88c0d0"],
+  },
+  {
+    id: "dracula",
+    name: "Velvet Dracula",
+    description: "Twilight charcoal with lavender & pink",
+    swatches: ["#171822", "#26283a", "#bd93f9"],
+  },
+  {
+    id: "sakura",
+    name: "Sakura Dusk",
+    description: "Lo-fi plum desk & cherry blossom rose",
+    swatches: ["#140d14", "#241624", "#f9a8d4"],
+  },
+  {
+    id: "ocean",
+    name: "Abyssal Deep",
+    description: "Deep-sea navy & bioluminescent teal",
+    swatches: ["#040c18", "#0b1f38", "#06b6d4"],
+  },
+  {
+    id: "graphite",
+    name: "Matte Titanium",
+    description: "Neutral monochrome mastering console",
+    swatches: ["#111214", "#1f2126", "#e2e8f0"],
   },
   {
     id: "daylight",
