@@ -2539,6 +2539,10 @@ pub fn run() {
         return;
     };
 
+    // Opt AudioMix out of Windows 11 EcoQoS background Efficiency Mode & timer throttling
+    // while keeping normal process priority (only the 5 RT audio threads use MMCSS Pro Audio).
+    audio_engine::rt_priority::disable_windows_eco_qos();
+
     let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "--background");
 
     let initial_preset = load_last_session();

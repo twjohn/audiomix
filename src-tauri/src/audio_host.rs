@@ -11,6 +11,7 @@ use audio_engine::policy_config::{
 };
 use audio_engine::protocol::{MeterFrame, MixerPreset, NUM_CHANNELS};
 use audio_engine::resample::AdaptiveInputConsumer;
+use audio_engine::rt_priority::MmcssAudioGuard;
 use audio_engine::usbip_audio::{NativeVirtualAudioHost, NativeVirtualStatus};
 use audio_engine::EngineHandle;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -543,13 +544,15 @@ fn build_streams(
             .collect();
 
         let err_flag = Arc::clone(&device_error);
-        let mut ftz_initialized = false;
+        let mut rt_initialized = false;
+        let mut _mmcss_guard: Option<MmcssAudioGuard> = None;
         let built = dev.build_output_stream(
             &cfg,
             move |data: &mut [f32], _| {
-                if !ftz_initialized {
+                if !rt_initialized {
                     enable_ftz_daz();
-                    ftz_initialized = true;
+                    _mmcss_guard = Some(MmcssAudioGuard::register_pro_audio());
+                    rt_initialized = true;
                 }
                 let t0 = Instant::now();
                 let ch_count = out_channels.max(1);

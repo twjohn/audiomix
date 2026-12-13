@@ -73,7 +73,13 @@ impl AdaptiveInputConsumer {
         let in_r = input_rate.max(8000);
         let out_r = output_rate.max(8000);
         let nominal_ratio = (in_r as f64) / (out_r as f64);
-        let target_fill = (cap_frames / 8).clamp(512, 1024);
+        // 30 ms (1440 frames at 48 kHz) target fill for 8192-frame native virtual buffers absorbs
+        // heavy Windows app/game launch spikes cleanly while keeping low latency.
+        let target_fill = if cap_frames >= 8192 {
+            1440
+        } else {
+            (cap_frames / 8).clamp(512, 1024)
+        };
         let prime_thresh = target_fill;
 
         (

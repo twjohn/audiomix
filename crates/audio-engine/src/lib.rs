@@ -5,6 +5,7 @@ pub mod mic_endpoint;
 pub mod policy_config;
 pub mod protocol;
 pub mod resample;
+pub mod rt_priority;
 pub mod usbip_audio;
 pub mod wasapi_loopback;
 pub mod wasapi_sessions;

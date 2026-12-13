@@ -980,9 +980,9 @@ impl HighResPacer {
             return;
         };
 
-        // Wait on high-res kernel timer up to ~350 us early, then spin briefly for sub-100 us accuracy
-        if !self.handle.is_invalid() && wait > Duration::from_micros(500) {
-            let kernel_wait = wait - Duration::from_micros(350);
+        // Wait on high-res kernel timer up to ~180 us early, then spin briefly for sub-100 us accuracy
+        if !self.handle.is_invalid() && wait > Duration::from_micros(300) {
+            let kernel_wait = wait - Duration::from_micros(180);
             // Relative time in negative 100-nanosecond intervals
             let due_100ns = -((kernel_wait.as_nanos() / 100).max(1) as i64);
             unsafe {
@@ -994,7 +994,7 @@ impl HighResPacer {
             std::thread::sleep(wait - Duration::from_millis(1));
         }
 
-        // Tiny final spin (< 400 us) locks USB frame delivery jitter under ~0.1 ms
+        // Tiny final spin (< 200 us) locks USB frame delivery jitter without burning CPU
         while Instant::now() < target {
             std::hint::spin_loop();
         }
@@ -1034,6 +1034,9 @@ fn run_urb_loop(
     producer_slot: &Arc<Mutex<Option<AdaptiveInputProducer>>>,
     stop_flag: &Arc<AtomicBool>,
 ) {
+    // Register this USB/IP audio receiver thread with Windows MMCSS "Pro Audio" so
+    // heavy app/game launches can never preempt incoming virtual speaker audio packets.
+    let _mmcss_guard = crate::rt_priority::MmcssAudioGuard::register_pro_audio();
     let mut dev = VirtualUacDevice::new(ch_idx);
     let pacer = HighResPacer::new();
     let mut hdr = [0u8; 48];
