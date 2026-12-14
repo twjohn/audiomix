@@ -75,7 +75,7 @@ Click any strip to select it and edit its dedicated DSP chain in the bottom rack
   - Smoothly attenuates `CHAT` (moving left) or `GAME` (moving right) without altering either channel's individual fader position.
   - Supports **scroll wheel** nudging and **double-click** to reset to `50/50`.
 - **Master Bus Fader(s) (`PERSONAL`, plus `STREAM` in Streamer Mode), `VU-P` / `VU-S`, & Live `LUFS` Badge:**
-  - Global volume control scaling all channels (including unassigned playback apps in `Apps to be routed`). Supports **scroll wheel** fine-tuning and **double-click** to reset to `0.0 dB`.
+  - Global volume control scaling all channels (including unassigned playback apps in `Apps to be routed`). Supports **scroll wheel** fine-tuning, **double-click** to reset to `0.0 dB`, and **two-way Windows System Volume sync** — rolling your **keyboard volume wheel / media `Vol+` / `Vol-` / `Mute` keys** or dragging the Windows taskbar volume slider directly adjusts AudioMix's Master Bus across all channels (`GAME`, `CHAT`, `MEDIA`, `AUX`) with zero double-attenuation, and dragging AudioMix's Master Bus mirrors back to the Windows taskbar slider.
   - Live **ITU-R BS.1770-4 Short-Term LUFS (3s)** loudness readout right in the Master Bus header (color-coded around the `-14 LUFS` streaming/broadcast target), driven by both the RT DSP master bus and passive Windows WASAPI render loopback.
 - **`P-MUTE` / `S-MUTE`:** Mutes the entire Personal Mix or Stream Mix bus.
 - **`Apps to be routed` Tray:**

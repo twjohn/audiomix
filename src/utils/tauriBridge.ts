@@ -524,4 +524,13 @@ export const mixerApi = {
       cb(e.payload)
     );
   },
+
+  async subscribeMasterSync(
+    cb: (payload: { fader: number; mute: boolean }) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<{ fader: number; mute: boolean }>("mixer://master-sync", (e) =>
+      cb(e.payload)
+    );
+  },
 };

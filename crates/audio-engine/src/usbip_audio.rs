@@ -847,13 +847,14 @@ impl VirtualUacDevice {
     ) {
         self.pcm_f32_scratch.clear();
         let inv = 1.0_f32 / 32768.0_f32;
-        let muted = self.muted;
-
+        // Keep virtual speaker PCM full-scale & unmuted here because Windows' Default Render
+        // Endpoint volume & mute (keyboard Vol+/Vol-/Mute) are synced directly to AudioMix's
+        // Master Bus across all 4 channels — preventing single-channel mute desync or double attenuation.
         let push_chunk = |bytes: &[u8], out: &mut Vec<f32>| {
             let sample_pairs = bytes.len() / 2;
             for s_idx in 0..sample_pairs {
                 let raw = i16::from_le_bytes([bytes[s_idx * 2], bytes[s_idx * 2 + 1]]);
-                out.push(if muted { 0.0 } else { (raw as f32) * inv });
+                out.push((raw as f32) * inv);
             }
         };
 

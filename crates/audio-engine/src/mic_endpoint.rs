@@ -17,12 +17,19 @@ impl Default for HardwareMicStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SystemMasterVolume {
+    /// Windows system volume scalar `0.0..=1.0` (`0%..100%`) on the default playback device.
+    pub scalar: f32,
+    pub muted: bool,
+}
+
 #[cfg(windows)]
 mod imp {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
-        eCapture, eCommunications, eMultimedia, IMMDevice, IMMDeviceEnumerator,
+        eCapture, eCommunications, eConsole, eMultimedia, eRender, IMMDevice, IMMDeviceEnumerator,
         MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::{
@@ -30,7 +37,7 @@ mod imp {
         STGM_READ,
     };
 
-    use super::HardwareMicStatus;
+    use super::{HardwareMicStatus, SystemMasterVolume};
 
     struct ComGuard(bool);
 
@@ -223,11 +230,51 @@ mod imp {
             Ok(vol.GetMasterVolumeLevelScalar().unwrap_or(clamped))
         }
     }
+
+    /// Read Windows' current default playback device volume (`0.0..=1.0`) and mute state
+    /// (the exact endpoint controlled by keyboard Vol+/Vol-/Mute keys and the taskbar slider).
+    pub fn get_system_master_volume() -> Option<SystemMasterVolume> {
+        let _com = ComGuard::init();
+        unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let dev = enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia))
+                .ok()?;
+            let vol = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()?;
+            let scalar = vol.GetMasterVolumeLevelScalar().ok()?.clamp(0.0, 1.0);
+            let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            Some(SystemMasterVolume { scalar, muted })
+        }
+    }
+
+    /// Write scalar volume (`0.0..=1.0`) and mute state to Windows' current default playback device
+    /// so the Windows taskbar speaker slider & icon mirror AudioMix's Master Bus.
+    pub fn set_system_master_volume(scalar: f32, muted: bool) -> Result<(), String> {
+        let _com = ComGuard::init();
+        let clamped = scalar.clamp(0.0, 1.0);
+        unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .map_err(|e| format!("Failed to create MMDeviceEnumerator: {e}"))?;
+            let dev = enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia))
+                .map_err(|e| format!("No active default playback device: {e}"))?;
+            let vol = dev
+                .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+                .map_err(|e| format!("Failed to activate IAudioEndpointVolume: {e}"))?;
+            let _ = vol.SetMasterVolumeLevelScalar(clamped, std::ptr::null());
+            let _ = vol.SetMute(muted, std::ptr::null());
+            Ok(())
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod imp {
-    use super::HardwareMicStatus;
+    use super::{HardwareMicStatus, SystemMasterVolume};
 
     pub fn get_hardware_mic_status(_preferred_name: Option<&str>) -> HardwareMicStatus {
         HardwareMicStatus::default()
@@ -261,11 +308,19 @@ mod imp {
     ) -> Result<f32, String> {
         Ok(scalar.clamp(0.0, 1.0))
     }
+
+    pub fn get_system_master_volume() -> Option<SystemMasterVolume> {
+        None
+    }
+
+    pub fn set_system_master_volume(_scalar: f32, _muted: bool) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub use imp::{
-    get_hardware_mic_status, set_hardware_mic_mute, set_hardware_mic_volume,
-    set_windows_mic_mute_only,
+    get_hardware_mic_status, get_system_master_volume, set_hardware_mic_mute,
+    set_hardware_mic_volume, set_system_master_volume, set_windows_mic_mute_only,
 };
 
 #[cfg(test)]

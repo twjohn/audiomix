@@ -175,6 +175,7 @@ export default function App() {
     let unlistenMicHw: (() => void) | null = null;
     let unlistenPreset: (() => void) | null = null;
     let unlistenMini: (() => void) | null = null;
+    let unlistenMaster: (() => void) | null = null;
 
     (async () => {
       const [initialState, presetList, bootEnabled] = await Promise.all([
@@ -216,6 +217,13 @@ export default function App() {
           }
         }
       });
+      unlistenMaster = await mixerApi.subscribeMasterSync((payload) => {
+        setPreset((prev) => ({
+          ...prev,
+          personal_master_fader: payload.fader,
+          personal_master_mute: payload.mute,
+        }));
+      });
     })();
 
     const onWindowFocus = () => {
@@ -243,6 +251,7 @@ export default function App() {
       unlistenMicHw?.();
       unlistenPreset?.();
       unlistenMini?.();
+      unlistenMaster?.();
     };
   }, [isOverlayWindow, refreshDevicesAndSessions, showToast]);
 

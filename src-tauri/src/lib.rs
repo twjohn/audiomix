@@ -13,8 +13,9 @@ use audio_engine::alias_hid::{set_alias_hardware_mute, spawn_alias_mute_listener
 use audio_engine::dsp::analysis::{LufsMeter, SpectrumAnalyzer, SPECTRUM_BINS, SPECTRUM_FLOOR_DB};
 use audio_engine::dsp::smoother::{chatmix_gains, db_to_linear, fader_to_linear};
 use audio_engine::mic_endpoint::{
-    get_hardware_mic_status, set_hardware_mic_mute, set_hardware_mic_volume,
-    set_windows_mic_mute_only, HardwareMicStatus,
+    get_hardware_mic_status, get_system_master_volume, set_hardware_mic_mute,
+    set_hardware_mic_volume, set_system_master_volume, set_windows_mic_mute_only,
+    HardwareMicStatus,
 };
 use audio_engine::policy_config::{
     is_virtual_audio_device_name, list_active_render_endpoints, match_virtual_cable_pairs,
@@ -79,6 +80,7 @@ struct MixerRuntime {
     overlay_opened_at: Instant,
     sessions_dirty: bool,
     mic_vol_dirty: bool,
+    master_sync_dirty: bool,
     preset_dirty: bool,
     last_preset_change: Instant,
 }
@@ -132,8 +134,12 @@ impl MixerRuntime {
         } else {
             0
         };
-        // In Virtual DSP Mode, Master Bus runs live inside AudioMix's RT Rust engine so don't double-apply it on Windows sessions
-        let master_lin = if virt && dedicated_cable_count > 0 {
+        // Master Bus runs either inside AudioMix's RT Rust engine (Virtual DSP / Native Speakers)
+        // OR directly on Windows' Default Render Endpoint (2-way synced with keyboard Vol+/Vol-/Mute
+        // when outputs are linked) — never double-attenuate per-app sessions!
+        let master_handled_externally =
+            (virt && dedicated_cable_count > 0) || self.preset.link_output_devices;
+        let master_lin = if master_handled_externally {
             1.0
         } else if self.preset.personal_master_mute {
             0.0
@@ -166,9 +172,8 @@ impl MixerRuntime {
                 _ => 1.0,
             };
             let solo_blocked = any_solo && !ch.solo;
-            let muted = if virt && dedicated_cable_count == 1 {
-                // Single-cable shared DSP mode: per-channel mute/solo still isolates apps before the cable,
-                // while Master Mute runs inside AudioMix's RT engine.
+            let muted = if master_handled_externally {
+                // Master Mute runs in AudioMix's RT engine or Windows' default endpoint — keep per-app mute clean
                 ch.personal_mute || solo_blocked
             } else {
                 ch.personal_mute || self.preset.personal_master_mute || solo_blocked
@@ -199,7 +204,7 @@ impl MixerRuntime {
             pans_l,
             pans_r,
             master_gain: master_lin,
-            master_mute: if virt && dedicated_cable_count > 0 {
+            master_mute: if master_handled_externally {
                 false
             } else {
                 self.preset.personal_master_mute
@@ -507,6 +512,7 @@ fn set_master_fader(state: State<'_, AppState>, bus: BusId, fader: f32) {
         BusId::Personal => {
             rt.preset.personal_master_fader = clamped;
             rt.sessions_dirty = true;
+            rt.master_sync_dirty = true;
         }
         BusId::Stream => rt.preset.stream_master_fader = clamped,
     }
@@ -524,6 +530,7 @@ fn set_master_mute(state: State<'_, AppState>, bus: BusId, muted: bool) {
         BusId::Personal => {
             rt.preset.personal_master_mute = muted;
             rt.sessions_dirty = true;
+            rt.master_sync_dirty = true;
         }
         BusId::Stream => rt.preset.stream_master_mute = muted,
     }
@@ -925,6 +932,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         }
         rt.rebuild_routes_map();
         rt.mic_vol_dirty = true;
+        rt.master_sync_dirty = true;
         let preset_copy = rt.preset.clone();
         rt.handle.push_preset(&preset_copy);
         save_last_session(&preset_copy);
@@ -1086,6 +1094,7 @@ fn set_native_virtual_speakers(
 
         if let Some(sink) = primary_sink.as_deref() {
             let _ = set_system_default_render_device(sink);
+            state.runtime.lock().unwrap().master_sync_dirty = true;
         }
         // Keep physical microphone locked as Windows default capture endpoint
         if let Some(mic_dev) = updated.channels[ChannelId::Mic.index()]
@@ -1313,6 +1322,12 @@ fn set_show_test_gen(state: State<'_, AppState>, show: bool) -> MixerPreset {
 
 const PINNED_WIDGET_W: f64 = 500.0;
 const PINNED_WIDGET_H: f64 = 480.0;
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct MasterSyncPayload {
+    fader: f32,
+    mute: bool,
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 struct MiniModePayload {
@@ -1699,6 +1714,7 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         }
         rt.rebuild_routes_map();
         rt.mic_vol_dirty = true;
+        rt.master_sync_dirty = true;
         let preset_copy = rt.preset.clone();
         rt.handle.push_preset(&preset_copy);
         save_last_session(&preset_copy);
@@ -1851,6 +1867,8 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
         let mut last_hotplug_check = Instant::now();
         let mut last_mic_poll = Instant::now();
         let mut last_mic_muted: Option<bool> = None;
+        let mut last_sys_master_poll = Instant::now();
+        let mut last_sys_master: Option<(f32, bool)> = None;
         let mut last_dsp_frame = MeterFrame::default();
         let mut last_render_sig: Option<(Vec<String>, Option<String>)> = None;
 
@@ -2123,6 +2141,71 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                     let muted_flag = status.muted;
                     let _ = app.emit("mixer://mic-hw-status", status);
                     refresh_tray_ui(&app, Some(muted_flag));
+                }
+            }
+
+            // 1c. Two-way Windows System Volume (Keyboard Vol+/Vol-/Mute & Taskbar Slider) <-> AudioMix Master Bus
+            // Maps Windows 0..100% linearly onto AudioMix's logarithmic 0.0..=0.75 (0.0 dB unity) Master range,
+            // preserving any manual +0.1..+12 dB DSP boost above unity while keeping Windows at 100%.
+            let master_push = {
+                let mut rt = state.runtime.lock().unwrap();
+                if rt.master_sync_dirty {
+                    rt.master_sync_dirty = false;
+                    let scalar = (rt.preset.personal_master_fader / 0.75).clamp(0.0, 1.0);
+                    Some((scalar, rt.preset.personal_master_mute))
+                } else {
+                    None
+                }
+            };
+            if let Some((scalar, muted)) = master_push {
+                let _ = set_system_master_volume(scalar, muted);
+                last_sys_master = Some((scalar, muted));
+                last_sys_master_poll = Instant::now();
+            } else if last_sys_master_poll.elapsed() >= Duration::from_millis(50) {
+                last_sys_master_poll = Instant::now();
+                if let Some(sys) = get_system_master_volume() {
+                    if let Some((prev_scalar, prev_muted)) = last_sys_master {
+                        let scalar_changed = (sys.scalar - prev_scalar).abs() > 0.004;
+                        let mute_changed = sys.muted != prev_muted;
+                        if scalar_changed || mute_changed {
+                            last_sys_master = Some((sys.scalar, sys.muted));
+                            let (new_fader, new_mute) = {
+                                let mut rt = state.runtime.lock().unwrap();
+                                if scalar_changed {
+                                    // Preserve manual +dB boost when Windows stays pegged at 100%
+                                    if !(sys.scalar >= 0.995
+                                        && rt.preset.personal_master_fader > 0.75)
+                                    {
+                                        rt.preset.personal_master_fader =
+                                            (sys.scalar * 0.75).clamp(0.0, 0.75);
+                                    }
+                                }
+                                rt.preset.personal_master_mute = sys.muted;
+                                let f = rt.preset.personal_master_fader;
+                                let m = rt.preset.personal_master_mute;
+                                rt.handle.send(EngineCommand::SetMasterFader {
+                                    bus: BusId::Personal,
+                                    fader: f,
+                                });
+                                rt.handle.send(EngineCommand::SetMasterMute {
+                                    bus: BusId::Personal,
+                                    muted: m,
+                                });
+                                rt.sessions_dirty = true;
+                                rt.mark_preset_dirty();
+                                (f, m)
+                            };
+                            let _ = app.emit(
+                                "mixer://master-sync",
+                                MasterSyncPayload {
+                                    fader: new_fader,
+                                    mute: new_mute,
+                                },
+                            );
+                        }
+                    } else {
+                        last_sys_master = Some((sys.scalar, sys.muted));
+                    }
                 }
             }
 
@@ -2573,6 +2656,7 @@ pub fn run() {
         overlay_opened_at: Instant::now(),
         sessions_dirty: true,
         mic_vol_dirty: false,
+        master_sync_dirty: true,
         preset_dirty: false,
         last_preset_change: Instant::now(),
     }));
@@ -2849,6 +2933,7 @@ pub fn run() {
                             };
                             if let Some(sink) = primary_sink.as_deref() {
                                 let _ = set_system_default_render_device(sink);
+                                state.runtime.lock().unwrap().master_sync_dirty = true;
                             }
                             if let Some(mic) = phys_mic.as_deref() {
                                 let _ = set_system_default_capture_device(mic);
