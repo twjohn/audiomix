@@ -5,6 +5,7 @@ All notable changes to **AudioMix** are documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Prevent `--minimized` Background Launches From Stealing Focus (`autostart.rs`, `lib.rs`):** Updated `SingleInstanceGuard::acquire(!start_minimized)` so secondary `--minimized` / `--background` startup triggers (e.g. duplicate `HKCU\...\Run` and Task Scheduler boot entries) exit silently instead of firing `Local\AudioMixDesktopMixerShowWindow` and popping the existing AudioMix window to the foreground.
 - **Audio Glitches & Distortions During Heavy App/Game Launches (`rt_priority.rs`, `audio_host.rs`, `usbip_audio.rs`, `resample.rs`):**
   - Added `disable_windows_eco_qos()` (`SetProcessInformation(ProcessPowerThrottling)` opting out of both `PROCESS_POWER_THROTTLING_EXECUTION_SPEED` and Windows 11's `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`) at startup so Windows 11 never demotes minimized AudioMix onto throttled E-cores or downgrades its high-res USB/IP timer, while keeping normal process priority for UI/polling threads so AudioMix never competes with games.
   - Added RAII `MmcssAudioGuard` (`AvSetMmThreadCharacteristicsW("Pro Audio")` + `AVRT_PRIORITY_CRITICAL`) on ONLY the 5 real-time audio threads (the `cpal` WASAPI output callback thread and all 4 USB/IP isochronous audio receiver threads) so launching browsers/games can never preempt audio.

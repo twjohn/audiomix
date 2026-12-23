@@ -2617,7 +2617,9 @@ fn show_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let Some(_instance_guard) = SingleInstanceGuard::acquire() else {
+    let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "--background");
+
+    let Some(_instance_guard) = SingleInstanceGuard::acquire(!start_minimized) else {
         // Another instance of AudioMix is already running in the background
         return;
     };
@@ -2625,8 +2627,6 @@ pub fn run() {
     // Opt AudioMix out of Windows 11 EcoQoS background Efficiency Mode & timer throttling
     // while keeping normal process priority (only the 5 RT audio threads use MMCSS Pro Audio).
     audio_engine::rt_priority::disable_windows_eco_qos();
-
-    let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "--background");
 
     let initial_preset = load_last_session();
     let auto_attach_native = initial_preset.native_virtual_speakers;

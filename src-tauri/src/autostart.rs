@@ -138,12 +138,14 @@ mod imp {
     }
 
     impl SingleInstanceGuard {
-        pub fn acquire() -> Option<Self> {
+        pub fn acquire(signal_focus: bool) -> Option<Self> {
             let name = to_wide(r"Local\AudioMixDesktopMixerSingleInstance");
             unsafe {
                 let handle = CreateMutexW(None, false, PCWSTR(name.as_ptr())).ok()?;
                 if GetLastError() == ERROR_ALREADY_EXISTS {
-                    signal_existing_instance();
+                    if signal_focus {
+                        signal_existing_instance();
+                    }
                     let _ = CloseHandle(handle);
                     return None;
                 }
@@ -168,7 +170,7 @@ mod imp {
     pub struct SingleInstanceGuard;
 
     impl SingleInstanceGuard {
-        pub fn acquire() -> Option<Self> {
+        pub fn acquire(_signal_focus: bool) -> Option<Self> {
             Some(Self)
         }
     }
