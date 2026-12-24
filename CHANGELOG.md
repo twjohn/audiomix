@@ -4,6 +4,12 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Major CPU Usage Optimization Across Rust Engine & WebView2 UI (`lib.rs`, `usbip_audio.rs`, `wasapi_loopback.rs`, `wasapi_sessions.rs`, `mic_endpoint.rs`, `MeterCanvas.tsx`, `EqCanvas.tsx`, `TopBar.tsx`, `MiniConsole.tsx`, `DspPanel.tsx`, `App.tsx`):**
+  - **Visibility-Gated IPC, FFT & LUFS:** Stopped broadcasting `mixer://meters`, `mixer://spectrum`, and `mixer://sessions` to hidden `"main"` and `"overlay"` WebViews, skipped 1024-pt FFT and BS.1770-4 LUFS math while hidden, and slowed background telemetry wakeups from 60 Hz → 40 Hz (visible) / 20 Hz (hidden in tray) while preserving full Auto-Ducking and keyboard volume sync.
+  - **Zero-Idle Background COM & Loopback:** Gated `wasapi_loopback` capture so it sleeps completely when hidden or when Native Virtual Speakers are active; added `WindowsMeterSampler::sample_filtered()` to skip all render endpoint/session COM polling in Native Virtual Speakers mode and pause completely when hidden with ducking off; replaced 20 Hz COM create/destroy in system volume sync with a persistent cached `SystemMasterMonitor` handle (`IAudioEndpointVolume`); eliminated `HighResPacer` busy-spin (`spin_loop()`) on all 4 USB/IP audio threads in favor of pure kernel `CreateWaitableTimerExW` waits.
+  - **Zero-Idle WebView2 Canvases & Throttled Repaints:** Paused all `requestAnimationFrame` loops and `setInterval` timers on `document.hidden`, capped active `MeterCanvas` repaints to ~30 FPS and `EqCanvas` RTA repaints to ~24 FPS with idle-silence repaint skipping, and added equality checks on React telemetry state updates.
+
 ### Fixed
 - **Prevent `--minimized` Background Launches From Stealing Focus (`autostart.rs`, `lib.rs`):** Updated `SingleInstanceGuard::acquire(!start_minimized)` so secondary `--minimized` / `--background` startup triggers (e.g. duplicate `HKCU\...\Run` and Task Scheduler boot entries) exit silently instead of firing `Local\AudioMixDesktopMixerShowWindow` and popping the existing AudioMix window to the foreground.
 - **Audio Glitches & Distortions During Heavy App/Game Launches (`rt_priority.rs`, `audio_host.rs`, `usbip_audio.rs`, `resample.rs`):**

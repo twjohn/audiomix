@@ -594,6 +594,15 @@ mod imp {
             routes: &HashMap<String, ChannelId>,
             mic_device: Option<&str>,
         ) -> WindowsPeakSnapshot {
+            self.sample_filtered(routes, mic_device, true)
+        }
+
+        pub fn sample_filtered(
+            &mut self,
+            routes: &HashMap<String, ChannelId>,
+            mic_device: Option<&str>,
+            sample_playback: bool,
+        ) -> WindowsPeakSnapshot {
             let _com = ComGuard::init();
             let mut snap = WindowsPeakSnapshot::default();
             self.sample_count = self.sample_count.wrapping_add(1);
@@ -610,8 +619,11 @@ mod imp {
                 };
 
                 // 1. Active render endpoints: Master peak + per-session routed channel peaks
-                if let Ok(render_col) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
-                {
+                //    Skipped completely in Native Virtual Speakers mode where MixerGraph supplies exact post-DSP peaks!
+                if sample_playback {
+                    if let Ok(render_col) =
+                        enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+                    {
                     let dev_count = render_col.GetCount().unwrap_or(0);
                     let mut dev_sessions: Vec<RawSessionPeak> = Vec::with_capacity(8);
                     for d_idx in 0..dev_count {
@@ -767,6 +779,7 @@ mod imp {
                                 snap.channels_r[idx].max(s.raw_r * s.vol * s.pan_r);
                         }
                     }
+                    }
                 }
 
                 // 2. Selected physical microphone capture endpoint for MIC VU meter
@@ -862,6 +875,15 @@ mod imp {
             &mut self,
             _routes: &HashMap<String, ChannelId>,
             _mic_device: Option<&str>,
+        ) -> WindowsPeakSnapshot {
+            WindowsPeakSnapshot::default()
+        }
+
+        pub fn sample_filtered(
+            &mut self,
+            _routes: &HashMap<String, ChannelId>,
+            _mic_device: Option<&str>,
+            _sample_playback: bool,
         ) -> WindowsPeakSnapshot {
             WindowsPeakSnapshot::default()
         }

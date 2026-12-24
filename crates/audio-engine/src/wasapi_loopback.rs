@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::dsp::analysis::{SPECTRUM_BINS, SPECTRUM_FLOOR_DB};
@@ -22,9 +23,12 @@ impl Default for LoopbackAnalysisSnapshot {
 
 /// Spawns a passive, read-only Windows WASAPI Shared-Mode Render Loopback analyzer thread
 /// (ITU-R BS.1770-4 Short-Term LUFS + 64-bin 20 Hz..20 kHz FFT spectrum).
-/// Strictly runs on a non-RT background thread; never outputs audio and never blocks other apps.
+/// Automatically sleeps at 0% CPU whenever `active` is `false` (e.g. minimized to tray or
+/// when Native Virtual Speakers already feed the RT DSP tap directly).
 #[cfg(windows)]
-pub fn spawn_wasapi_loopback_analyzer() -> Arc<Mutex<LoopbackAnalysisSnapshot>> {
+pub fn spawn_wasapi_loopback_analyzer(
+    active: Arc<AtomicBool>,
+) -> Arc<Mutex<LoopbackAnalysisSnapshot>> {
     use std::time::{Duration, Instant};
 
     use windows::Win32::Media::Audio::{
@@ -49,6 +53,14 @@ pub fn spawn_wasapi_loopback_analyzer() -> Arc<Mutex<LoopbackAnalysisSnapshot>> 
             let mut mono_scratch: Vec<f32> = Vec::with_capacity(4096);
 
             loop {
+                if !active.load(Ordering::Relaxed) {
+                    if let Ok(mut guard) = shared_worker.lock() {
+                        *guard = LoopbackAnalysisSnapshot::default();
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+
                 let Ok(enumerator) =
                     CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
                 else {
@@ -135,7 +147,10 @@ pub fn spawn_wasapi_loopback_analyzer() -> Arc<Mutex<LoopbackAnalysisSnapshot>> 
                 let mut last_silence_tick = Instant::now();
 
                 loop {
-                    std::thread::sleep(Duration::from_millis(16));
+                    if !active.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(24));
 
                     let mut got_nonzero_frames = false;
                     let mut stream_dead = false;
@@ -265,6 +280,8 @@ pub fn spawn_wasapi_loopback_analyzer() -> Arc<Mutex<LoopbackAnalysisSnapshot>> 
 }
 
 #[cfg(not(windows))]
-pub fn spawn_wasapi_loopback_analyzer() -> Arc<Mutex<LoopbackAnalysisSnapshot>> {
+pub fn spawn_wasapi_loopback_analyzer(
+    _active: Arc<AtomicBool>,
+) -> Arc<Mutex<LoopbackAnalysisSnapshot>> {
     Arc::new(Mutex::new(LoopbackAnalysisSnapshot::default()))
 }

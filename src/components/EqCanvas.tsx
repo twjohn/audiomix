@@ -98,10 +98,31 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
     readTheme();
     resize();
 
-    const drawFrame = () => {
+    let paintedFlat = false;
+
+    const drawFrame = (force = false) => {
       const w = cssW;
       const h = cssH;
       const dpr = window.devicePixelRatio || 1;
+
+      // Advance RTA smoothing first so we can skip redrawing static silence completely
+      let hasVisible = false;
+      if (showSpectrum && spectrumRef) {
+        const target = spectrumRef.current;
+        const disp = dispBinsRef.current;
+        const n = Math.min(disp.length, target.length);
+        for (let i = 0; i < n; i++) {
+          const t = target[i] ?? -72;
+          const prev = disp[i];
+          const next = t >= prev ? prev + (t - prev) * 0.48 : prev + (t - prev) * 0.22;
+          disp[i] = next;
+          if (next > -71.2) hasVisible = true;
+        }
+      }
+      if (!force && !hasVisible && paintedFlat) {
+        return;
+      }
+      paintedFlat = !hasVisible;
 
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
@@ -123,19 +144,10 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
       ctx.fillRect(0, 0, w, h);
 
       // Real-time 64-bin FFT Spectrum Analyzer (20 Hz .. 20 kHz, -72 .. 0 dBFS)
-      if (showSpectrum && spectrumRef) {
-        const target = spectrumRef.current;
+      if (showSpectrum && spectrumRef && hasVisible) {
         const disp = dispBinsRef.current;
-        const n = Math.min(disp.length, target.length);
-        let hasVisible = false;
-        for (let i = 0; i < n; i++) {
-          const t = target[i] ?? -72;
-          const prev = disp[i];
-          const next = t >= prev ? prev + (t - prev) * 0.45 : prev + (t - prev) * 0.18;
-          disp[i] = next;
-          if (next > -71.2) hasVisible = true;
-        }
-        if (hasVisible && n > 1) {
+        const n = disp.length;
+        if (n > 1) {
           const topPad = 6;
           const usableH = Math.max(10, h - topPad);
           const dbToSpecY = (db: number) => {
@@ -283,12 +295,14 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
 
     const ro = new ResizeObserver(() => {
       resize();
-      drawFrame();
+      paintedFlat = false;
+      drawFrame(true);
     });
     ro.observe(box);
     const mo = new MutationObserver(() => {
       readTheme();
-      drawFrame();
+      paintedFlat = false;
+      drawFrame(true);
     });
     mo.observe(document.documentElement, {
       attributes: true,
@@ -296,17 +310,49 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
     });
 
     let rafId = 0;
-    if (showSpectrum && spectrumRef) {
-      const tick = () => {
-        drawFrame();
-        rafId = requestAnimationFrame(tick);
-      };
+    let lastDraw = 0;
+
+    const tick = (now: number) => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
+      // Cap RTA redraws to ~24 FPS (backend emits FFT at ~20 Hz)
+      if (lastDraw === 0 || now - lastDraw >= 40) {
+        lastDraw = now;
+        drawFrame(false);
+      }
       rafId = requestAnimationFrame(tick);
-    } else {
-      drawFrame();
-    }
+    };
+
+    const startRta = () => {
+      if (showSpectrum && spectrumRef) {
+        drawFrame(true);
+        if (!document.hidden && rafId === 0) {
+          lastDraw = 0;
+          rafId = requestAnimationFrame(tick);
+        }
+      } else {
+        drawFrame(true);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        startRta();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    startRta();
 
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
       mo.disconnect();

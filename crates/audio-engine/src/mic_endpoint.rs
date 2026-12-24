@@ -270,6 +270,115 @@ mod imp {
             Ok(())
         }
     }
+
+    /// Persistent cached COM handle to Windows' default render `IAudioEndpointVolume`.
+    /// Avoids recreating `MMDeviceEnumerator` + COM proxies 20 times/sec on the telemetry thread.
+    pub struct SystemMasterMonitor {
+        _com: ComGuard,
+        enumerator: Option<IMMDeviceEnumerator>,
+        cached_dev_id: String,
+        cached_vol: Option<IAudioEndpointVolume>,
+        last_dev_check: std::time::Instant,
+    }
+
+    impl SystemMasterMonitor {
+        pub fn new() -> Self {
+            let com = ComGuard::init();
+            let enumerator = unsafe {
+                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .ok()
+            };
+            Self {
+                _com: com,
+                enumerator,
+                cached_dev_id: String::new(),
+                cached_vol: None,
+                last_dev_check: std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(2))
+                    .unwrap_or_else(std::time::Instant::now),
+            }
+        }
+
+        pub fn invalidate(&mut self) {
+            self.cached_vol = None;
+            self.cached_dev_id.clear();
+        }
+
+        fn ensure_endpoint(&mut self, force_refresh: bool) -> Option<&IAudioEndpointVolume> {
+            use windows::Win32::System::Com::CoTaskMemFree;
+
+            let need_check = force_refresh
+                || self.cached_vol.is_none()
+                || self.last_dev_check.elapsed() >= std::time::Duration::from_millis(800);
+
+            if need_check {
+                self.last_dev_check = std::time::Instant::now();
+                if self.enumerator.is_none() {
+                    self.enumerator = unsafe {
+                        CoCreateInstance::<_, IMMDeviceEnumerator>(
+                            &MMDeviceEnumerator,
+                            None,
+                            CLSCTX_ALL,
+                        )
+                        .ok()
+                    };
+                }
+                if let Some(ref enumerator) = self.enumerator {
+                    unsafe {
+                        if let Ok(dev) = enumerator
+                            .GetDefaultAudioEndpoint(eRender, eConsole)
+                            .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia))
+                        {
+                            let id = dev
+                                .GetId()
+                                .ok()
+                                .map(|pw| {
+                                    let s = pw.to_string().unwrap_or_default();
+                                    CoTaskMemFree(Some(pw.0 as *const _));
+                                    s
+                                })
+                                .unwrap_or_default();
+                            if self.cached_vol.is_none() || (!id.is_empty() && id != self.cached_dev_id)
+                            {
+                                self.cached_vol =
+                                    dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok();
+                                self.cached_dev_id = id;
+                            }
+                        } else {
+                            self.cached_vol = None;
+                        }
+                    }
+                }
+            }
+            self.cached_vol.as_ref()
+        }
+
+        pub fn get(&mut self) -> Option<SystemMasterVolume> {
+            let vol = self.ensure_endpoint(false)?;
+            unsafe {
+                match (vol.GetMasterVolumeLevelScalar(), vol.GetMute()) {
+                    (Ok(scalar), Ok(muted)) => Some(SystemMasterVolume {
+                        scalar: scalar.clamp(0.0, 1.0),
+                        muted: muted.as_bool(),
+                    }),
+                    _ => {
+                        self.invalidate();
+                        None
+                    }
+                }
+            }
+        }
+
+        pub fn set(&mut self, scalar: f32, muted: bool) {
+            let clamped = scalar.clamp(0.0, 1.0);
+            if let Some(vol) = self.ensure_endpoint(true) {
+                unsafe {
+                    let _ = vol.SetMasterVolumeLevelScalar(clamped, std::ptr::null());
+                    let _ = vol.SetMute(muted, std::ptr::null());
+                }
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -316,11 +425,25 @@ mod imp {
     pub fn set_system_master_volume(_scalar: f32, _muted: bool) -> Result<(), String> {
         Ok(())
     }
+
+    pub struct SystemMasterMonitor;
+
+    impl SystemMasterMonitor {
+        pub fn new() -> Self {
+            Self
+        }
+        pub fn invalidate(&mut self) {}
+        pub fn get(&mut self) -> Option<SystemMasterVolume> {
+            None
+        }
+        pub fn set(&mut self, _scalar: f32, _muted: bool) {}
+    }
 }
 
 pub use imp::{
     get_hardware_mic_status, get_system_master_volume, set_hardware_mic_mute,
     set_hardware_mic_volume, set_system_master_volume, set_windows_mic_mute_only,
+    SystemMasterMonitor,
 };
 
 #[cfg(test)]

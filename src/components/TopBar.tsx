@@ -114,19 +114,33 @@ export const TopBar: React.FC<TopBarProps> = ({
     setDraftName(presetName);
   }, [presetName]);
 
-  // Low-frequency telemetry readout (4 Hz) — keeps React completely decoupled from 60 FPS meters
+  // Low-frequency telemetry readout (~3 Hz, paused when hidden in tray)
   useEffect(() => {
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       const m = meterRef.current;
-      setTelemetry({
-        load: m.callback_load_pct,
-        xruns: m.xrun_count,
-        sr: m.sample_rate || devices.engine_sample_rate,
-        buf: m.buffer_frames || 128,
-        duckingActive: m.ducking_active,
-        duckingDb: m.ducking_db,
-      });
-    }, 250);
+      const nextLoad = Math.round(m.callback_load_pct * 10) / 10;
+      const nextSr = m.sample_rate || devices.engine_sample_rate;
+      const nextBuf = m.buffer_frames || 128;
+      const nextDuckDb = Math.round(m.ducking_db);
+      setTelemetry((prev) =>
+        prev.load === nextLoad &&
+        prev.xruns === m.xrun_count &&
+        prev.sr === nextSr &&
+        prev.buf === nextBuf &&
+        prev.duckingActive === m.ducking_active &&
+        prev.duckingDb === nextDuckDb
+          ? prev
+          : {
+              load: nextLoad,
+              xruns: m.xrun_count,
+              sr: nextSr,
+              buf: nextBuf,
+              duckingActive: m.ducking_active,
+              duckingDb: nextDuckDb,
+            }
+      );
+    }, 350);
     return () => window.clearInterval(id);
   }, [meterRef, devices.engine_sample_rate]);
 

@@ -298,7 +298,7 @@ impl NativeVirtualAudioHost {
                             });
                         }
                         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(20));
+                            std::thread::sleep(Duration::from_millis(100));
                         }
                         Err(_) => {
                             std::thread::sleep(Duration::from_millis(50));
@@ -981,23 +981,18 @@ impl HighResPacer {
             return;
         };
 
-        // Wait on high-res kernel timer up to ~180 us early, then spin briefly for sub-100 us accuracy
-        if !self.handle.is_invalid() && wait > Duration::from_micros(300) {
-            let kernel_wait = wait - Duration::from_micros(180);
+        // Pure kernel wait using Windows 10/11 high-resolution waitable timer (~0.5 ms precision,
+        // 0.0% CPU spin-wait). Our 30 ms jitter buffer absorbs sub-ms wake variance cleanly.
+        if !self.handle.is_invalid() && wait >= Duration::from_micros(300) {
             // Relative time in negative 100-nanosecond intervals
-            let due_100ns = -((kernel_wait.as_nanos() / 100).max(1) as i64);
+            let due_100ns = -((wait.as_nanos() / 100).max(1) as i64);
             unsafe {
                 if SetWaitableTimer(self.handle, &due_100ns, 0, None, None, false).is_ok() {
                     let _ = WaitForSingleObject(self.handle, 50);
                 }
             }
-        } else if wait > Duration::from_millis(2) {
+        } else if wait >= Duration::from_millis(2) {
             std::thread::sleep(wait - Duration::from_millis(1));
-        }
-
-        // Tiny final spin (< 200 us) locks USB frame delivery jitter without burning CPU
-        while Instant::now() < target {
-            std::hint::spin_loop();
         }
     }
 }

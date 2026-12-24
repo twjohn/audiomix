@@ -108,13 +108,22 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
 
   useEffect(() => {
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       const m = meterRef.current;
-      setLive({
-        lufs: m.master_lufs,
-        duckingActive: m.ducking_active,
-        duckingDb: m.ducking_db,
-      });
-    }, 140);
+      const nextLufs = Math.round(m.master_lufs * 10) / 10;
+      const nextDuckDb = Math.round(m.ducking_db);
+      setLive((prev) =>
+        prev.lufs === nextLufs &&
+        prev.duckingActive === m.ducking_active &&
+        prev.duckingDb === nextDuckDb
+          ? prev
+          : {
+              lufs: nextLufs,
+              duckingActive: m.ducking_active,
+              duckingDb: nextDuckDb,
+            }
+      );
+    }, 200);
     return () => window.clearInterval(id);
   }, [meterRef]);
 

@@ -170,19 +170,22 @@ export const DspPanel: React.FC<DspPanelProps> = ({
     onEqBandChange(bandIdx, cfg);
   };
 
-  // Calm 15 Hz poll for numeric GR, Gate LED, and Mic LUFS (no 60 FPS React overhead)
+  // Calm 10 Hz poll for numeric GR, Gate LED, and Mic LUFS (paused when hidden in tray)
   useEffect(() => {
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       const f = meterRef.current;
       const m = f.channels[channelIndex];
       if (m) {
-        setGrDb(m.gain_reduction_db);
-        setGateOpen(m.gate_open);
+        const nextGr = Math.round(m.gain_reduction_db * 10) / 10;
+        setGrDb((prev) => (prev === nextGr ? prev : nextGr));
+        setGateOpen((prev) => (prev === m.gate_open ? prev : m.gate_open));
       }
       if (channel.id === "mic") {
-        setMicLufs(f.mic_lufs);
+        const nextLufs = Math.round(f.mic_lufs * 10) / 10;
+        setMicLufs((prev) => (prev === nextLufs ? prev : nextLufs));
       }
-    }, 66);
+    }, 100);
     return () => window.clearInterval(id);
   }, [channelIndex, channel.id, meterRef]);
 

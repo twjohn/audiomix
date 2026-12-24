@@ -66,6 +66,21 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
 
     readThemeColors();
 
+    // Ballistic state (fast attack, ~300 ms / 20 dB decay = 66.7 dB/sec)
+    let dispL = -96;
+    let dispR = -96;
+    let rmsL = -96;
+    let rmsR = -96;
+    let holdL = -96;
+    let holdR = -96;
+    let holdTimeL = 0;
+    let holdTimeR = 0;
+    let clipHold = 0;
+    let lastTs = performance.now();
+    let lastDraw = 0;
+    let paintedIdle = false;
+    let rafId = 0;
+
     const resize = () => {
       cssW = isHoriz
         ? Math.max(60, wrap.clientWidth || 120)
@@ -86,35 +101,56 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
       gradient.addColorStop(0.78, "#facc15");
       gradient.addColorStop(0.91, "#f97316");
       gradient.addColorStop(1.0, "#f43f5e");
+      paintedIdle = false;
     };
 
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(wrap);
-    const mo = new MutationObserver(readThemeColors);
+    const mo = new MutationObserver(() => {
+      readThemeColors();
+      paintedIdle = false;
+    });
     mo.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme"],
     });
 
-    // Ballistic state (fast attack, ~300 ms / 20 dB decay = 66.7 dB/sec)
-    let dispL = -96;
-    let dispR = -96;
-    let rmsL = -96;
-    let rmsR = -96;
-    let holdL = -96;
-    let holdR = -96;
-    let holdTimeL = 0;
-    let holdTimeR = 0;
-    let clipHold = 0;
-    let lastTs = performance.now();
-    let rafId = 0;
-
     const draw = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
+      // Cap canvas repaints to ~30 FPS (imperceptible for VU ballistics, cuts GPU/CPU load in half)
+      if (lastDraw !== 0 && now - lastDraw < 32) {
+        rafId = requestAnimationFrame(draw);
+        return;
+      }
+      const dt = Math.min(0.08, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
+      lastDraw = now;
 
       const m = selectorRef.current(meterRef.current);
+      const isSignalSilent =
+        m.peak_l_db <= MIN_DB &&
+        m.peak_r_db <= MIN_DB &&
+        m.rms_l_db <= MIN_DB &&
+        m.rms_r_db <= MIN_DB &&
+        !m.clipping;
+      const isBallisticSettled =
+        dispL <= MIN_DB &&
+        dispR <= MIN_DB &&
+        rmsL <= MIN_DB + 0.5 &&
+        rmsR <= MIN_DB + 0.5 &&
+        holdL <= MIN_DB + 0.5 &&
+        holdR <= MIN_DB + 0.5 &&
+        clipHold <= 0;
+
+      if (isSignalSilent && isBallisticSettled && paintedIdle) {
+        rafId = requestAnimationFrame(draw);
+        return;
+      }
+
       const decayRateDbPerSec = 20.0 / 0.3;
 
       if (m.peak_l_db >= dispL) {
@@ -154,6 +190,16 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
       } else if (clipHold > 0) {
         clipHold -= dt;
       }
+
+      paintedIdle =
+        isSignalSilent &&
+        dispL <= MIN_DB &&
+        dispR <= MIN_DB &&
+        rmsL <= MIN_DB + 0.5 &&
+        rmsR <= MIN_DB + 0.5 &&
+        holdL <= MIN_DB + 0.5 &&
+        holdR <= MIN_DB + 0.5 &&
+        clipHold <= 0;
 
       ctx.clearRect(0, 0, cssW, cssH);
       ctx.fillStyle = themeColors.bg;
@@ -266,9 +312,31 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
       rafId = requestAnimationFrame(draw);
     };
 
-    rafId = requestAnimationFrame(draw);
+    const startLoop = () => {
+      if (!document.hidden && rafId === 0) {
+        lastTs = performance.now();
+        lastDraw = 0;
+        paintedIdle = false;
+        rafId = requestAnimationFrame(draw);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        startLoop();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    startLoop();
     return () => {
-      cancelAnimationFrame(rafId);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (rafId !== 0) cancelAnimationFrame(rafId);
       ro.disconnect();
       mo.disconnect();
     };

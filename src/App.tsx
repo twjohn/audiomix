@@ -44,15 +44,17 @@ import { SonarImportModal } from "./components/SonarImportModal";
 import { AppDropZone, DropTargetId } from "./components/AppDropZone";
 import { MiniConsole } from "./components/MiniConsole";
 
-/** Isolated low-frequency (6 Hz) Master Short-Term LUFS readout so App never re-renders on meter frames. */
+/** Isolated low-frequency (4 Hz, paused when hidden) Master Short-Term LUFS readout. */
 const MasterLufsBadge: React.FC<{ meterRef: React.MutableRefObject<MeterFrame> }> = ({
   meterRef,
 }) => {
   const [lufs, setLufs] = useState(-96);
   useEffect(() => {
     const id = window.setInterval(() => {
-      setLufs(meterRef.current.master_lufs);
-    }, 160);
+      if (document.hidden) return;
+      const next = Math.round(meterRef.current.master_lufs * 10) / 10;
+      setLufs((prev) => (prev === next ? prev : next));
+    }, 250);
     return () => window.clearInterval(id);
   }, [meterRef]);
 

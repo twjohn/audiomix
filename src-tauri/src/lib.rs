@@ -5,7 +5,7 @@ mod presets;
 mod sonar_import;
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,9 +13,8 @@ use audio_engine::alias_hid::{set_alias_hardware_mute, spawn_alias_mute_listener
 use audio_engine::dsp::analysis::{LufsMeter, SpectrumAnalyzer, SPECTRUM_BINS, SPECTRUM_FLOOR_DB};
 use audio_engine::dsp::smoother::{chatmix_gains, db_to_linear, fader_to_linear};
 use audio_engine::mic_endpoint::{
-    get_hardware_mic_status, get_system_master_volume, set_hardware_mic_mute,
-    set_hardware_mic_volume, set_system_master_volume, set_windows_mic_mute_only,
-    HardwareMicStatus,
+    get_hardware_mic_status, set_hardware_mic_mute, set_hardware_mic_volume,
+    set_windows_mic_mute_only, HardwareMicStatus, SystemMasterMonitor,
 };
 use audio_engine::policy_config::{
     is_virtual_audio_device_name, list_active_render_endpoints, match_virtual_cable_pairs,
@@ -1829,32 +1828,57 @@ fn merge_channel_peak(
     }
 }
 
+fn is_window_active(win: &tauri::WebviewWindow) -> bool {
+    win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false)
+}
+
 fn spawn_telemetry_and_session_worker(app: AppHandle) {
     let latest_win_peaks = Arc::new(Mutex::new(WindowsPeakSnapshot::default()));
-    let loopback_snap = spawn_wasapi_loopback_analyzer();
+    let loopback_active = Arc::new(AtomicBool::new(false));
+    let loopback_snap = spawn_wasapi_loopback_analyzer(Arc::clone(&loopback_active));
+    // 0 = paused (hidden / native-only idle), 1 = mic-only (skips all render endpoints/sessions), 2 = full playback + mic
+    let meter_sampler_mode = Arc::new(AtomicU8::new(0));
 
-    // Dedicated 30 Hz non-real-time Windows WASAPI meter sampler thread (feeds live VU meters
-    // for routed Windows playback apps, default Mic capture, and Master Bus without touching RT audio).
+    // Dedicated non-real-time Windows WASAPI meter sampler thread (automatically pauses to 0% CPU
+    // when both windows are hidden & ducking is off, and skips render endpoints in Native Speakers mode).
     {
         let app_meter = app.clone();
         let peaks_out = Arc::clone(&latest_win_peaks);
+        let mode_flag = Arc::clone(&meter_sampler_mode);
         std::thread::spawn(move || {
             let mut sampler = WindowsMeterSampler::new();
+            let mut cleared_idle = false;
             loop {
-                std::thread::sleep(Duration::from_millis(33)); // ~30 Hz
+                let mode = mode_flag.load(Ordering::Relaxed);
+                if mode == 0 {
+                    if !cleared_idle {
+                        if let Ok(mut guard) = peaks_out.lock() {
+                            *guard = WindowsPeakSnapshot::default();
+                        }
+                        cleared_idle = true;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+                cleared_idle = false;
+                std::thread::sleep(Duration::from_millis(if mode == 1 { 50 } else { 40 }));
                 let (routes, mic_dev) = {
                     let Some(state) = app_meter.try_state::<AppState>() else {
                         continue;
                     };
                     let rt = state.runtime.lock().unwrap();
                     (
-                        rt.routes.clone(),
+                        if mode == 2 {
+                            rt.routes.clone()
+                        } else {
+                            HashMap::new()
+                        },
                         rt.preset.channels[ChannelId::Mic.index()]
                             .input_device
                             .clone(),
                     )
                 };
-                let snap = sampler.sample(&routes, mic_dev.as_deref());
+                let snap = sampler.sample_filtered(&routes, mic_dev.as_deref(), mode == 2);
                 if let Ok(mut guard) = peaks_out.lock() {
                     *guard = snap;
                 }
@@ -1869,6 +1893,7 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
         let mut last_mic_muted: Option<bool> = None;
         let mut last_sys_master_poll = Instant::now();
         let mut last_sys_master: Option<(f32, bool)> = None;
+        let mut sys_master_mon = SystemMasterMonitor::new();
         let mut last_dsp_frame = MeterFrame::default();
         let mut last_render_sig: Option<(Vec<String>, Option<String>)> = None;
 
@@ -1877,8 +1902,8 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
         let mut dsp_mic_lufs = LufsMeter::new(48_000.0);
         let mut dsp_master_lufs = LufsMeter::new(48_000.0);
         let mut dsp_mono_scratch: Vec<f32> = Vec::with_capacity(4096);
-        // Fallback 3.0 s mic loudness ring (90 x ~33 ms) when MON & Streamer Mode are off
-        let mut win_mic_sq_ring = [0.0_f64; 90];
+        // Fallback 3.0 s mic loudness ring (60 x ~50 ms) when MON & Streamer Mode are off
+        let mut win_mic_sq_ring = [0.0_f64; 60];
         let mut win_mic_sq_pos = 0usize;
         // Auto-Ducking (Voice Priority) envelope state
         let mut duck_media_gain: f32 = 1.0;
@@ -1891,12 +1916,47 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
         let mut tick_count: u64 = 0;
 
         loop {
-            std::thread::sleep(Duration::from_millis(16)); // ~60 Hz UI meter cadence
+            let main_win = app.get_webview_window("main");
+            let overlay_win = app.get_webview_window("overlay");
+            let main_vis = main_win.as_ref().map(is_window_active).unwrap_or(false);
+            let overlay_vis = overlay_win.as_ref().map(is_window_active).unwrap_or(false);
+            let any_vis = main_vis || overlay_vis;
+
+            // Adaptive cadence: ~40 Hz when UI or Game Bar HUD is visible, ~20 Hz when hidden in tray
+            std::thread::sleep(Duration::from_millis(if any_vis { 25 } else { 50 }));
             tick_count = tick_count.wrapping_add(1);
 
             let Some(state) = app.try_state::<AppState>() else {
                 continue;
             };
+
+            let (mic_dsp_active, native_virt, playback_live_dsp, selected_ch, duck_cfg) = {
+                let rt = state.runtime.lock().unwrap();
+                let mic = &rt.preset.channels[ChannelId::Mic.index()];
+                let active = mic.test_signal != TestSignalType::Off
+                    || (mic.input_device.is_some()
+                        && (!mic.personal_mute || rt.preset.streamer_mode));
+                let nv = rt.preset.native_virtual_speakers;
+                let pb_live: [bool; 4] = core::array::from_fn(|i| {
+                    nv || (rt.preset.virtual_dsp_mode && rt.preset.channels[i].input_device.is_some())
+                });
+                (active, nv, pb_live, rt.selected_channel, rt.preset.ducking)
+            };
+
+            // Gate background loopback capture & COM meter polling so idle tray CPU stays near 0%
+            loopback_active.store(any_vis && !native_virt, Ordering::Relaxed);
+            let desired_sampler_mode: u8 = if native_virt {
+                if !mic_dsp_active && (any_vis || (duck_cfg.enabled && duck_cfg.trigger_mic)) {
+                    1
+                } else {
+                    0
+                }
+            } else if any_vis || duck_cfg.enabled {
+                2
+            } else {
+                0
+            };
+            meter_sampler_mode.store(desired_sampler_mode, Ordering::Relaxed);
 
             // 1. Drain latest DSP meter frame and lock-free RT analysis tap
             {
@@ -1910,45 +1970,45 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
             dsp_mic_lufs.set_sample_rate(sr);
             dsp_master_lufs.set_sample_rate(sr);
 
+            // Always drain the lock-free tap ring so RT never stalls, but skip FFT & LUFS math when hidden!
             dsp_mono_scratch.clear();
             {
                 let mut tap = state.tap_rx.lock().unwrap();
-                while let Some([sel_mono, mic_l, mic_r, master_l, master_r]) = tap.try_pop() {
-                    dsp_mono_scratch.push(sel_mono);
-                    dsp_mic_lufs.push_stereo(mic_l, mic_r);
-                    dsp_master_lufs.push_stereo(master_l, master_r);
+                if main_vis {
+                    while let Some([sel_mono, mic_l, mic_r, master_l, master_r]) = tap.try_pop() {
+                        dsp_mono_scratch.push(sel_mono);
+                        dsp_mic_lufs.push_stereo(mic_l, mic_r);
+                        dsp_master_lufs.push_stereo(master_l, master_r);
+                    }
+                } else if overlay_vis {
+                    while let Some([_sel_mono, _mic_l, _mic_r, master_l, master_r]) = tap.try_pop() {
+                        dsp_master_lufs.push_stereo(master_l, master_r);
+                    }
+                } else {
+                    while tap.try_pop().is_some() {}
                 }
             }
-            if !dsp_mono_scratch.is_empty() {
-                dsp_spectrum.push_samples(&dsp_mono_scratch);
-            } else {
-                dsp_spectrum.decay_step();
+            if main_vis {
+                if !dsp_mono_scratch.is_empty() {
+                    dsp_spectrum.push_samples(&dsp_mono_scratch);
+                } else {
+                    dsp_spectrum.decay_step();
+                }
             }
 
-            let win_peaks = latest_win_peaks
-                .lock()
-                .map(|g| *g)
-                .unwrap_or_default();
-            let lb = loopback_snap
-                .lock()
-                .map(|g| *g)
-                .unwrap_or_default();
-
-            let (mic_dsp_active, playback_live_dsp, selected_ch, duck_cfg) = {
-                let rt = state.runtime.lock().unwrap();
-                let mic = &rt.preset.channels[ChannelId::Mic.index()];
-                let active = mic.test_signal != TestSignalType::Off
-                    || (mic.input_device.is_some()
-                        && (!mic.personal_mute || rt.preset.streamer_mode));
-                let pb_live: [bool; 4] = core::array::from_fn(|i| {
-                    rt.preset.native_virtual_speakers
-                        || (rt.preset.virtual_dsp_mode && rt.preset.channels[i].input_device.is_some())
-                });
-                (active, pb_live, rt.selected_channel, rt.preset.ducking)
+            let win_peaks = if desired_sampler_mode != 0 {
+                latest_win_peaks.lock().map(|g| *g).unwrap_or_default()
+            } else {
+                WindowsPeakSnapshot::default()
+            };
+            let lb = if any_vis && !native_virt {
+                loopback_snap.lock().map(|g| *g).unwrap_or_default()
+            } else {
+                Default::default()
             };
 
-            // Update 3-second Windows Mic loudness estimate on every 2nd tick (~30 Hz)
-            if tick_count % 2 == 0 {
+            // Update 3-second Windows Mic loudness estimate only when Main window is visible
+            if main_vis && tick_count % 2 == 0 {
                 let mp = win_peaks.channels_l[ChannelId::Mic.index()]
                     .max(win_peaks.channels_r[ChannelId::Mic.index()]);
                 // Convert peak to approximate speech RMS energy (-6 dB crest factor -> 0.5 amplitude)
@@ -1958,42 +2018,48 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
             }
 
             let mut merged = last_dsp_frame;
-            for idx in 0..NUM_CHANNELS {
-                // When Mic DSP or Native/Virtual Playback DSP is actively processing this channel,
-                // keep the true post-DSP/post-fader/post-mute meter instead of mixing in pre-DSP Windows peaks.
-                if idx == ChannelId::Mic.index() && mic_dsp_active {
-                    continue;
+            if desired_sampler_mode != 0 {
+                for idx in 0..NUM_CHANNELS {
+                    // When Mic DSP or Native/Virtual Playback DSP is actively processing this channel,
+                    // keep the true post-DSP/post-fader/post-mute meter instead of mixing in pre-DSP Windows peaks.
+                    if idx == ChannelId::Mic.index() && mic_dsp_active {
+                        continue;
+                    }
+                    if idx < 4 && playback_live_dsp[idx] {
+                        continue;
+                    }
+                    merge_channel_peak(
+                        &mut merged.channels[idx],
+                        win_peaks.channels_l[idx],
+                        win_peaks.channels_r[idx],
+                    );
                 }
-                if idx < 4 && playback_live_dsp[idx] {
-                    continue;
+                if !playback_live_dsp.iter().any(|&b| b) {
+                    merge_channel_peak(
+                        &mut merged.personal_master,
+                        win_peaks.master_l,
+                        win_peaks.master_r,
+                    );
                 }
-                merge_channel_peak(
-                    &mut merged.channels[idx],
-                    win_peaks.channels_l[idx],
-                    win_peaks.channels_r[idx],
-                );
-            }
-            if !playback_live_dsp.iter().any(|&b| b) {
-                merge_channel_peak(
-                    &mut merged.personal_master,
-                    win_peaks.master_l,
-                    win_peaks.master_r,
-                );
             }
 
-            // Populate ITU-R BS.1770-4 Short-Term LUFS for Master Bus & Mic
-            merged.master_lufs = dsp_master_lufs.short_term_lufs().max(lb.master_lufs);
-            merged.mic_lufs = if mic_dsp_active {
-                dsp_mic_lufs.short_term_lufs()
-            } else {
-                let avg_sq: f64 =
-                    win_mic_sq_ring.iter().sum::<f64>() / (win_mic_sq_ring.len() as f64);
-                if avg_sq <= 1e-10 {
-                    -96.0
+            // Populate ITU-R BS.1770-4 Short-Term LUFS for Master Bus & Mic only when a window can display it
+            if any_vis {
+                merged.master_lufs = dsp_master_lufs.short_term_lufs().max(lb.master_lufs);
+            }
+            if main_vis {
+                merged.mic_lufs = if mic_dsp_active {
+                    dsp_mic_lufs.short_term_lufs()
                 } else {
-                    (-0.691 + 10.0 * (avg_sq * 2.0).log10()).clamp(-70.0, 3.0) as f32
-                }
-            };
+                    let avg_sq: f64 =
+                        win_mic_sq_ring.iter().sum::<f64>() / (win_mic_sq_ring.len() as f64);
+                    if avg_sq <= 1e-10 {
+                        -96.0
+                    } else {
+                        (-0.691 + 10.0 * (avg_sq * 2.0).log10()).clamp(-70.0, 3.0) as f32
+                    }
+                };
+            }
 
             // Auto-Ducking (Voice Priority): smoothly attenuate Media and/or Game while Chat or Mic speaks
             // Includes a sustained-duration Ping Filter (`min_trigger_ms`) so brief notification chimes don't trip ducking.
@@ -2043,8 +2109,10 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                     1.0
                 };
 
-                let step_m = if target_media < duck_media_gain { 0.36 } else { 0.085 };
-                let step_g = if target_game < duck_game_gain { 0.36 } else { 0.085 };
+                // Scale smoothing step for 25 ms (visible) vs 50 ms (hidden) tick cadence
+                let (atk, rel) = if any_vis { (0.45, 0.12) } else { (0.68, 0.22) };
+                let step_m = if target_media < duck_media_gain { atk } else { rel };
+                let step_g = if target_game < duck_game_gain { atk } else { rel };
                 duck_media_gain += (target_media - duck_media_gain) * step_m;
                 duck_game_gain += (target_game - duck_game_gain) * step_g;
                 if (1.0 - duck_media_gain).abs() < 0.005 {
@@ -2086,10 +2154,20 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 0.0
             };
 
-            let _ = app.emit("mixer://meters", merged);
+            // Emit meter frames ONLY to currently visible windows (0 IPC wakes when hidden in tray!)
+            if main_vis {
+                if let Some(ref w) = main_win {
+                    let _ = w.emit("mixer://meters", merged);
+                }
+            }
+            if overlay_vis {
+                if let Some(ref w) = overlay_win {
+                    let _ = w.emit("mixer://meters", merged);
+                }
+            }
 
-            // Emit 64-bin FFT spectrum at ~30 Hz for the selected channel's EQ RTA overlay
-            if tick_count % 2 == 0 {
+            // Emit 64-bin FFT spectrum at ~20 Hz ONLY to Main window when visible
+            if main_vis && tick_count % 2 == 0 {
                 let sel_idx = selected_ch.index();
                 let sel_peak_db = merged.channels[sel_idx]
                     .peak_l_db
@@ -2104,7 +2182,9 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 } else {
                     [SPECTRUM_FLOOR_DB; SPECTRUM_BINS]
                 };
-                let _ = app.emit("mixer://spectrum", bins.to_vec());
+                if let Some(ref w) = main_win {
+                    let _ = w.emit("mixer://spectrum", bins.to_vec());
+                }
             }
 
             // 1a. Apply pending hardware mic volume updates (from MIC Fader or MIC Input Gain)
@@ -2126,8 +2206,8 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 let _ = set_hardware_mic_volume(mic_dev.as_deref(), scalar);
             }
 
-            // 1b. Poll Windows hardware microphone mute state every 250 ms so physical mic button taps stay synced
-            if last_mic_poll.elapsed() >= Duration::from_millis(250) {
+            // 1b. Poll Windows hardware microphone mute state every 350 ms so physical mic button taps stay synced
+            if last_mic_poll.elapsed() >= Duration::from_millis(350) {
                 last_mic_poll = Instant::now();
                 let mic_dev = {
                     let rt = state.runtime.lock().unwrap();
@@ -2145,8 +2225,8 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
             }
 
             // 1c. Two-way Windows System Volume (Keyboard Vol+/Vol-/Mute & Taskbar Slider) <-> AudioMix Master Bus
-            // Maps Windows 0..100% linearly onto AudioMix's logarithmic 0.0..=0.75 (0.0 dB unity) Master range,
-            // preserving any manual +0.1..+12 dB DSP boost above unity while keeping Windows at 100%.
+            // Uses persistent cached COM IAudioEndpointVolume handle (~0% CPU) and maps Windows 0..100%
+            // onto AudioMix's 0.0..=0.75 (0.0 dB unity) Master range while preserving manual +dB boost.
             let master_push = {
                 let mut rt = state.runtime.lock().unwrap();
                 if rt.master_sync_dirty {
@@ -2158,12 +2238,12 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 }
             };
             if let Some((scalar, muted)) = master_push {
-                let _ = set_system_master_volume(scalar, muted);
+                let _ = sys_master_mon.set(scalar, muted);
                 last_sys_master = Some((scalar, muted));
                 last_sys_master_poll = Instant::now();
-            } else if last_sys_master_poll.elapsed() >= Duration::from_millis(50) {
+            } else if last_sys_master_poll.elapsed() >= Duration::from_millis(80) {
                 last_sys_master_poll = Instant::now();
-                if let Some(sys) = get_system_master_volume() {
+                if let Some(sys) = sys_master_mon.get() {
                     if let Some((prev_scalar, prev_muted)) = last_sys_master {
                         let scalar_changed = (sys.scalar - prev_scalar).abs() > 0.004;
                         let mute_changed = sys.muted != prev_muted;
@@ -2209,11 +2289,11 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 }
             }
 
-            // 2. Sync Windows per-app audio sessions when dirty or periodically, and push live list to UI
+            // 2. Sync Windows per-app audio sessions when dirty or periodically, and push live list to visible windows
+            let session_interval = Duration::from_millis(if any_vis { 2500 } else { 4000 });
             let sync_payload = {
                 let mut rt = state.runtime.lock().unwrap();
-                let due = rt.sessions_dirty
-                    || last_session_sync.elapsed() >= Duration::from_millis(1200);
+                let due = rt.sessions_dirty || last_session_sync.elapsed() >= session_interval;
                 if due {
                     rt.sessions_dirty = false;
                     Some((
@@ -2236,7 +2316,16 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                         false,
                     );
                 }
-                let _ = app.emit("mixer://sessions", sessions);
+                if main_vis {
+                    if let Some(ref w) = main_win {
+                        let _ = w.emit("mixer://sessions", &sessions);
+                    }
+                }
+                if overlay_vis {
+                    if let Some(ref w) = overlay_win {
+                        let _ = w.emit("mixer://sessions", &sessions);
+                    }
+                }
                 last_session_sync = Instant::now();
             }
 
@@ -2257,7 +2346,7 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
             }
 
             // 4. Hot-plug recovery & external Windows audio device change auto-refresh
-            if last_hotplug_check.elapsed() >= Duration::from_secs(2) {
+            if last_hotplug_check.elapsed() >= Duration::from_secs(3) {
                 last_hotplug_check = Instant::now();
                 let mut needs_rebuild = {
                     let rt = state.runtime.lock().unwrap();
@@ -2373,6 +2462,7 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                     state.rebuild_audio();
                 }
                 if devices_changed {
+                    sys_master_mon.invalidate();
                     let _ = app.emit("mixer://devices-changed", ());
                     refresh_tray_ui(&app, None);
                 }
