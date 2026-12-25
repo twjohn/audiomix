@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeftRight,
   AudioLines,
   Cable,
   Check,
@@ -14,6 +15,7 @@ import {
   Keyboard,
   Layers,
   Link2,
+  Loader2,
   Mic,
   Palette,
   Power,
@@ -29,6 +31,8 @@ import {
   Speaker,
   Unlink,
   Upload,
+  Volume2,
+  VolumeX,
   Waves,
   X,
 } from "lucide-react";
@@ -40,7 +44,9 @@ import {
   CHANNEL_ORDER,
   ChannelId,
   DuckingConfig,
+  ExtraHotkeyAction,
   MixerPreset,
+  UpdateCheckResult,
 } from "../types/mixer";
 import {
   CustomColorConfig,
@@ -71,9 +77,12 @@ interface AppRouterModalProps {
   onClose: () => void;
   onRefresh: () => void;
   onAssignApp: (processName: string, channel: ChannelId | null) => void;
+  onSetAppTrim: (processName: string, volume: number, muted: boolean) => void;
   onSetOutputDevice: (bus: BusId, device: string | null) => void;
   onSetChannelOutputDevice: (channel: ChannelId, device: string | null) => void;
   onToggleLinkOutputs: () => void;
+  onSetQuickOutputs: (outputA: string | null, outputB: string | null) => void;
+  onToggleQuickOutput: () => void;
   onSetChannelInputDevice: (channel: ChannelId, device: string | null) => void;
   onSetAppHidden: (processName: string, hidden: boolean) => void;
   onToggleShowTestGen: () => void;
@@ -81,6 +90,7 @@ interface AppRouterModalProps {
   onToggleVirtualDspMode: () => void;
   onToggleNativeVirtualSpeakers: () => void;
   onSetOverlayHotkey: (hotkey: string) => void;
+  onSetExtraHotkey: (action: ExtraHotkeyAction, hotkey: string) => void;
   onOpenUsbipDownload: () => void;
   onLaunchUsbipInstaller: () => void;
   onChangeTheme: (theme: ThemeId) => void;
@@ -103,6 +113,44 @@ const HOTKEY_CHOICES: { value: string; label: string; hint?: string }[] = [
   { value: "Ctrl+Shift+A", label: "Ctrl + Shift + A" },
   { value: "Ctrl+Alt+A", label: "Ctrl + Alt + A" },
   { value: "None", label: "Disabled" },
+];
+
+const EXTRA_HOTKEY_ROWS: {
+  action: ExtraHotkeyAction;
+  label: string;
+  desc: string;
+  choices: string[];
+}[] = [
+  {
+    action: "mic_mute",
+    label: "Mic Mute Toggle",
+    desc: "Toggles hardware mic mute + Alias LED + tray badge",
+    choices: ["None", "Pause", "ScrollLock", "F10", "Ctrl+Alt+X", "Ctrl+Shift+M", "Alt+Shift+X"],
+  },
+  {
+    action: "master_mute",
+    label: "Master Mute Toggle",
+    desc: "Mutes Personal Master Bus + Windows system volume",
+    choices: ["None", "F11", "Ctrl+Alt+S", "Alt+Shift+S", "Ctrl+Shift+S"],
+  },
+  {
+    action: "chatmix_game",
+    label: "ChatMix → More Game",
+    desc: "Nudges ChatMix 15% toward Game audio",
+    choices: ["None", "Ctrl+Alt+Left", "Ctrl+Alt+[", "Ctrl+Alt+-", "Alt+Shift+Left"],
+  },
+  {
+    action: "chatmix_chat",
+    label: "ChatMix → More Chat",
+    desc: "Nudges ChatMix 15% toward Voice Chat",
+    choices: ["None", "Ctrl+Alt+Right", "Ctrl+Alt+]", "Ctrl+Alt+=", "Alt+Shift+Right"],
+  },
+  {
+    action: "output_switch",
+    label: "Output Switch (A ↔ B)",
+    desc: "Instantly flips between pinned Output A and Output B",
+    choices: ["None", "F12", "Ctrl+Alt+O", "Alt+Shift+O", "Ctrl+Shift+O"],
+  },
 ];
 
 function buildAdminBootTaskCmd(exePath: string | null): string {
@@ -131,9 +179,12 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onClose,
   onRefresh,
   onAssignApp,
+  onSetAppTrim,
   onSetOutputDevice,
   onSetChannelOutputDevice,
   onToggleLinkOutputs,
+  onSetQuickOutputs,
+  onToggleQuickOutput,
   onSetChannelInputDevice,
   onSetAppHidden,
   onToggleShowTestGen,
@@ -141,6 +192,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onToggleVirtualDspMode,
   onToggleNativeVirtualSpeakers,
   onSetOverlayHotkey,
+  onSetExtraHotkey,
   onOpenUsbipDownload,
   onLaunchUsbipInstaller,
   onChangeTheme,
@@ -157,7 +209,43 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
     () => !(preset.native_virtual_speakers || preset.virtual_dsp_mode)
   );
   const [copiedTask, setCopiedTask] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleCheckForUpdates = async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const res = await mixerApi.checkForUpdates();
+      setUpdateInfo(res);
+    } catch (err) {
+      setUpdateError(String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadAndInstallUpdate = async () => {
+    if (!updateInfo?.download_url) {
+      onOpenReleases();
+      return;
+    }
+    setDownloadingUpdate(true);
+    setUpdateError(null);
+    try {
+      await mixerApi.downloadAndRunUpdate(
+        updateInfo.download_url,
+        updateInfo.asset_name ?? "AudioMix_update_x64-setup.exe"
+      );
+    } catch (err) {
+      setUpdateError(String(err));
+    } finally {
+      setDownloadingUpdate(false);
+    }
+  };
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -448,7 +536,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                   <div>
                     <div className="settings-pane-title">Running Windows Audio Apps</div>
                     <div className="settings-pane-sub">
-                      Click a channel to route an app into its dedicated fader, 10-band EQ &amp; DSP. Click the active channel again to unassign.
+                      Click a channel to route an app into its dedicated fader, 10-band EQ &amp; DSP. Use the inline trim slider &amp; mute button to balance individual apps inside the same channel (double-click slider to reset to 100%).
                     </div>
                   </div>
                 </div>
@@ -579,8 +667,63 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                                 />
                               </div>
                               <span className="app-card-stats">
-                                Vol {Math.round(s.volume * 100)}% · Peak {peakPct}%
+                                Peak {peakPct}%
                               </span>
+                              {s.kind === "playback" && (
+                                <div className="app-trim-control">
+                                  <button
+                                    className={`app-trim-mute-btn ${s.trim_muted ? "muted" : ""}`}
+                                    onClick={() =>
+                                      onSetAppTrim(
+                                        s.process_name,
+                                        s.trim_volume ?? 1,
+                                        !s.trim_muted
+                                      )
+                                    }
+                                    title={
+                                      s.trim_muted
+                                        ? `Unmute ${s.display_name}`
+                                        : `Mute ${s.display_name} only (leaves rest of channel audible)`
+                                    }
+                                  >
+                                    {s.trim_muted ? (
+                                      <VolumeX size={11} />
+                                    ) : (
+                                      <Volume2 size={11} />
+                                    )}
+                                  </button>
+                                  <input
+                                    type="range"
+                                    min={0}
+                                    max={1}
+                                    step={0.02}
+                                    value={s.trim_volume ?? 1}
+                                    onChange={(e) =>
+                                      onSetAppTrim(
+                                        s.process_name,
+                                        parseFloat(e.target.value),
+                                        s.trim_muted
+                                      )
+                                    }
+                                    onDoubleClick={() =>
+                                      onSetAppTrim(s.process_name, 1.0, false)
+                                    }
+                                    className="app-trim-slider"
+                                    title="Per-app volume trim within its channel · Double-click to reset to 100%"
+                                  />
+                                  <span
+                                    className={`app-trim-pct ${
+                                      s.trim_muted
+                                        ? "muted"
+                                        : (s.trim_volume ?? 1) < 0.995
+                                          ? "trimmed"
+                                          : ""
+                                    }`}
+                                  >
+                                    {Math.round((s.trim_volume ?? 1) * 100)}%
+                                  </span>
+                                </div>
+                              )}
                             </div>
                           </div>
 
@@ -732,6 +875,74 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                         </option>
                       ))}
                     </select>
+                  </div>
+                </div>
+
+                {/* 1-Click Quick Output Switcher (A <-> B) */}
+                <div className="settings-card">
+                  <div className="dsp-module-header">
+                    <div>
+                      <div className="settings-card-label" style={{ color: "#34d399" }}>
+                        <ArrowLeftRight size={13} /> 1-CLICK OUTPUT SWITCHER (HEADPHONES ↔ SPEAKERS)
+                      </div>
+                      <div className="settings-card-hint" style={{ marginTop: 2 }}>
+                        Pin two favorite physical outputs to toggle instantly from the Top Bar button or your Output Switch global hotkey.
+                      </div>
+                    </div>
+                    <button
+                      className="btn small active"
+                      onClick={onToggleQuickOutput}
+                      disabled={physicalOutputs.length < 2}
+                      title="Swap active output between Output A and Output B right now"
+                    >
+                      <ArrowLeftRight size={11} /> Swap A ↔ B
+                    </button>
+                  </div>
+                  <div className="settings-2col">
+                    <div className="settings-subcard">
+                      <span style={{ fontWeight: 700, fontSize: 10.5, color: "#38bdf8" }}>
+                        OUTPUT A (E.G. HEADPHONES)
+                      </span>
+                      <select
+                        value={preset.quick_output_a ?? ""}
+                        onChange={(e) =>
+                          onSetQuickOutputs(
+                            e.target.value || null,
+                            preset.quick_output_b ?? null
+                          )
+                        }
+                        style={{ fontSize: 11 }}
+                      >
+                        <option value="">Auto-Pick Primary Output</option>
+                        {physicalOutputs.map((d) => (
+                          <option key={d.name} value={d.name}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="settings-subcard">
+                      <span style={{ fontWeight: 700, fontSize: 10.5, color: "#34d399" }}>
+                        OUTPUT B (E.G. MONITOR / SPEAKERS)
+                      </span>
+                      <select
+                        value={preset.quick_output_b ?? ""}
+                        onChange={(e) =>
+                          onSetQuickOutputs(
+                            preset.quick_output_a ?? null,
+                            e.target.value || null
+                          )
+                        }
+                        style={{ fontSize: 11 }}
+                      >
+                        <option value="">Auto-Pick Secondary Output</option>
+                        {physicalOutputs.map((d) => (
+                          <option key={d.name} value={d.name}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </div>
 
@@ -1152,6 +1363,49 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                             <span className="hotkey-cap-hint">{opt.hint}</span>
                           )}
                         </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Extra Global In-Game Hotkeys */}
+                <div className="settings-card">
+                  <div className="dsp-module-header">
+                    <span className="settings-card-label">
+                      <Keyboard size={13} color="#34d399" />
+                      IN-GAME GLOBAL HOTKEYS (ZERO-CPU WIN32)
+                    </span>
+                    <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                      Works in games &amp; tray
+                    </span>
+                  </div>
+                  <div className="extra-hotkeys-list">
+                    {EXTRA_HOTKEY_ROWS.map((row) => {
+                      const rawVal = preset.extra_hotkeys?.[row.action] ?? "";
+                      const curVal = rawVal.trim() === "" ? "None" : rawVal;
+                      const options = row.choices.includes(curVal)
+                        ? row.choices
+                        : [curVal, ...row.choices];
+                      return (
+                        <div key={row.action} className="extra-hotkey-row">
+                          <div className="extra-hotkey-info">
+                            <span className="extra-hotkey-name">{row.label}</span>
+                            <span className="extra-hotkey-desc">{row.desc}</span>
+                          </div>
+                          <select
+                            className="extra-hotkey-select"
+                            value={curVal}
+                            onChange={(e) =>
+                              onSetExtraHotkey(row.action, e.target.value)
+                            }
+                          >
+                            {options.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt === "None" ? "Disabled" : opt}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       );
                     })}
                   </div>
@@ -1591,16 +1845,65 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                     <div className="dsp-module-header">
                       <span className="settings-card-label">
                         <Settings size={13} color="var(--accent-personal)" />
-                        ABOUT AUDIOMIX
+                        ABOUT AUDIOMIX &amp; UPDATES
                       </span>
                       <span className="status-badge ok">v{appVersion}</span>
                     </div>
                     <div className="settings-card-hint">
                       Lock-free Rust RT DSP engine + Tauri v2 console. Check GitHub Releases for newer Windows installers.
                     </div>
-                    <div style={{ marginTop: 4 }}>
+                    {updateInfo && (
+                      <div
+                        className={`update-status-box ${
+                          updateInfo.status === "update_available"
+                            ? "available"
+                            : updateInfo.status === "up_to_date"
+                              ? "ok"
+                              : "info"
+                        }`}
+                      >
+                        <span>{updateInfo.message}</span>
+                      </div>
+                    )}
+                    {updateError && (
+                      <div className="update-status-box error">{updateError}</div>
+                    )}
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+                      <button
+                        className="btn small active"
+                        onClick={() => void handleCheckForUpdates()}
+                        disabled={checkingUpdate || downloadingUpdate}
+                      >
+                        {checkingUpdate ? (
+                          <Loader2 size={11} className="spin-icon" />
+                        ) : (
+                          <RefreshCw size={11} />
+                        )}
+                        {checkingUpdate ? "Checking..." : "Check for Updates"}
+                      </button>
+                      {updateInfo?.status === "update_available" &&
+                        updateInfo.download_url && (
+                          <button
+                            className="btn small"
+                            style={{
+                              borderColor: "rgba(52, 211, 153, 0.55)",
+                              color: "#34d399",
+                            }}
+                            onClick={() => void handleDownloadAndInstallUpdate()}
+                            disabled={downloadingUpdate}
+                          >
+                            {downloadingUpdate ? (
+                              <Loader2 size={11} className="spin-icon" />
+                            ) : (
+                              <Download size={11} />
+                            )}
+                            {downloadingUpdate
+                              ? "Downloading..."
+                              : `Install v${updateInfo.latest_version}`}
+                          </button>
+                        )}
                       <button className="btn small" onClick={onOpenReleases}>
-                        <ExternalLink size={11} /> Check GitHub Releases
+                        <ExternalLink size={11} /> Releases
                       </button>
                     </div>
                   </div>

@@ -1,6 +1,11 @@
+use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{ChannelId, NUM_CHANNELS};
+
+fn default_trim_volume() -> f32 {
+    1.0
+}
 
 /// Live linear stereo peak snapshot sampled from Windows WASAPI (`IAudioMeterInformation`)
 /// for active routed playback apps, default microphone capture, and master output endpoints.
@@ -31,13 +36,17 @@ pub struct AppAudioSession {
     pub is_active: bool,
     pub volume: f32,
     pub muted: bool,
+    #[serde(default = "default_trim_volume")]
+    pub trim_volume: f32,
+    #[serde(default)]
+    pub trim_muted: bool,
     pub peak: f32,
     pub assigned_channel: Option<ChannelId>,
 }
 
-/// Desired effective gain (0.0..=1.0), mute, and stereo pan balance for each mixer channel
-/// (plus Master Bus fallback for unassigned apps) to sync onto Windows playback sessions.
-#[derive(Debug, Clone, Copy)]
+/// Desired effective gain (0.0..=1.0), mute, stereo pan balance, and per-app trims
+/// to sync onto Windows playback sessions.
+#[derive(Debug, Clone)]
 pub struct ChannelSessionTargets {
     pub gains: [f32; 5],
     pub mutes: [bool; 5],
@@ -45,6 +54,8 @@ pub struct ChannelSessionTargets {
     pub pans_r: [f32; 5],
     pub master_gain: f32,
     pub master_mute: bool,
+    /// Lowercase `process_name` -> `(trim_volume 0.0..=1.0, trim_muted)`
+    pub app_trims: HashMap<String, (f32, bool)>,
 }
 
 #[cfg(windows)]
@@ -311,10 +322,17 @@ mod imp {
             // from millisecond zero rather than blasting at 100%.
             if kind == SessionKind::Playback {
                 if let Some(tgt) = targets {
-                    let (sys_vol, sys_mute) = match routes.get("system sounds").copied() {
+                    let (base_vol, base_mute) = match routes.get("system sounds").copied() {
                         Some(ch) => (tgt.gains[ch.index()].clamp(0.0, 1.0), tgt.mutes[ch.index()]),
                         None => (tgt.master_gain.clamp(0.0, 1.0), tgt.master_mute),
                     };
+                    let (trim_vol, trim_mute) = tgt
+                        .app_trims
+                        .get("system sounds")
+                        .copied()
+                        .unwrap_or((1.0, false));
+                    let sys_vol = (base_vol * trim_vol.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                    let sys_mute = base_mute || trim_mute;
                     for guid in &WIN11_NOTIFICATION_SESSION_GUIDS {
                         if let Ok(sv) = manager.GetSimpleAudioVolume(Some(guid), 1) {
                             let _ = sv.SetMasterVolume(sys_vol, std::ptr::null());
@@ -384,11 +402,19 @@ mod imp {
                     }
                 };
 
+                let proc_lower = process_name.to_ascii_lowercase();
                 let assigned_channel = match kind {
                     SessionKind::Capture => Some(ChannelId::Mic),
-                    SessionKind::Playback => {
-                        resolve_playback_route(routes, &process_name.to_ascii_lowercase())
-                    }
+                    SessionKind::Playback => resolve_playback_route(routes, &proc_lower),
+                };
+
+                let (trim_volume, trim_muted) = if kind == SessionKind::Playback {
+                    targets
+                        .and_then(|t| t.app_trims.get(&proc_lower).copied())
+                        .map(|(v, m)| (v.clamp(0.0, 1.0), m))
+                        .unwrap_or((1.0, false))
+                } else {
+                    (1.0, false)
                 };
 
                 let mut volume = 1.0_f32;
@@ -397,10 +423,12 @@ mod imp {
                 if let Ok(simple_vol) = ctrl.cast::<ISimpleAudioVolume>() {
                     if kind == SessionKind::Playback {
                         if let Some(tgt) = targets {
-                            let (desired_vol, desired_mute) = match assigned_channel {
+                            let (base_vol, base_mute) = match assigned_channel {
                                 Some(ch) => (tgt.gains[ch.index()].clamp(0.0, 1.0), tgt.mutes[ch.index()]),
                                 None => (tgt.master_gain.clamp(0.0, 1.0), tgt.master_mute),
                             };
+                            let desired_vol = (base_vol * trim_volume).clamp(0.0, 1.0);
+                            let desired_mute = base_mute || trim_muted;
                             let _ = simple_vol.SetMasterVolume(desired_vol, std::ptr::null());
                             let _ = simple_vol.SetMute(desired_mute, std::ptr::null());
                         }
@@ -439,6 +467,8 @@ mod imp {
                     is_active,
                     volume,
                     muted,
+                    trim_volume,
+                    trim_muted,
                     peak,
                     assigned_channel,
                 });

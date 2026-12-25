@@ -1,14 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
+  ArrowLeftRight,
   AudioLines,
   Download,
+  Headphones,
   MoreHorizontal,
   PictureInPicture2,
   Radio,
   Save,
   Settings,
   SlidersHorizontal,
+  Speaker,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -24,10 +27,14 @@ interface TopBarProps {
   presets: PresetSummary[];
   streamerMode: boolean;
   duckingEnabled: boolean;
+  activePersonalOutput: string | null;
+  quickOutputA: string | null;
+  quickOutputB: string | null;
   devices: AudioDeviceList;
   meterRef: React.MutableRefObject<MeterFrame>;
   onToggleStreamerMode: () => void;
   onToggleDucking: () => void;
+  onToggleQuickOutput: () => void;
   onEnterMiniMode: () => void;
   onOpenSettings: () => void;
   onApplyPreset: (name: string) => void;
@@ -37,15 +44,31 @@ interface TopBarProps {
   onImportJson: (json: string) => void;
 }
 
+function shortDeviceLabel(name: string | null): string {
+  if (!name) return "A ↔ B";
+  const paren = name.match(/\(([^)]+)\)/);
+  const raw = (paren ? paren[1] : name)
+    .replace(/High Definition Audio/i, "")
+    .replace(/NVIDIA/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const base = raw || name.trim();
+  return base.length > 15 ? `${base.slice(0, 14)}…` : base;
+}
+
 export const TopBar: React.FC<TopBarProps> = ({
   presetName,
   presets,
   streamerMode,
   duckingEnabled,
+  activePersonalOutput,
+  quickOutputA,
+  quickOutputB,
   devices,
   meterRef,
   onToggleStreamerMode,
   onToggleDucking,
+  onToggleQuickOutput,
   onEnterMiniMode,
   onOpenSettings,
   onApplyPreset,
@@ -309,6 +332,32 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Group 3: Quick Actions & Control Center */}
         <div className="topbar-group">
+          {(() => {
+            const curOut = activePersonalOutput ?? devices.active_personal_output;
+            const isOnB =
+              Boolean(quickOutputB) &&
+              curOut?.toLowerCase() === quickOutputB?.toLowerCase();
+            const isConfigured = Boolean(quickOutputA && quickOutputB);
+            const nextTarget = isOnB ? quickOutputA : quickOutputB;
+            return (
+              <button
+                className={`btn small topbar-output-btn ${isConfigured ? "configured" : ""}`}
+                onClick={onToggleQuickOutput}
+                title={
+                  isConfigured
+                    ? `1-Click Output Switch: currently "${curOut ?? "Default"}" → click to switch to "${nextTarget}"`
+                    : "1-Click Output Switch (A ↔ B): flip between your two favorite playback outputs (configure in Settings → Audio Devices)"
+                }
+              >
+                {isOnB ? <Speaker size={12} /> : <Headphones size={12} />}
+                <span className="topbar-output-label">
+                  {isConfigured ? shortDeviceLabel(curOut) : "A ↔ B"}
+                </span>
+                <ArrowLeftRight size={10} style={{ opacity: 0.7 }} />
+              </button>
+            );
+          })()}
+
           <button
             className="btn small"
             onClick={onEnterMiniMode}

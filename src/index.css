@@ -3442,3 +3442,170 @@ html[data-overlay="true"] #root {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* ==========================================================================
+   Top Bar 1-Click Output Switcher, Per-App Trim, Extra Hotkeys & Updater
+   ========================================================================== */
+.topbar-output-btn.configured {
+  border-color: rgba(52, 211, 153, 0.4);
+  background: rgba(52, 211, 153, 0.1);
+  color: var(--text-primary);
+}
+
+.topbar-output-btn.configured:hover {
+  border-color: rgba(52, 211, 153, 0.7);
+  background: rgba(52, 211, 153, 0.18);
+}
+
+.topbar-output-label {
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-trim-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 6px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.app-trim-mute-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.app-trim-mute-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.app-trim-mute-btn.muted {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.6);
+  color: #fb7185;
+}
+
+.app-trim-slider {
+  width: 74px;
+  height: 12px;
+  margin: 0;
+  accent-color: var(--accent-personal);
+  cursor: pointer;
+}
+
+.app-trim-pct {
+  font-family: "Consolas", monospace;
+  font-size: 9.5px;
+  min-width: 28px;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.app-trim-pct.trimmed {
+  color: #fbbf24;
+  font-weight: 700;
+}
+
+.app-trim-pct.muted {
+  color: #fb7185;
+  text-decoration: line-through;
+}
+
+.extra-hotkeys-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.extra-hotkey-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+}
+
+.extra-hotkey-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.extra-hotkey-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.extra-hotkey-desc {
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.extra-hotkey-select {
+  width: 142px;
+  flex-shrink: 0;
+  height: 26px;
+  font-size: 11px;
+  font-family: "Consolas", monospace;
+}
+
+.update-status-box {
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-well);
+  color: var(--text-secondary);
+}
+
+.update-status-box.ok {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.1);
+  color: #34d399;
+}
+
+.update-status-box.available {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+  font-weight: 600;
+}
+
+.update-status-box.error {
+  border-color: rgba(244, 63, 94, 0.5);
+  background: rgba(244, 63, 94, 0.12);
+  color: #fda4af;
+}
+
+@keyframes spinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin-icon {
+  animation: spinSlow 0.9s linear infinite;
+}

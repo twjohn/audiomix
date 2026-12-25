@@ -10,6 +10,7 @@ import {
   DenoiseConfig,
   DuckingConfig,
   EqBandConfig,
+  ExtraHotkeyAction,
   FullBackupImportResult,
   GateConfig,
   HardwareMicStatus,
@@ -21,6 +22,7 @@ import {
   SonarImportOptions,
   SonarPreview,
   TestSignalType,
+  UpdateCheckResult,
 } from "../types/mixer";
 
 export function isTauriRuntime(): boolean {
@@ -119,6 +121,16 @@ export function fallbackPreset(): MixerPreset {
     native_virtual_speakers: false,
     channel_virtual_sinks: [null, null, null, null],
     overlay_hotkey: "Ctrl+Alt+M",
+    app_trims: [],
+    quick_output_a: null,
+    quick_output_b: null,
+    extra_hotkeys: {
+      mic_mute: "",
+      master_mute: "",
+      chatmix_game: "",
+      chatmix_chat: "",
+      output_switch: "",
+    },
   };
 }
 
@@ -168,6 +180,19 @@ export const mixerApi = {
     return invoke<AppAudioSession[]>("set_app_route", {
       processName,
       channel,
+    });
+  },
+
+  async setAppTrim(
+    processName: string,
+    volume: number,
+    muted: boolean
+  ): Promise<AppAudioSession[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<AppAudioSession[]>("set_app_trim", {
+      processName,
+      volume,
+      muted,
     });
   },
 
@@ -288,6 +313,27 @@ export const mixerApi = {
   async setOverlayHotkey(hotkey: string): Promise<MixerPreset> {
     if (!isTauriRuntime()) return { ...fallbackPreset(), overlay_hotkey: hotkey };
     return invoke<MixerPreset>("set_overlay_hotkey", { hotkey });
+  },
+
+  async setExtraHotkey(
+    action: ExtraHotkeyAction,
+    hotkey: string
+  ): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("set_extra_hotkey", { action, hotkey });
+  },
+
+  async setQuickOutputs(
+    outputA: string | null,
+    outputB: string | null
+  ): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("set_quick_outputs", { outputA, outputB });
+  },
+
+  async toggleQuickOutput(): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("toggle_quick_output");
   },
 
   async setAlwaysOnTop(pinned: boolean): Promise<void> {
@@ -501,6 +547,35 @@ export const mixerApi = {
     return invoke<string>("get_app_version");
   },
 
+  async checkForUpdates(): Promise<UpdateCheckResult> {
+    if (!isTauriRuntime()) {
+      return {
+        status: "up_to_date",
+        current_version: "1.0.0",
+        latest_version: "1.0.0",
+        release_notes: null,
+        download_url: null,
+        asset_name: null,
+        release_url: "https://github.com/twjohn/audiomix/releases",
+        message: "Browser preview mode (v1.0.0)",
+      };
+    }
+    return invoke<UpdateCheckResult>("check_for_updates");
+  },
+
+  async downloadAndRunUpdate(
+    downloadUrl: string,
+    fileName: string
+  ): Promise<string> {
+    if (!isTauriRuntime()) {
+      throw new Error("Installer download requires the desktop app.");
+    }
+    return invoke<string>("download_and_run_update", {
+      downloadUrl,
+      fileName,
+    });
+  },
+
   async openReleasesPage(): Promise<void> {
     if (!isTauriRuntime()) {
       window.open("https://github.com/twjohn/audiomix/releases", "_blank");
@@ -573,5 +648,10 @@ export const mixerApi = {
     return listen<{ fader: number; mute: boolean }>("mixer://master-sync", (e) =>
       cb(e.payload)
     );
+  },
+
+  async subscribeChatMixSync(cb: (value: number) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<number>("mixer://chatmix-sync", (e) => cb(e.payload));
   },
 };

@@ -405,6 +405,29 @@ pub struct AppRouteEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppTrimEntry {
+    pub process_name: String,
+    /// Relative per-app trim multiplier 0.0..=1.0 (1.0 = full channel level)
+    pub volume: f32,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HotkeyBindings {
+    #[serde(default)]
+    pub mic_mute: String,
+    #[serde(default)]
+    pub master_mute: String,
+    #[serde(default)]
+    pub chatmix_game: String,
+    #[serde(default)]
+    pub chatmix_chat: String,
+    #[serde(default)]
+    pub output_switch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MixerPreset {
     pub schema_version: u32,
     pub name: String,
@@ -447,6 +470,18 @@ pub struct MixerPreset {
     /// Global Windows shortcut to pop open/hide the compact Quick-Mixer Overlay from any app (e.g. "Ctrl+Alt+M").
     #[serde(default = "default_overlay_hotkey")]
     pub overlay_hotkey: String,
+    /// Per-app relative volume trim (0.0..=1.0) and mute within a channel.
+    #[serde(default)]
+    pub app_trims: Vec<AppTrimEntry>,
+    /// Favorite physical playback output A for 1-click switching (e.g. Headphones).
+    #[serde(default)]
+    pub quick_output_a: Option<String>,
+    /// Favorite physical playback output B for 1-click switching (e.g. Speakers).
+    #[serde(default)]
+    pub quick_output_b: Option<String>,
+    /// Extra global system-wide hotkeys for in-game control (Mic Mute, Master Mute, ChatMix, Output A/B).
+    #[serde(default)]
+    pub extra_hotkeys: HotkeyBindings,
 }
 
 impl Default for MixerPreset {
@@ -503,6 +538,10 @@ impl Default for MixerPreset {
             native_virtual_speakers: false,
             channel_virtual_sinks: [None, None, None, None],
             overlay_hotkey: default_overlay_hotkey(),
+            app_trims: Vec::new(),
+            quick_output_a: None,
+            quick_output_b: None,
+            extra_hotkeys: HotkeyBindings::default(),
         }
     }
 }

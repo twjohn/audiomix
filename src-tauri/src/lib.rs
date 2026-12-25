@@ -21,9 +21,9 @@ use audio_engine::policy_config::{
     set_process_render_device, set_system_default_capture_device, set_system_default_render_device,
 };
 use audio_engine::protocol::{
-    AppRouteEntry, BusId, ChannelEnhancerConfig, ChannelId, CompressorConfig, DenoiseConfig,
-    DuckingConfig, EngineCommand, EqBandConfig, GateConfig, LimiterConfig, MeterFrame, MixerPreset,
-    TestSignalType, NUM_CHANNELS,
+    AppRouteEntry, AppTrimEntry, BusId, ChannelEnhancerConfig, ChannelId, CompressorConfig,
+    DenoiseConfig, DuckingConfig, EngineCommand, EqBandConfig, GateConfig, LimiterConfig,
+    MeterFrame, MixerPreset, TestSignalType, NUM_CHANNELS,
 };
 use audio_engine::usbip_audio::{
     find_usbip_exe, is_process_elevated, launch_downloaded_usbip_installer,
@@ -50,7 +50,7 @@ use crate::audio_host::{enumerate_devices, AudioDeviceList, AudioSupervisor, Str
 use crate::autostart::{
     is_autostart_enabled, set_autostart_enabled, spawn_focus_listener, SingleInstanceGuard,
 };
-use crate::hotkey::GlobalHotkeyManager;
+use crate::hotkey::{GlobalHotkeyManager, HotkeyAction};
 use crate::presets::{
     delete_user_preset, has_saved_session, list_all_presets, load_all_user_presets,
     load_last_session, load_preset_by_name, load_window_geometry, restore_user_presets,
@@ -197,6 +197,14 @@ impl MixerRuntime {
             pans_r[idx] = if pan < 0.0 { (1.0 + pan).clamp(0.0, 1.0) } else { 1.0 };
         }
 
+        let mut app_trims = HashMap::with_capacity(self.preset.app_trims.len());
+        for t in &self.preset.app_trims {
+            app_trims.insert(
+                t.process_name.to_ascii_lowercase(),
+                (t.volume.clamp(0.0, 1.0), t.muted),
+            );
+        }
+
         ChannelSessionTargets {
             gains,
             mutes,
@@ -208,6 +216,7 @@ impl MixerRuntime {
             } else {
                 self.preset.personal_master_mute
             },
+            app_trims,
         }
     }
 
@@ -381,6 +390,32 @@ fn set_app_route(
     }
 
     sessions
+}
+
+#[tauri::command]
+fn set_app_trim(
+    state: State<'_, AppState>,
+    process_name: String,
+    volume: f32,
+    muted: bool,
+) -> Vec<AppAudioSession> {
+    let clamped_vol = volume.clamp(0.0, 1.0);
+    let (routes, targets) = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.preset
+            .app_trims
+            .retain(|t| !t.process_name.eq_ignore_ascii_case(&process_name));
+        if clamped_vol < 0.995 || muted {
+            rt.preset.app_trims.push(AppTrimEntry {
+                process_name: process_name.clone(),
+                volume: clamped_vol,
+                muted,
+            });
+        }
+        rt.mark_preset_dirty();
+        (rt.routes.clone(), rt.compute_session_targets())
+    };
+    enumerate_and_sync(&routes, Some(&targets))
 }
 
 #[tauri::command]
@@ -899,6 +934,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         let personal_dev = rt.preset.personal_output_device.clone();
         let stream_dev = rt.preset.stream_output_device.clone();
         let existing_routes = rt.preset.app_routes.clone();
+        let existing_trims = rt.preset.app_trims.clone();
         let existing_hidden = rt.preset.hidden_apps.clone();
         let show_test_gen = rt.preset.show_test_gen;
         let existing_ducking = rt.preset.ducking;
@@ -906,6 +942,9 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         let existing_native_virt = rt.preset.native_virtual_speakers;
         let existing_virt_sinks = rt.preset.channel_virtual_sinks.clone();
         let existing_hotkey = rt.preset.overlay_hotkey.clone();
+        let existing_extra_hotkeys = rt.preset.extra_hotkeys.clone();
+        let existing_quick_a = rt.preset.quick_output_a.clone();
+        let existing_quick_b = rt.preset.quick_output_b.clone();
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -916,6 +955,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         rt.preset.personal_output_device = personal_dev;
         rt.preset.stream_output_device = stream_dev;
         rt.preset.app_routes = existing_routes;
+        rt.preset.app_trims = existing_trims;
         rt.preset.hidden_apps = existing_hidden;
         rt.preset.show_test_gen = show_test_gen;
         rt.preset.ducking = existing_ducking;
@@ -923,6 +963,9 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         rt.preset.native_virtual_speakers = existing_native_virt;
         rt.preset.channel_virtual_sinks = existing_virt_sinks;
         rt.preset.overlay_hotkey = existing_hotkey;
+        rt.preset.extra_hotkeys = existing_extra_hotkeys;
+        rt.preset.quick_output_a = existing_quick_a;
+        rt.preset.quick_output_b = existing_quick_b;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -1540,6 +1583,186 @@ fn start_overlay_drag(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Failed to start drag: {e}"))
 }
 
+fn collect_all_hotkeys(preset: &MixerPreset) -> HashMap<HotkeyAction, String> {
+    let mut map = HashMap::new();
+    map.insert(HotkeyAction::Overlay, preset.overlay_hotkey.clone());
+    map.insert(HotkeyAction::MicMute, preset.extra_hotkeys.mic_mute.clone());
+    map.insert(
+        HotkeyAction::MasterMute,
+        preset.extra_hotkeys.master_mute.clone(),
+    );
+    map.insert(
+        HotkeyAction::ChatMixGame,
+        preset.extra_hotkeys.chatmix_game.clone(),
+    );
+    map.insert(
+        HotkeyAction::ChatMixChat,
+        preset.extra_hotkeys.chatmix_chat.clone(),
+    );
+    map.insert(
+        HotkeyAction::OutputSwitch,
+        preset.extra_hotkeys.output_switch.clone(),
+    );
+    map
+}
+
+fn switch_personal_output_device(
+    app: &AppHandle,
+    state: &AppState,
+    dev_name: String,
+) -> Result<MixerPreset, String> {
+    let (updated, is_virt, routes, targets, ch_outputs) = {
+        let mut rt = state.runtime.lock().unwrap();
+        if (rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers)
+            && is_virtual_audio_device_name(&dev_name)
+        {
+            return Err(
+                "Cannot switch physical output to a virtual audio device while Virtual DSP Mode is active."
+                    .to_string(),
+            );
+        }
+        for ch in &rt.preset.channels {
+            if would_create_feedback_loop(ch.input_device.as_deref(), &[Some(dev_name.as_str())]) {
+                return Err(format!(
+                    "Blocked routing: output device would create a feedback loop with {} channel input.",
+                    ch.id.label()
+                ));
+            }
+        }
+        rt.preset.link_output_devices = true;
+        rt.preset.personal_output_device = Some(dev_name.clone());
+        for ch_id in [
+            ChannelId::Game,
+            ChannelId::Chat,
+            ChannelId::Media,
+            ChannelId::Aux,
+        ] {
+            rt.preset.channels[ch_id.index()].output_device = Some(dev_name.clone());
+        }
+        save_last_session(&rt.preset);
+        (
+            rt.preset.clone(),
+            rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers,
+            rt.routes.clone(),
+            rt.compute_session_targets(),
+            rt.channel_effective_outputs(),
+        )
+    };
+    if !is_virt {
+        set_system_default_render_device(&dev_name)?;
+    }
+    let sessions = enumerate_and_sync(&routes, Some(&targets));
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+    }
+    state.rebuild_audio();
+    let _ = app.emit("mixer://devices-changed", ());
+    refresh_tray_ui(app, None);
+    Ok(updated)
+}
+
+fn perform_quick_output_toggle(app: &AppHandle, state: &AppState) -> Result<MixerPreset, String> {
+    let (_, outputs) = enumerate_devices();
+    let physical: Vec<String> = outputs
+        .into_iter()
+        .filter(|d| !is_virtual_audio_device_name(&d.name))
+        .map(|d| d.name)
+        .collect();
+
+    let (target_dev, persist_pair) = {
+        let rt = state.runtime.lock().unwrap();
+        let cur = rt.preset.personal_output_device.clone();
+        let mut a = rt
+            .preset
+            .quick_output_a
+            .clone()
+            .filter(|s| !s.trim().is_empty());
+        let mut b = rt
+            .preset
+            .quick_output_b
+            .clone()
+            .filter(|s| !s.trim().is_empty());
+        let mut should_persist = false;
+
+        // If user hasn't picked Output A/B yet, auto-seed from the first 2 physical outputs
+        if a.is_none() || b.is_none() {
+            if physical.len() < 2 {
+                return Err(
+                    "Need at least two physical playback outputs (e.g. Headphones and Speakers) to toggle."
+                        .to_string(),
+                );
+            }
+            if a.is_none() {
+                a = cur
+                    .clone()
+                    .filter(|c| physical.iter().any(|p| p.eq_ignore_ascii_case(c)))
+                    .or_else(|| physical.first().cloned());
+                should_persist = true;
+            }
+            if b.is_none() {
+                b = physical
+                    .iter()
+                    .find(|p| {
+                        a.as_deref()
+                            .map(|an| !p.eq_ignore_ascii_case(an))
+                            .unwrap_or(true)
+                    })
+                    .cloned();
+                should_persist = true;
+            }
+        }
+
+        let (Some(out_a), Some(out_b)) = (a.clone(), b.clone()) else {
+            return Err("Configure Output A and Output B in Settings → Audio Devices.".to_string());
+        };
+        let is_on_a = cur
+            .as_deref()
+            .map(|c| c.eq_ignore_ascii_case(&out_a))
+            .unwrap_or(false);
+        let next = if is_on_a { out_b } else { out_a };
+        (
+            next,
+            if should_persist {
+                Some((a, b))
+            } else {
+                None
+            },
+        )
+    };
+
+    if let Some((a, b)) = persist_pair {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.preset.quick_output_a = a;
+        rt.preset.quick_output_b = b;
+        save_last_session(&rt.preset);
+    }
+
+    switch_personal_output_device(app, state, target_dev)
+}
+
+#[tauri::command]
+fn set_quick_outputs(
+    state: State<'_, AppState>,
+    output_a: Option<String>,
+    output_b: Option<String>,
+) -> MixerPreset {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset.quick_output_a = output_a.filter(|s| !s.trim().is_empty());
+    rt.preset.quick_output_b = output_b.filter(|s| !s.trim().is_empty());
+    let copy = rt.preset.clone();
+    save_last_session(&copy);
+    copy
+}
+
+#[tauri::command]
+fn toggle_quick_output(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<MixerPreset, String> {
+    perform_quick_output_toggle(&app, &state)
+}
+
 #[tauri::command]
 fn set_overlay_hotkey(
     state: State<'_, AppState>,
@@ -1549,11 +1772,38 @@ fn set_overlay_hotkey(
     {
         let guard = state.hotkey_mgr.lock().unwrap();
         if let Some(mgr) = guard.as_ref() {
-            mgr.update(&normalized)?;
+            mgr.update_action(HotkeyAction::Overlay, &normalized)?;
         }
     }
     let mut rt = state.runtime.lock().unwrap();
     rt.preset.overlay_hotkey = normalized;
+    let copy = rt.preset.clone();
+    save_last_session(&copy);
+    Ok(copy)
+}
+
+#[tauri::command]
+fn set_extra_hotkey(
+    state: State<'_, AppState>,
+    action: HotkeyAction,
+    hotkey: String,
+) -> Result<MixerPreset, String> {
+    let normalized = hotkey.trim().to_string();
+    {
+        let guard = state.hotkey_mgr.lock().unwrap();
+        if let Some(mgr) = guard.as_ref() {
+            mgr.update_action(action, &normalized)?;
+        }
+    }
+    let mut rt = state.runtime.lock().unwrap();
+    match action {
+        HotkeyAction::Overlay => rt.preset.overlay_hotkey = normalized,
+        HotkeyAction::MicMute => rt.preset.extra_hotkeys.mic_mute = normalized,
+        HotkeyAction::MasterMute => rt.preset.extra_hotkeys.master_mute = normalized,
+        HotkeyAction::ChatMixGame => rt.preset.extra_hotkeys.chatmix_game = normalized,
+        HotkeyAction::ChatMixChat => rt.preset.extra_hotkeys.chatmix_chat = normalized,
+        HotkeyAction::OutputSwitch => rt.preset.extra_hotkeys.output_switch = normalized,
+    }
     let copy = rt.preset.clone();
     save_last_session(&copy);
     Ok(copy)
@@ -1660,7 +1910,9 @@ fn import_full_backup(
 
     if let Ok(guard) = state.hotkey_mgr.lock() {
         if let Some(mgr) = guard.as_ref() {
-            let _ = mgr.update(&preset_copy.overlay_hotkey);
+            for (action, spec) in collect_all_hotkeys(&preset_copy) {
+                let _ = mgr.update_action(action, &spec);
+            }
         }
     }
 
@@ -1694,6 +1946,7 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         let personal_dev = rt.preset.personal_output_device.clone();
         let stream_dev = rt.preset.stream_output_device.clone();
         let existing_routes = rt.preset.app_routes.clone();
+        let existing_trims = rt.preset.app_trims.clone();
         let existing_hidden = rt.preset.hidden_apps.clone();
         let show_test_gen = rt.preset.show_test_gen;
         let existing_ducking = rt.preset.ducking;
@@ -1701,6 +1954,9 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         let existing_native_virt = rt.preset.native_virtual_speakers;
         let existing_virt_sinks = rt.preset.channel_virtual_sinks.clone();
         let existing_hotkey = rt.preset.overlay_hotkey.clone();
+        let existing_extra_hotkeys = rt.preset.extra_hotkeys.clone();
+        let existing_quick_a = rt.preset.quick_output_a.clone();
+        let existing_quick_b = rt.preset.quick_output_b.clone();
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -1713,6 +1969,9 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         if rt.preset.app_routes.is_empty() {
             rt.preset.app_routes = existing_routes;
         }
+        if rt.preset.app_trims.is_empty() {
+            rt.preset.app_trims = existing_trims;
+        }
         if rt.preset.hidden_apps.is_empty() {
             rt.preset.hidden_apps = existing_hidden;
         }
@@ -1722,6 +1981,9 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         rt.preset.native_virtual_speakers = existing_native_virt;
         rt.preset.channel_virtual_sinks = existing_virt_sinks;
         rt.preset.overlay_hotkey = existing_hotkey;
+        rt.preset.extra_hotkeys = existing_extra_hotkeys;
+        rt.preset.quick_output_a = existing_quick_a;
+        rt.preset.quick_output_b = existing_quick_b;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -1927,6 +2189,268 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
         let _ = path;
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct UpdateCheckResult {
+    status: String,
+    current_version: String,
+    latest_version: Option<String>,
+    release_notes: Option<String>,
+    download_url: Option<String>,
+    asset_name: Option<String>,
+    release_url: String,
+    message: String,
+}
+
+fn parse_semver_tuple(raw: &str) -> Option<(u32, u32, u32)> {
+    let cleaned = raw
+        .trim()
+        .trim_start_matches("audio_v")
+        .trim_start_matches('v')
+        .trim_start_matches('V');
+    let main_part = cleaned.split('-').next().unwrap_or(cleaned);
+    let mut parts = main_part.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+    Some((major, minor, patch))
+}
+
+#[tauri::command]
+async fn check_for_updates() -> UpdateCheckResult {
+    const RELEASES_URL: &str = "https://github.com/twjohn/audiomix/releases";
+    const API_URL: &str = "https://api.github.com/repos/twjohn/audiomix/releases/latest";
+    let current = env!("CARGO_PKG_VERSION").to_string();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+            let ps_script = format!(
+                "$ProgressPreference='SilentlyContinue'; \
+                 try {{ \
+                   $r = Invoke-RestMethod -Uri '{API_URL}' -Headers @{{'User-Agent'='AudioMix/{current}'}} -TimeoutSec 8; \
+                   $r | ConvertTo-Json -Depth 6 -Compress \
+                 }} catch {{ \
+                   $code = if ($_.Exception.Response) {{ [int]$_.Exception.Response.StatusCode }} else {{ 0 }}; \
+                   Write-Output ('__HTTP_ERR__:' + $code) \
+                 }}"
+            );
+
+            let out = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+
+            let Ok(output) = out else {
+                return UpdateCheckResult {
+                    status: "private_or_unavailable".to_string(),
+                    current_version: current,
+                    latest_version: None,
+                    release_notes: None,
+                    download_url: None,
+                    asset_name: None,
+                    release_url: RELEASES_URL.to_string(),
+                    message: "Could not reach GitHub Releases. Open GitHub Releases to check manually.".to_string(),
+                };
+            };
+
+            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if stdout.is_empty() || stdout.starts_with("__HTTP_ERR__:") {
+                let is_404 = stdout.ends_with(":404");
+                return UpdateCheckResult {
+                    status: "private_or_unavailable".to_string(),
+                    current_version: current,
+                    latest_version: None,
+                    release_notes: None,
+                    download_url: None,
+                    asset_name: None,
+                    release_url: RELEASES_URL.to_string(),
+                    message: if is_404 {
+                        "GitHub repository is private or has no public release yet. Open GitHub Releases while signed in to check."
+                            .to_string()
+                    } else {
+                        "Unable to reach GitHub right now. Check your internet connection or open GitHub Releases."
+                            .to_string()
+                    },
+                };
+            }
+
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&stdout) else {
+                return UpdateCheckResult {
+                    status: "private_or_unavailable".to_string(),
+                    current_version: current,
+                    latest_version: None,
+                    release_notes: None,
+                    download_url: None,
+                    asset_name: None,
+                    release_url: RELEASES_URL.to_string(),
+                    message: "Unexpected response from GitHub Releases API.".to_string(),
+                };
+            };
+
+            let tag = val
+                .get("tag_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let html_url = val
+                .get("html_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or(RELEASES_URL)
+                .to_string();
+            let notes = val
+                .get("body")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+
+            let mut download_url = None;
+            let mut asset_name = None;
+            if let Some(assets) = val.get("assets").and_then(|v| v.as_array()) {
+                for a in assets {
+                    let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    if name.to_ascii_lowercase().ends_with("-setup.exe")
+                        || name.to_ascii_lowercase().ends_with("_setup.exe")
+                        || name.to_ascii_lowercase().ends_with(".exe")
+                    {
+                        download_url = a
+                            .get("browser_download_url")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        asset_name = Some(name.to_string());
+                        break;
+                    }
+                }
+            }
+
+            let latest_clean = tag
+                .trim_start_matches("audio_v")
+                .trim_start_matches('v')
+                .to_string();
+            let cur_sem = parse_semver_tuple(&current).unwrap_or((0, 0, 0));
+            let lat_sem = parse_semver_tuple(&tag).unwrap_or(cur_sem);
+            let is_newer = lat_sem > cur_sem;
+
+            if is_newer {
+                UpdateCheckResult {
+                    status: "update_available".to_string(),
+                    current_version: current,
+                    latest_version: Some(latest_clean.clone()),
+                    release_notes: notes,
+                    download_url,
+                    asset_name,
+                    release_url: html_url,
+                    message: format!("AudioMix v{latest_clean} is available!"),
+                }
+            } else {
+                UpdateCheckResult {
+                    status: "up_to_date".to_string(),
+                    current_version: current.clone(),
+                    latest_version: Some(latest_clean),
+                    release_notes: notes,
+                    download_url,
+                    asset_name,
+                    release_url: html_url,
+                    message: format!("You're up to date (v{current})."),
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            UpdateCheckResult {
+                status: "private_or_unavailable".to_string(),
+                current_version: current,
+                latest_version: None,
+                release_notes: None,
+                download_url: None,
+                asset_name: None,
+                release_url: RELEASES_URL.to_string(),
+                message: "Open GitHub Releases to check for updates.".to_string(),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| UpdateCheckResult {
+        status: "private_or_unavailable".to_string(),
+        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        latest_version: None,
+        release_notes: None,
+        download_url: None,
+        asset_name: None,
+        release_url: RELEASES_URL.to_string(),
+        message: "Update check failed.".to_string(),
+    })
+}
+
+#[tauri::command]
+async fn download_and_run_update(
+    download_url: String,
+    file_name: String,
+) -> Result<String, String> {
+    let url_ok = download_url.starts_with("https://github.com/twjohn/audiomix/")
+        || download_url.starts_with("https://objects.githubusercontent.com/");
+    if !url_ok {
+        return Err("Blocked untrusted update download URL.".to_string());
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+            let safe_name: String = file_name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .collect();
+            let final_name = if safe_name.to_ascii_lowercase().ends_with(".exe") {
+                safe_name
+            } else {
+                "AudioMix_update_x64-setup.exe".to_string()
+            };
+
+            let dir = std::env::temp_dir().join("AudioMixUpdate");
+            let _ = std::fs::create_dir_all(&dir);
+            let dest = dir.join(&final_name);
+            let dest_str = dest.to_string_lossy().to_string();
+
+            let escaped_url = download_url.replace('\'', "''");
+            let escaped_dest = dest_str.replace('\'', "''");
+            let ps_script = format!(
+                "$ProgressPreference='SilentlyContinue'; \
+                 Invoke-WebRequest -Uri '{escaped_url}' -OutFile '{escaped_dest}' -UseBasicParsing -TimeoutSec 120"
+            );
+
+            let status = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|e| format!("Failed to start installer download: {e}"))?;
+
+            if !status.success() || !dest.exists() {
+                return Err("Failed to download update installer from GitHub.".to_string());
+            }
+
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "", &dest_str])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Downloaded update to {dest_str}, but failed to launch: {e}"))?;
+
+            Ok(dest_str)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (download_url, file_name);
+            Err("In-app installer launch is supported on Windows only.".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("Update download task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -2945,7 +3469,7 @@ pub fn run() {
         }
     }
     let auto_attach_native = initial_preset.native_virtual_speakers;
-    let initial_hotkey = initial_preset.overlay_hotkey.clone();
+    let initial_hotkeys = collect_all_hotkeys(&initial_preset);
     let native_host = Arc::new(NativeVirtualAudioHost::new(USBIP_DEFAULT_PORT));
     let (supervisor, stream_meta, handle, meter_rx, tap_rx) =
         AudioSupervisor::spawn(&initial_preset, Arc::clone(&native_host));
@@ -3273,8 +3797,98 @@ pub fn run() {
 
             spawn_telemetry_and_session_worker(app.handle().clone());
             let hotkey_app = app.handle().clone();
-            let mgr = GlobalHotkeyManager::spawn(&initial_hotkey, move || {
-                toggle_quick_overlay(&hotkey_app);
+            let mgr = GlobalHotkeyManager::spawn(initial_hotkeys, move |action| match action {
+                HotkeyAction::Overlay => {
+                    toggle_quick_overlay(&hotkey_app);
+                }
+                HotkeyAction::MicMute => {
+                    let app_h = hotkey_app.clone();
+                    std::thread::spawn(move || {
+                        let Some(state) = app_h.try_state::<AppState>() else {
+                            return;
+                        };
+                        let mic_dev = {
+                            let rt = state.runtime.lock().unwrap();
+                            rt.preset.channels[ChannelId::Mic.index()]
+                                .input_device
+                                .clone()
+                        };
+                        let current = get_hardware_mic_status(mic_dev.as_deref());
+                        if let Ok(updated) =
+                            set_hardware_mic_mute(mic_dev.as_deref(), !current.muted)
+                        {
+                            {
+                                let mut rt = state.runtime.lock().unwrap();
+                                rt.preset.channels[ChannelId::Mic.index()].stream_mute =
+                                    updated.muted;
+                                rt.handle.send(EngineCommand::SetBusMute {
+                                    ch: ChannelId::Mic,
+                                    bus: BusId::Stream,
+                                    muted: updated.muted,
+                                });
+                            }
+                            let muted_flag = updated.muted;
+                            let _ = app_h.emit("mixer://mic-hw-status", updated);
+                            refresh_tray_ui(&app_h, Some(muted_flag));
+                        }
+                    });
+                }
+                HotkeyAction::MasterMute => {
+                    if let Some(state) = hotkey_app.try_state::<AppState>() {
+                        let (fader, new_mute) = {
+                            let mut rt = state.runtime.lock().unwrap();
+                            let next = !rt.preset.personal_master_mute;
+                            rt.preset.personal_master_mute = next;
+                            rt.sessions_dirty = true;
+                            rt.master_sync_dirty = true;
+                            rt.mark_preset_dirty();
+                            rt.handle.send(EngineCommand::SetMasterMute {
+                                bus: BusId::Personal,
+                                muted: next,
+                            });
+                            (rt.preset.personal_master_fader, next)
+                        };
+                        let _ = hotkey_app.emit(
+                            "mixer://master-sync",
+                            MasterSyncPayload {
+                                fader,
+                                mute: new_mute,
+                            },
+                        );
+                    }
+                }
+                HotkeyAction::ChatMixGame | HotkeyAction::ChatMixChat => {
+                    if let Some(state) = hotkey_app.try_state::<AppState>() {
+                        let delta = if action == HotkeyAction::ChatMixGame {
+                            -0.15_f32
+                        } else {
+                            0.15_f32
+                        };
+                        let next_cm = {
+                            let mut rt = state.runtime.lock().unwrap();
+                            let v = (rt.preset.chatmix + delta).clamp(-1.0, 1.0);
+                            // Snap near center so nudging back lands cleanly on 50/50
+                            let snapped = if v.abs() < 0.06 { 0.0 } else { v };
+                            rt.preset.chatmix = snapped;
+                            rt.sessions_dirty = true;
+                            rt.mark_preset_dirty();
+                            rt.handle.send(EngineCommand::SetChatMix { value: snapped });
+                            snapped
+                        };
+                        let _ = hotkey_app.emit("mixer://chatmix-sync", next_cm);
+                    }
+                }
+                HotkeyAction::OutputSwitch => {
+                    let app_h = hotkey_app.clone();
+                    std::thread::spawn(move || {
+                        let Some(state) = app_h.try_state::<AppState>() else {
+                            return;
+                        };
+                        if let Ok(updated) = perform_quick_output_toggle(&app_h, &state) {
+                            let _ = app_h.emit("mixer://preset-changed", updated);
+                        }
+                    });
+                }
             });
             if let Some(state) = app.try_state::<AppState>() {
                 *state.hotkey_mgr.lock().unwrap() = Some(mgr);
@@ -3346,6 +3960,7 @@ pub fn run() {
             list_audio_devices,
             list_app_sessions,
             set_app_route,
+            set_app_trim,
             set_app_hidden,
             set_show_test_gen,
             set_virtual_dsp_mode,
@@ -3377,6 +3992,9 @@ pub fn run() {
             dismiss_mini_overlay,
             start_overlay_drag,
             set_overlay_hotkey,
+            set_extra_hotkey,
+            set_quick_outputs,
+            toggle_quick_output,
             set_always_on_top,
             export_full_backup,
             import_full_backup,
@@ -3395,6 +4013,8 @@ pub fn run() {
             list_sonar_channel_presets,
             apply_sonar_channel_preset,
             get_app_version,
+            check_for_updates,
+            download_and_run_update,
             open_releases_page,
             pick_json_file,
             save_export_file,

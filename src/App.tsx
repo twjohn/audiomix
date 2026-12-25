@@ -12,6 +12,7 @@ import {
   DuckingConfig,
   emptyMeterFrame,
   EqBandConfig,
+  ExtraHotkeyAction,
   faderToDb,
   formatDb,
   formatLufs,
@@ -198,6 +199,7 @@ export default function App() {
     let unlistenPreset: (() => void) | null = null;
     let unlistenMini: (() => void) | null = null;
     let unlistenMaster: (() => void) | null = null;
+    let unlistenChatMix: (() => void) | null = null;
 
     (async () => {
       const [initialState, presetList, bootEnabled, versionStr] = await Promise.all([
@@ -248,6 +250,12 @@ export default function App() {
           personal_master_mute: payload.mute,
         }));
       });
+      unlistenChatMix = await mixerApi.subscribeChatMixSync((value) => {
+        setPreset((prev) => ({
+          ...prev,
+          chatmix: value,
+        }));
+      });
     })();
 
     const onWindowFocus = () => {
@@ -276,6 +284,7 @@ export default function App() {
       unlistenPreset?.();
       unlistenMini?.();
       unlistenMaster?.();
+      unlistenChatMix?.();
     };
   }, [isOverlayWindow, refreshDevicesAndSessions, showToast]);
 
@@ -775,6 +784,77 @@ export default function App() {
     }
   };
 
+  const handleSetAppTrim = useCallback(
+    async (processName: string, volume: number, muted: boolean) => {
+      // Optimistic local update for silky-smooth trim slider dragging
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.kind === "playback" &&
+          s.process_name.toLowerCase() === processName.toLowerCase()
+            ? { ...s, trim_volume: volume, trim_muted: muted }
+            : s
+        )
+      );
+      try {
+        const updated = await mixerApi.setAppTrim(processName, volume, muted);
+        setSessions(updated);
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    },
+    [showToast]
+  );
+
+  const handleSetQuickOutputs = async (
+    outputA: string | null,
+    outputB: string | null
+  ) => {
+    try {
+      const updated = await mixerApi.setQuickOutputs(outputA, outputB);
+      setPreset(updated);
+      showToast("Saved Quick Output A / B pair");
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleToggleQuickOutput = async () => {
+    try {
+      const updated = await mixerApi.toggleQuickOutput();
+      setPreset(updated);
+      setDevices(await mixerApi.listAudioDevices());
+      showToast(
+        `Switched output → ${updated.personal_output_device ?? "Default"}`
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleSetExtraHotkey = async (
+    action: ExtraHotkeyAction,
+    hotkey: string
+  ) => {
+    try {
+      const updated = await mixerApi.setExtraHotkey(action, hotkey);
+      setPreset(updated);
+      const labelMap: Record<ExtraHotkeyAction, string> = {
+        mic_mute: "Mic Mute",
+        master_mute: "Master Mute",
+        chatmix_game: "ChatMix → Game",
+        chatmix_chat: "ChatMix → Chat",
+        output_switch: "Output Switch (A ↔ B)",
+      };
+      showToast(
+        hotkey === "None" || hotkey === ""
+          ? `Disabled ${labelMap[action]} shortcut`
+          : `${labelMap[action]} shortcut set to ${hotkey}`
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
   const handleSetOverlayHotkey = async (hotkey: string) => {
     try {
       const updated = await mixerApi.setOverlayHotkey(hotkey);
@@ -913,10 +993,14 @@ export default function App() {
         presets={presets}
         streamerMode={preset.streamer_mode}
         duckingEnabled={preset.ducking?.enabled ?? false}
+        activePersonalOutput={preset.personal_output_device}
+        quickOutputA={preset.quick_output_a ?? null}
+        quickOutputB={preset.quick_output_b ?? null}
         devices={devices}
         meterRef={meterRef}
         onToggleStreamerMode={handleToggleStreamerMode}
         onToggleDucking={() => void handleToggleDucking()}
+        onToggleQuickOutput={() => void handleToggleQuickOutput()}
         onEnterMiniMode={() => void handleEnterMiniMode()}
         onOpenSettings={() => {
           void refreshDevicesAndSessions();
@@ -1305,11 +1389,14 @@ export default function App() {
           onClose={() => setRouterOpen(false)}
           onRefresh={() => void refreshDevicesAndSessions()}
           onAssignApp={(p, ch) => void handleAssignApp(p, ch)}
+          onSetAppTrim={(p, v, m) => void handleSetAppTrim(p, v, m)}
           onSetOutputDevice={(b, d) => void handleSetOutputDevice(b, d)}
           onSetChannelOutputDevice={(ch, d) =>
             void handleSetChannelOutputDevice(ch, d)
           }
           onToggleLinkOutputs={() => void handleToggleLinkOutputs()}
+          onSetQuickOutputs={(a, b) => void handleSetQuickOutputs(a, b)}
+          onToggleQuickOutput={() => void handleToggleQuickOutput()}
           onSetChannelInputDevice={(ch, d) =>
             void handleSetChannelInputDevice(ch, d)
           }
@@ -1321,6 +1408,7 @@ export default function App() {
             void handleToggleNativeVirtualSpeakers()
           }
           onSetOverlayHotkey={(hk) => void handleSetOverlayHotkey(hk)}
+          onSetExtraHotkey={(act, hk) => void handleSetExtraHotkey(act, hk)}
           onOpenUsbipDownload={() => void handleOpenUsbipDownload()}
           onLaunchUsbipInstaller={() => void handleLaunchUsbipInstaller()}
           onChangeTheme={handleChangeTheme}

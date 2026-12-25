@@ -102,6 +102,38 @@ export interface AppRouteEntry {
   channel: ChannelId;
 }
 
+export interface AppTrimEntry {
+  process_name: string;
+  volume: number;
+  muted: boolean;
+}
+
+export type ExtraHotkeyAction =
+  | "mic_mute"
+  | "master_mute"
+  | "chatmix_game"
+  | "chatmix_chat"
+  | "output_switch";
+
+export interface HotkeyBindings {
+  mic_mute: string;
+  master_mute: string;
+  chatmix_game: string;
+  chatmix_chat: string;
+  output_switch: string;
+}
+
+export interface UpdateCheckResult {
+  status: "up_to_date" | "update_available" | "private_or_unavailable";
+  current_version: string;
+  latest_version: string | null;
+  release_notes: string | null;
+  download_url: string | null;
+  asset_name: string | null;
+  release_url: string;
+  message: string;
+}
+
 export interface MixerPreset {
   schema_version: number;
   name: string;
@@ -123,6 +155,10 @@ export interface MixerPreset {
   native_virtual_speakers: boolean;
   channel_virtual_sinks: (string | null)[];
   overlay_hotkey: string;
+  app_trims: AppTrimEntry[];
+  quick_output_a: string | null;
+  quick_output_b: string | null;
+  extra_hotkeys: HotkeyBindings;
 }
 
 export interface ChannelMeter {
@@ -197,6 +233,8 @@ export interface AppAudioSession {
   is_active: boolean;
   volume: number;
   muted: boolean;
+  trim_volume: number;
+  trim_muted: boolean;
   peak: number;
   assigned_channel: ChannelId | null;
 }
