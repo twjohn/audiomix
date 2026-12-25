@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-25
+
 ### Fixed
 - **In-Game Global Hotkeys Row Layout (`index.css`):** Raised specificity to `.settings-card select.extra-hotkey-select` (`width: 156px; flex-shrink: 0`) with `flex: 1` on `.extra-hotkey-info` so `.settings-card select { width: 100% }` no longer crushes hotkey titles and descriptions on the left of **Settings → HUD & Ducking**.
 
