@@ -26,9 +26,9 @@ use audio_engine::protocol::{
     TestSignalType, NUM_CHANNELS,
 };
 use audio_engine::usbip_audio::{
-    launch_downloaded_usbip_installer, native_speaker_channel_index,
-    open_usbip_download_page as open_usbip_releases_browser, NativeVirtualAudioHost,
-    USBIP_DEFAULT_PORT,
+    find_usbip_exe, is_process_elevated, launch_downloaded_usbip_installer,
+    native_speaker_channel_index, open_usbip_download_page as open_usbip_releases_browser,
+    NativeVirtualAudioHost, USBIP_DEFAULT_PORT,
 };
 use audio_engine::wasapi_loopback::spawn_wasapi_loopback_analyzer;
 use audio_engine::wasapi_sessions::{
@@ -52,10 +52,10 @@ use crate::autostart::{
 };
 use crate::hotkey::GlobalHotkeyManager;
 use crate::presets::{
-    delete_user_preset, list_all_presets, load_all_user_presets, load_last_session,
-    load_preset_by_name, load_window_geometry, restore_user_presets, save_last_session,
-    save_user_preset, save_window_geometry, FullBackupBundle, FullBackupImportResult,
-    PresetSummary, WindowGeometry,
+    delete_user_preset, has_saved_session, list_all_presets, load_all_user_presets,
+    load_last_session, load_preset_by_name, load_window_geometry, restore_user_presets,
+    save_last_session, save_user_preset, save_window_geometry, FullBackupBundle,
+    FullBackupImportResult, PresetSummary, WindowGeometry,
 };
 use crate::sonar_import::{
     apply_sonar_dsp_json, build_imported_preset, list_sonar_configs_for_channel,
@@ -2751,7 +2751,36 @@ pub fn run() {
     // while keeping normal process priority (only the 5 RT audio threads use MMCSS Pro Audio).
     audio_engine::rt_priority::disable_windows_eco_qos();
 
-    let initial_preset = load_last_session();
+    let first_run = !has_saved_session();
+    let force_native = std::env::args().any(|a| a == "--enable-native-speakers");
+    let mut initial_preset = load_last_session();
+    if (first_run || force_native)
+        && !initial_preset.native_virtual_speakers
+        && find_usbip_exe().is_some()
+        && is_process_elevated()
+    {
+        // Fresh installation with usbip-win2 + elevated privileges: automatically enable all 4
+        // built-in Native Virtual Speakers (GAME, CHAT, MEDIA, AUX) and target the user's active
+        // physical playback device so every channel works with live 10-band EQ right out of the box!
+        let eps = list_active_render_endpoints();
+        let chosen_physical = eps
+            .iter()
+            .find(|e| e.is_default && !is_virtual_audio_device_name(&e.display_name))
+            .or_else(|| {
+                eps.iter()
+                    .find(|e| !is_virtual_audio_device_name(&e.display_name))
+            })
+            .map(|e| e.display_name.clone());
+        if let Some(phys) = chosen_physical {
+            initial_preset.personal_output_device = Some(phys.clone());
+            for ch_idx in 0..4 {
+                initial_preset.channels[ch_idx].output_device = Some(phys.clone());
+            }
+            initial_preset.native_virtual_speakers = true;
+            initial_preset.virtual_dsp_mode = true;
+            save_last_session(&initial_preset);
+        }
+    }
     let auto_attach_native = initial_preset.native_virtual_speakers;
     let initial_hotkey = initial_preset.overlay_hotkey.clone();
     let native_host = Arc::new(NativeVirtualAudioHost::new(USBIP_DEFAULT_PORT));

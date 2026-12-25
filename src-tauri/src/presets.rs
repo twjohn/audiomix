@@ -154,6 +154,10 @@ pub fn delete_user_preset(name: &str) -> Result<(), String> {
     Err(format!("Preset '{name}' not found"))
 }
 
+pub fn has_saved_session() -> bool {
+    presets_dir().join("_last_session.json").is_file()
+}
+
 pub fn load_last_session() -> MixerPreset {
     let path = presets_dir().join("_last_session.json");
     if let Ok(raw) = fs::read_to_string(&path) {

@@ -27,12 +27,32 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "publisher": "AudioMix",
+    "shortDescription": "Low-Latency Desktop Digital Audio Mixer",
+    "longDescription": "Sonar-style low-latency desktop digital audio mixer with built-in 4-channel virtual DSP speakers (Game, Chat, Media, Aux), 10-band parametric EQ, AI RNNoise, Auto-Ducking, and Game Bar HUD overlay.",
+    "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "resources": {
+      "resources/drivers/USBip-0.9.8.1-x64.exe": "drivers/USBip-0.9.8.1-x64.exe",
+      "windows/setup-helper.ps1": "drivers/setup-helper.ps1"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "perMachine",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "windows/hooks.nsh",
+        "compression": "lzma"
+      }
+    }
   }
 }

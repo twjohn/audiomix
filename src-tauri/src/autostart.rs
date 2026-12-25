@@ -6,7 +6,13 @@ mod imp {
     use std::process::Command;
 
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HLOCAL, LocalFree,
+    };
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows::Win32::System::Registry::{
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
         HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
@@ -168,13 +174,43 @@ mod imp {
         }
     }
 
+    /// Invoke `f` with a permissive `SECURITY_ATTRIBUTES` allowing Authenticated Users full access
+    /// and Low-Integrity write (`D:(A;;GA;;;AU)S:(ML;;NW;;;LW)`), so non-elevated shortcuts or the
+    /// installer Finish page can detect and wake an elevated `AudioMixAutostart` tray instance.
+    unsafe fn with_permissive_sa<T>(f: impl FnOnce(Option<*const SECURITY_ATTRIBUTES>) -> T) -> T {
+        let sddl = to_wide("D:(A;;GA;;;AU)S:(ML;;NW;;;LW)");
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl.as_ptr()),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+        .is_ok()
+        {
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: core::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd.0,
+                bInheritHandle: false.into(),
+            };
+            let res = f(Some(&sa as *const SECURITY_ATTRIBUTES));
+            let _ = LocalFree(HLOCAL(sd.0));
+            res
+        } else {
+            f(None)
+        }
+    }
+
     /// Wait on a zero-CPU Win32 named auto-reset event so relaunching AudioMix (e.g. via Desktop
-    /// shortcut) immediately restores and focuses the existing tray window.
+    /// shortcut or installer Finish page) immediately restores and focuses the existing tray window,
+    /// even when the background instance is running elevated (Admin) and the shortcut is non-elevated.
     pub fn spawn_focus_listener(on_focus: impl Fn() + Send + 'static) {
         std::thread::spawn(move || {
             let ev_name = to_wide(SHOW_EVENT_NAME);
             unsafe {
-                let Ok(ev) = CreateEventW(None, false, false, PCWSTR(ev_name.as_ptr())) else {
+                let Ok(ev) = with_permissive_sa(|sa| {
+                    CreateEventW(sa, false, false, PCWSTR(ev_name.as_ptr()))
+                }) else {
                     return;
                 };
                 loop {
@@ -200,7 +236,18 @@ mod imp {
         pub fn acquire(signal_focus: bool) -> Option<Self> {
             let name = to_wide(r"Local\AudioMixDesktopMixerSingleInstance");
             unsafe {
-                let handle = CreateMutexW(None, false, PCWSTR(name.as_ptr())).ok()?;
+                let handle = match with_permissive_sa(|sa| {
+                    CreateMutexW(sa, false, PCWSTR(name.as_ptr()))
+                }) {
+                    Ok(h) => h,
+                    Err(_) => {
+                        // Even if an older elevated instance holds a tighter mutex ACL, still wake it
+                        if signal_focus {
+                            signal_existing_instance();
+                        }
+                        return None;
+                    }
+                };
                 if GetLastError() == ERROR_ALREADY_EXISTS {
                     if signal_focus {
                         signal_existing_instance();

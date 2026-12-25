@@ -188,6 +188,11 @@ npm.cmd run tauri dev
 # Build standalone release executable (embeds dist into target\release\audiomix.exe)
 npm.cmd run build
 cargo build --release -p audiomix --features custom-protocol
+
+# Build the all-in-one Windows Setup Installer (target\release\bundle\nsis\AudioMix_*_x64-setup.exe)
+# Bundles WebView2 bootstrapper, official EV-signed usbip-win2 driver for all 4 live DSP channels
+# (Game, Chat, Media, Aux), elevated AudioMixAutostart login task, and clean uninstaller.
+.\scripts\build-installer.ps1
 ```
 
 ---

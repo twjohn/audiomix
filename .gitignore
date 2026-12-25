@@ -15,3 +15,6 @@ Thumbs.db
 *.tmp
 .vscode/
 .idea/
+
+# Bundled third-party driver installers (staged by scripts/build-installer.ps1)
+src-tauri/resources/drivers/*.exe

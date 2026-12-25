@@ -4,6 +4,13 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Self-Contained All-in-One Windows Setup Installer (`tauri.conf.json`, `windows/hooks.nsh`, `windows/setup-helper.ps1`, `scripts/build-installer.ps1`, `autostart.rs`, `presets.rs`, `lib.rs`):**
+  - Configured a per-machine Tauri v2 NSIS Windows Setup (`AudioMix_0.1.0_x64-setup.exe`) that installs **AudioMix**, bootstraps **Microsoft Edge WebView2 Runtime** if missing, bundles and silently installs the official EV-signed **`usbip-win2` (`USBip-0.9.8.1-x64.exe`)** kernel USB bus driver if not yet installed, registers the elevated **`AudioMixAutostart`** Windows Scheduled Task (zero UAC prompts on boot, removing any duplicate `HKCU\...\Run` entry), and launches the elevated engine immediately.
+  - Added first-run automatic activation in `lib.rs` (`!has_saved_session()`) so fresh installations automatically enable all 4 built-in Native Virtual Speakers (`GAME`, `CHAT`, `MEDIA`, `AUX`) mapped to the user's active physical speakers/headset out of the box.
+  - Added permissive Win32 SDDL security attributes (`D:(A;;GA;;;AU)S:(ML;;NW;;;LW)`) on the single-instance mutex and wake event in `autostart.rs` so non-elevated Desktop/Start Menu shortcuts and the installer Finish page can seamlessly restore and focus the elevated `AudioMixAutostart` tray instance.
+  - Added clean upgrade (`NSIS_HOOK_PREINSTALL`) and uninstall (`NSIS_HOOK_PREUNINSTALL`) hooks that stop running instances, detach AudioMix virtual USB/IP ports cleanly, and unregister `AudioMixAutostart`.
+
 ### Changed
 - **Major CPU Usage Optimization Across Rust Engine & WebView2 UI (`lib.rs`, `usbip_audio.rs`, `wasapi_loopback.rs`, `wasapi_sessions.rs`, `mic_endpoint.rs`, `MeterCanvas.tsx`, `EqCanvas.tsx`, `TopBar.tsx`, `MiniConsole.tsx`, `DspPanel.tsx`, `App.tsx`):**
   - **Visibility-Gated IPC, FFT & LUFS:** Stopped broadcasting `mixer://meters`, `mixer://spectrum`, and `mixer://sessions` to hidden `"main"` and `"overlay"` WebViews, skipped 1024-pt FFT and BS.1770-4 LUFS math while hidden, and slowed background telemetry wakeups from 60 Hz → 40 Hz (visible) / 20 Hz (hidden in tray) while preserving full Auto-Ducking and keyboard volume sync.
