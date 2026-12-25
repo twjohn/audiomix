@@ -2428,8 +2428,12 @@ async fn download_and_run_update(
                 return Err("Failed to download update installer from GitHub.".to_string());
             }
 
+            // Launch NSIS in passive in-place update mode:
+            //   /P      = single automatic progress bar (skips Welcome/Directory/Finish prompts)
+            //   /UPDATE = upgrades in place without spawning a separate uninstaller window
+            //   /R      = relaunches AudioMix automatically once installation finishes
             std::process::Command::new("cmd")
-                .args(["/C", "start", "", &dest_str])
+                .args(["/C", "start", "", &dest_str, "/P", "/UPDATE", "/R"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| format!("Downloaded update to {dest_str}, but failed to launch: {e}"))?;

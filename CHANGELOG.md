@@ -4,6 +4,11 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-25
+
+### Fixed
+- **Seamless Single-Window In-App Updates (`lib.rs`):** Updated `download_and_run_update` to launch the downloaded NSIS setup with `/P /UPDATE /R` so in-app updates upgrade AudioMix directly in place with a single automatic progress bar and auto-relaunch — no separate uninstaller window or multi-step wizard prompts.
+
 ## [1.1.1] - 2026-12-25
 
 ### Added
