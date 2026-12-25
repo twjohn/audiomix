@@ -1,11 +1,12 @@
 name: Release Windows Installer
 
 on:
-  push:
-    tags:
-      - "v*"
-      - "audio_v*"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing release tag to attach the built installer to (e.g. v1.2.4)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -40,7 +41,7 @@ jobs:
           $dir = "src-tauri/resources/drivers"
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
           $dest = "$dir/USBip-0.9.8.1-x64.exe"
-          Invoke-WebRequest -Uri "https://github.com/vadimgrn/usbip-win2/releases/download/0.9.8.1/USBip-0.9.8.1-x64.exe" -OutFile $dest -UseBasicParsing
+          Invoke-WebRequest -Uri "https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe" -OutFile $dest -UseBasicParsing
 
       - name: Run Rust audio-engine release unit tests
         run: cargo test -p audio-engine --release
@@ -55,9 +56,9 @@ jobs:
           path: target/release/bundle/nsis/AudioMix_*_x64-setup.exe
           if-no-files-found: error
 
-      - name: Publish installer to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Attach installer to GitHub Release (if tag specified)
+        if: inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.release_tag }}
           files: target/release/bundle/nsis/AudioMix_*_x64-setup.exe
-          generate_release_notes: true

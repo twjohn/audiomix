@@ -14,7 +14,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $driverDir = Join-Path $repoRoot "src-tauri\resources\drivers"
 $driverName = "USBip-0.9.8.1-x64.exe"
 $driverDest = Join-Path $driverDir $driverName
-$driverUrl = "https://github.com/vadimgrn/usbip-win2/releases/download/0.9.8.1/$driverName"
+$driverUrl = "https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/$driverName"
 
 # Ensure Node, Cargo, and WinLibs MinGW-w64 are on PATH if present
 $extraPaths = @()
