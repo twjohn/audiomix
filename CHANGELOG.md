@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-25
+
 ### Fixed
 - **Zero-Shift Update Checker Card (`AppRouterModal.tsx`, `index.css`):** Locked the **Check for Updates** button width (`136px`), always-rendered the status banner at a fixed `36px` height, and docked the **Install vX.Y.Z** button inside the right side of the status bar so clicking **Check for Updates** never resizes or shifts any buttons or the FAQ section below.
 
