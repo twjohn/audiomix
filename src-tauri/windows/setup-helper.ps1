@@ -72,9 +72,12 @@ if ($Action -eq "PostInstall") {
         if ($driverInstaller) {
             Write-Output "Installing usbip-win2 virtual USB bus driver ($($driverInstaller.Name))..."
             $proc = Start-Process -FilePath $driverInstaller.FullName `
-                -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-" `
+                -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/NOICONS" `
                 -Wait -PassThru -WindowStyle Hidden
             Write-Output "usbip-win2 installer exited with code $($proc.ExitCode)."
+            # Clean up any stray Start Menu / Desktop shortcuts created by the bundled driver installer
+            Remove-Item -Path "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\USBip" -Recurse -Force -ErrorAction SilentlyContinue
+            Get-ChildItem -Path "$env:PUBLIC\Desktop" -Filter "*USBip*.lnk" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
         } else {
             Write-Output "Bundled usbip-win2 installer not found in $InstallDir\drivers."
         }
