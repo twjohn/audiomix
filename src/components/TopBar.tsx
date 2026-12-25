@@ -19,6 +19,7 @@ import {
   AudioDeviceList,
   MeterFrame,
   PresetSummary,
+  shortDeviceLabel,
 } from "../types/mixer";
 import { isTauriRuntime, mixerApi } from "../utils/tauriBridge";
 
@@ -42,18 +43,6 @@ interface TopBarProps {
   onDeletePreset: (name: string) => void;
   onExportJson: () => void;
   onImportJson: (json: string) => void;
-}
-
-function shortDeviceLabel(name: string | null): string {
-  if (!name) return "A ↔ B";
-  const paren = name.match(/\(([^)]+)\)/);
-  const raw = (paren ? paren[1] : name)
-    .replace(/High Definition Audio/i, "")
-    .replace(/NVIDIA/i, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  const base = raw || name.trim();
-  return base.length > 15 ? `${base.slice(0, 14)}…` : base;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({

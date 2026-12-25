@@ -995,6 +995,7 @@ export default function App() {
           onChannelSolo={(ch, s) => handleSoloToggle(ch, s)}
           onAssignApp={(proc, ch) => void handleAssignApp(proc, ch)}
           onOutputDeviceChange={(dev) => void handleSetOutputDevice("personal", dev)}
+          onToggleQuickOutput={() => void handleToggleQuickOutput()}
         />
         {toast && (
           <div className={`toast-banner ${toast.isError ? "error" : ""}`}>

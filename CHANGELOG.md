@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **1-Click Output Switcher (`A ↔ B`) in Game Bar HUD & Pinned Mini Widget (`MiniConsole.tsx`, `App.tsx`, `TopBar.tsx`, `types/mixer.ts`, `index.css`):** Added the 1-click Headphones ↔ Speakers toggle button to both the Game Bar HUD top command pill and the Pinned Mini Widget footer, and improved `shortDeviceLabel()` so monitor outputs display cleanly (e.g. `ASUS VG34V` instead of `ASUS VG34V (NV…`) while keeping headset names crisp (`SteelSeries Alias`).
+
 ## [1.2.2] - 2026-12-25
 
 ### Fixed

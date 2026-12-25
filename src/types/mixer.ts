@@ -387,6 +387,32 @@ export function formatLufs(lufs: number): string {
   return `${lufs.toFixed(1)} LUFS`;
 }
 
+/** Formats a Windows audio endpoint name into a concise label for Top Bar & HUD quick-switch pills. */
+export function shortDeviceLabel(name: string | null, maxLen = 16): string {
+  if (!name) return "A ↔ B";
+  const trimmed = name.trim();
+  const parenIdx = trimmed.indexOf("(");
+  const closeIdx = trimmed.lastIndexOf(")");
+  let base = trimmed;
+  if (parenIdx > 0 && closeIdx > parenIdx) {
+    const prefix = trimmed.slice(0, parenIdx).trim();
+    const inside = trimmed.slice(parenIdx + 1, closeIdx).trim();
+    const genericPrefix =
+      /^(speakers?|headphones?|headset(\s+earphone)?|earphones?|line\s*out|digital\s*audio(\s*\(s\/pdif\))?|output|audio)$/i.test(
+        prefix
+      );
+    base = genericPrefix ? inside : prefix;
+  }
+  base = base
+    .replace(/High Definition Audio/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const finalLabel = base || trimmed;
+  return finalLabel.length > maxLen
+    ? `${finalLabel.slice(0, maxLen - 1)}…`
+    : finalLabel;
+}
+
 export function emptyMeterFrame(): MeterFrame {
   return {
     channels: [

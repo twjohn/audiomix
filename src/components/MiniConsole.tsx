@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  ArrowLeftRight,
   AudioLines,
   Eye,
   GripHorizontal,
@@ -11,6 +12,7 @@ import {
   Pin,
   PinOff,
   SlidersHorizontal,
+  Speaker,
   Volume2,
   VolumeX,
   X,
@@ -26,6 +28,7 @@ import {
   HardwareMicStatus,
   MeterFrame,
   MixerPreset,
+  shortDeviceLabel,
 } from "../types/mixer";
 import { CustomColorConfig, resolveChannelColor } from "../themes";
 import { MeterCanvas } from "./MeterCanvas";
@@ -52,6 +55,7 @@ interface MiniConsoleProps {
   onChannelSolo: (channel: ChannelId, solo: boolean) => void;
   onAssignApp: (processName: string, channel: ChannelId | null) => void;
   onOutputDeviceChange: (device: string | null) => void;
+  onToggleQuickOutput: () => void;
 }
 
 const ROUTE_TARGETS: { id: ChannelId; short: string }[] = [
@@ -98,6 +102,7 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
   onChannelSolo,
   onAssignApp,
   onOutputDeviceChange,
+  onToggleQuickOutput,
 }) => {
   const [live, setLive] = useState({
     lufs: -96,
@@ -174,6 +179,17 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
     !["none", "off", "disabled"].includes(preset.overlay_hotkey.toLowerCase())
       ? preset.overlay_hotkey
       : null;
+
+  const curOut = preset.personal_output_device;
+  const quickA = preset.quick_output_a ?? null;
+  const quickB = preset.quick_output_b ?? null;
+  const quickConfigured = Boolean(quickA && quickB);
+  const isOnOutputB =
+    Boolean(quickB) && curOut?.toLowerCase() === quickB?.toLowerCase();
+  const nextQuickTarget = isOnOutputB ? quickA : quickB;
+  const quickSwitchTooltip = quickConfigured
+    ? `1-Click Output Switch: "${curOut ?? "Default"}" → switch to "${nextQuickTarget}"`
+    : "1-Click Output Switch (A ↔ B): flip between your two favorite playback outputs";
 
   const hudStyle = { "--hud-alpha": bgAlpha } as React.CSSProperties;
 
@@ -469,9 +485,17 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
                   : "DUCK"}
             </button>
 
+            <button
+              className={`btn small hud-btn topbar-output-btn ${quickConfigured ? "configured" : ""}`}
+              onClick={onToggleQuickOutput}
+              title={quickSwitchTooltip}
+            >
+              {isOnOutputB ? <Speaker size={11} /> : <Headphones size={11} />}
+              <ArrowLeftRight size={10} />
+            </button>
+
             <select
               className="mini-device-select hud-select"
-              style={{ gridColumn: "span 2" }}
               value={preset.personal_output_device ?? ""}
               onChange={(e) => onOutputDeviceChange(e.target.value || null)}
               title="Switch active output device"
@@ -609,9 +633,21 @@ export const MiniConsole: React.FC<MiniConsoleProps> = ({
               : "DUCK"}
         </button>
 
+        <button
+          className={`btn small hud-btn topbar-output-btn ${quickConfigured ? "configured" : ""}`}
+          onClick={onToggleQuickOutput}
+          title={quickSwitchTooltip}
+        >
+          {isOnOutputB ? <Speaker size={11} /> : <Headphones size={11} />}
+          <span className="topbar-output-label">
+            {quickConfigured ? shortDeviceLabel(curOut, 15) : "A ↔ B"}
+          </span>
+          <ArrowLeftRight size={10} style={{ opacity: 0.75 }} />
+        </button>
+
         <select
           className="mini-device-select hud-select"
-          style={{ width: 175 }}
+          style={{ width: 160 }}
           value={preset.personal_output_device ?? ""}
           onChange={(e) => onOutputDeviceChange(e.target.value || null)}
           title="Switch active output device"
