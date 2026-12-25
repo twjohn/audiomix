@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Dedicated `About & FAQ` Tab (`AppRouterModal.tsx`, `index.css`):** Moved the version badge, live **Check for Updates** / 1-click **Install** controls, and **GitHub Releases** button into a dedicated 7th Control Center tab (**About & FAQ**) alongside an interactive collapsible 8-topic FAQ covering Native Virtual Speakers, App Routing & Discord splitting, Per-App Trim, Game Bar HUD & Global Hotkeys, 1-Click Output Switching & Keyboard Volume Sync, Auto-Ducking Ping Filter, Hardware Mic Mute Sync, and Preset/Backup storage.
+
 ### Fixed
 - **Fixed-Width Peak & Trim Readouts in App Routing (`index.css`):** Locked `.app-card-stats` (`width: 58px`) and `.app-trim-pct` (`width: 32px`) with `tabular-nums` so jumping from single-digit (`Peak 2%`) to double/triple-digit peaks (`Peak 48%` / `Peak 100%`) never shifts the mute button or trim slider horizontally.
 

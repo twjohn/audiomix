@@ -12,6 +12,8 @@ import {
   Eye,
   EyeOff,
   Headphones,
+  HelpCircle,
+  Info,
   Keyboard,
   Layers,
   Link2,
@@ -62,7 +64,8 @@ export type SettingsTab =
   | "virtual"
   | "automation"
   | "appearance"
-  | "system";
+  | "system"
+  | "about";
 
 interface AppRouterModalProps {
   initialTab?: SettingsTab;
@@ -153,6 +156,49 @@ const EXTRA_HOTKEY_ROWS: {
   },
 ];
 
+const FAQ_ITEMS: { id: string; q: string; a: string }[] = [
+  {
+    id: "virtual-speakers",
+    q: "How do AudioMix Native Virtual Speakers work?",
+    a: "AudioMix spawns 4 playback-only virtual USB speakers (GAME, CHAT, MEDIA, AUX) directly inside the app using Microsoft's built-in usbaudio.sys and the signed usbip-win2 bus driver. Because they are playback-only, Windows creates zero fake microphones, latency stays around ~10 ms, and every channel gets its own real-time 10-band EQ, Bass Boost, Stereo Width, Compressor, and Lookahead Limiter. Quitting AudioMix cleanly detaches them and restores your physical speakers automatically.",
+  },
+  {
+    id: "app-routing",
+    q: "How do I route apps to Game, Chat, Media, or Aux?",
+    a: "Drag any app pill on the main console into GAME, CHAT, MEDIA, or AUX — or click the channel buttons under Settings → App Routing. Discord is automatically split into Discord (Voice) on CHAT and Discord (Videos & Pings) on MEDIA so embedded clips and pings never bleed into voice chat. Windows System Sounds and toast notification chimes route to AUX by default.",
+  },
+  {
+    id: "per-app-trim",
+    q: "What is Per-App Trim vs. the Channel Fader?",
+    a: "Channel faders scale the entire group and feed its live DSP chain. The inline 0–100% trim slider and mute button in Settings → App Routing let you balance individual apps sharing the same channel (for example, turning down a browser tab to 60% while keeping Spotify at 100% on MEDIA). Scroll over a trim slider to fine-tune in 2% steps, or double-click it to snap back to 100%.",
+  },
+  {
+    id: "hud-hotkeys",
+    q: "How do the Game Bar HUD and Global Hotkeys work?",
+    a: "AudioMix uses zero-CPU Windows system-wide hotkeys that work over borderless games and even while minimized in the system tray. Press your Game Bar HUD shortcut (configured in Settings → HUD & Ducking) to summon the frosted-glass mixer overlay; press Esc, click outside, or press the shortcut again to dismiss, or click Pin to keep a compact widget floating over your game. You can also bind global hotkeys for Mic Mute, Master Mute, ChatMix nudges, and Output A ↔ B switching.",
+  },
+  {
+    id: "output-switch",
+    q: "How do 1-Click Output Switching (A ↔ B) and Keyboard Volume Sync work?",
+    a: "Pin your two favorite physical playback devices (such as Headphones and Monitor Speakers) under Settings → Audio Devices, then click the A ↔ B button in the Top Bar or tap your Output Switch hotkey to flip instantaneously. Your keyboard's Vol+, Vol−, and Mute media keys stay two-way synced with AudioMix's Master Bus across all channels without double-attenuating audio.",
+  },
+  {
+    id: "auto-ducking",
+    q: "How does Auto-Ducking avoid false triggers from notification pings?",
+    a: "Auto-Ducking smoothly lowers MEDIA (and optionally GAME) whenever voice activity on CHAT or MIC rises above your threshold. Two safeguards keep chimes from tripping it: Discord UI pings are automatically routed to MEDIA instead of CHAT, and the built-in Ping Filter (Min Duration) ignores short audio spikes below your chosen millisecond threshold.",
+  },
+  {
+    id: "mic-mute",
+    q: "How does Mic Mute stay in sync with my hardware microphone?",
+    a: "Muting your microphone in AudioMix, the Game Bar HUD, the system tray, or via global hotkey toggles Windows' hardware microphone mute directly — and on SteelSeries Alias mics, syncs the physical touch-mute red-X LED over USB HID in both directions. The system tray icon also shows a crimson mute badge whenever your mic is muted.",
+  },
+  {
+    id: "presets-backups",
+    q: "Where are my presets, backups, and exports stored?",
+    a: "Your live session and saved user presets are stored automatically in %APPDATA%\\AudioMix\\ and are always preserved when installing newer AudioMix versions. Exporting a preset (.audiomix.json) or full backup saves directly to your Windows Downloads folder with a 1-click Show in File Explorer popup.",
+  },
+];
+
 function buildAdminBootTaskCmd(exePath: string | null): string {
   const safePath = (
     exePath ?? "C:\\Program Files\\AudioMix\\audiomix.exe"
@@ -213,7 +259,14 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [openFaqIds, setOpenFaqIds] = useState<Record<string, boolean>>({
+    "virtual-speakers": true,
+  });
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+
+  const toggleFaq = (id: string) => {
+    setOpenFaqIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const handleCheckForUpdates = async () => {
     setCheckingUpdate(true);
@@ -507,6 +560,15 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
               <Settings size={14} />
               <span className="settings-nav-label">System &amp; Import</span>
               {autostartEnabled && <span className="settings-nav-badge ok">BOOT</span>}
+            </button>
+
+            <button
+              className={`settings-nav-btn ${activeTab === "about" ? "active" : ""}`}
+              onClick={() => setActiveTab("about")}
+            >
+              <Info size={14} />
+              <span className="settings-nav-label">About &amp; FAQ</span>
+              <span className="settings-nav-badge">v{appVersion}</span>
             </button>
 
             <div className="settings-sidebar-footer">
@@ -1835,54 +1897,62 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                   </div>
                 </div>
 
-                {/* DSP Test Signal Generator + About / Updates */}
-                <div className="device-grid">
-                  <div className="settings-card">
-                    <div className="settings-card-label">
-                      <Waves size={13} color="var(--accent-personal)" />
-                      CHANNEL TEST SIGNAL GENERATOR
+                {/* DSP Test Signal Generator */}
+                <div className="settings-card">
+                  <div className="dsp-module-header">
+                    <div>
+                      <div className="settings-card-label">
+                        <Waves size={13} color="var(--accent-personal)" />
+                        CHANNEL TEST SIGNAL GENERATOR
+                      </div>
+                      <div className="settings-card-hint" style={{ marginTop: 2 }}>
+                        Reveals the <code>Gen:</code> dropdown (440 Hz, Pink Noise, Chord) on channel strip headers to audition EQ, Gate, Compressor &amp; Limiter.
+                      </div>
                     </div>
-                    <div className="settings-card-hint">
-                      Reveals the <code>Gen:</code> dropdown (440 Hz, Pink Noise, Chord) on channel strip headers to audition EQ, Gate, Compressor &amp; Limiter.
-                    </div>
-                    <div style={{ marginTop: 4 }}>
-                      <button
-                        className={`btn small ${preset.show_test_gen ? "active" : ""}`}
-                        onClick={onToggleShowTestGen}
-                      >
-                        <Waves size={11} /> Test Gen: {preset.show_test_gen ? "ON" : "OFF"}
-                      </button>
+                    <button
+                      className={`btn small ${preset.show_test_gen ? "active" : ""}`}
+                      onClick={onToggleShowTestGen}
+                    >
+                      <Waves size={11} /> Test Gen: {preset.show_test_gen ? "ON" : "OFF"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ==================== TAB 7: ABOUT & FAQ ==================== */}
+            {activeTab === "about" && (
+              <div className="settings-pane">
+                <div className="settings-pane-head">
+                  <div>
+                    <div className="settings-pane-title">About AudioMix &amp; FAQ</div>
+                    <div className="settings-pane-sub">
+                      Check for updates, install new releases in one click, and learn how AudioMix&apos;s routing, DSP, HUD, and hotkeys work.
                     </div>
                   </div>
+                </div>
 
-                  <div className="settings-card">
-                    <div className="dsp-module-header">
-                      <span className="settings-card-label">
-                        <Settings size={13} color="var(--accent-personal)" />
-                        ABOUT AUDIOMIX &amp; UPDATES
-                      </span>
-                      <span className="status-badge ok">v{appVersion}</span>
-                    </div>
-                    <div className="settings-card-hint">
-                      Lock-free Rust RT DSP engine + Tauri v2 console. Check GitHub Releases for newer Windows installers.
-                    </div>
-                    {updateInfo && (
-                      <div
-                        className={`update-status-box ${
-                          updateInfo.status === "update_available"
-                            ? "available"
-                            : updateInfo.status === "up_to_date"
-                              ? "ok"
-                              : "info"
-                        }`}
-                      >
-                        <span>{updateInfo.message}</span>
+                {/* Version & Updates Hero Card */}
+                <div className="settings-card">
+                  <div className="dsp-module-header" style={{ flexWrap: "wrap", gap: 8 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <div className="settings-header-icon" style={{ width: 28, height: 28 }}>
+                        <Sliders size={14} color="#ffffff" />
                       </div>
-                    )}
-                    {updateError && (
-                      <div className="update-status-box error">{updateError}</div>
-                    )}
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+                      <div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                          <span style={{ fontWeight: 700, fontSize: 13, color: "var(--text-primary)" }}>
+                            AudioMix
+                          </span>
+                          <span className="status-badge ok">v{appVersion}</span>
+                        </div>
+                        <div className="settings-card-hint">
+                          Lock-free Rust real-time DSP engine · Tauri v2 · Windows WASAPI
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                       <button
                         className="btn small active"
                         onClick={() => void handleCheckForUpdates()}
@@ -1917,9 +1987,74 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                           </button>
                         )}
                       <button className="btn small" onClick={onOpenReleases}>
-                        <ExternalLink size={11} /> Releases
+                        <ExternalLink size={11} /> GitHub Releases
                       </button>
                     </div>
+                  </div>
+
+                  {updateInfo && (
+                    <div
+                      className={`update-status-box ${
+                        updateInfo.status === "update_available"
+                          ? "available"
+                          : updateInfo.status === "up_to_date"
+                            ? "ok"
+                            : "info"
+                      }`}
+                    >
+                      <span>{updateInfo.message}</span>
+                    </div>
+                  )}
+                  {updateError && (
+                    <div className="update-status-box error">{updateError}</div>
+                  )}
+                </div>
+
+                {/* Interactive FAQ Accordion */}
+                <div className="settings-card">
+                  <div className="dsp-module-header">
+                    <span className="settings-card-label">
+                      <HelpCircle size={13} color="var(--accent-personal)" />
+                      FREQUENTLY ASKED QUESTIONS (HOW IT WORKS)
+                    </span>
+                    <button
+                      className="btn small"
+                      onClick={() => {
+                        const allOpen = FAQ_ITEMS.every((item) => openFaqIds[item.id]);
+                        const next: Record<string, boolean> = {};
+                        for (const item of FAQ_ITEMS) next[item.id] = !allOpen;
+                        setOpenFaqIds(next);
+                      }}
+                    >
+                      {FAQ_ITEMS.every((item) => openFaqIds[item.id])
+                        ? "Collapse All"
+                        : "Expand All"}
+                    </button>
+                  </div>
+
+                  <div className="faq-list">
+                    {FAQ_ITEMS.map((item) => {
+                      const isOpen = Boolean(openFaqIds[item.id]);
+                      return (
+                        <div
+                          key={item.id}
+                          className={`faq-item ${isOpen ? "open" : ""}`}
+                        >
+                          <button
+                            className="faq-question-btn"
+                            onClick={() => toggleFaq(item.id)}
+                          >
+                            <span className="faq-question-text">{item.q}</span>
+                            {isOpen ? (
+                              <ChevronDown size={13} style={{ flexShrink: 0 }} />
+                            ) : (
+                              <ChevronRight size={13} style={{ flexShrink: 0 }} />
+                            )}
+                          </button>
+                          {isOpen && <div className="faq-answer">{item.a}</div>}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
