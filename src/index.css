@@ -3101,8 +3101,12 @@ html[data-overlay="true"] #root {
 
 .app-card-stats {
   font-family: "Consolas", monospace;
+  font-variant-numeric: tabular-nums;
   font-size: 10px;
   color: var(--text-muted);
+  width: 58px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .route-seg-btn {
@@ -3505,14 +3509,24 @@ html[data-overlay="true"] #root {
   margin: 0;
   accent-color: var(--accent-personal);
   cursor: pointer;
+  outline: none;
+}
+
+.app-trim-slider:focus-visible {
+  outline: 1px solid var(--accent-personal-border);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .app-trim-pct {
   font-family: "Consolas", monospace;
+  font-variant-numeric: tabular-nums;
   font-size: 9.5px;
-  min-width: 28px;
+  width: 32px;
+  flex-shrink: 0;
   color: var(--text-muted);
   text-align: right;
+  white-space: nowrap;
 }
 
 .app-trim-pct.trimmed {

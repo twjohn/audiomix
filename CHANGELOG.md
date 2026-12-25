@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Fixed-Width Peak & Trim Readouts in App Routing (`index.css`):** Locked `.app-card-stats` (`width: 58px`) and `.app-trim-pct` (`width: 32px`) with `tabular-nums` so jumping from single-digit (`Peak 2%`) to double/triple-digit peaks (`Peak 48%` / `Peak 100%`) never shifts the mute button or trim slider horizontally.
+
 ## [1.1.0] - 2026-12-25
 
 ### Changed
