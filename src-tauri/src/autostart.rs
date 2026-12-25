@@ -2,6 +2,8 @@
 mod imp {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
 
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
@@ -16,13 +18,41 @@ mod imp {
 
     const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const VALUE_NAME: &str = "AudioMix";
+    const BOOT_TASK_NAME: &str = "AudioMixAutostart";
     const SHOW_EVENT_NAME: &str = r"Local\AudioMixDesktopMixerShowWindow";
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     fn to_wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(Some(0)).collect()
     }
 
-    pub fn is_autostart_enabled() -> bool {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum BootTaskState {
+        Missing,
+        Enabled,
+        Disabled,
+    }
+
+    fn query_scheduled_boot_task() -> BootTaskState {
+        let Ok(out) = Command::new("schtasks.exe")
+            .args(["/Query", "/TN", BOOT_TASK_NAME, "/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            return BootTaskState::Missing;
+        };
+        if !out.status.success() {
+            return BootTaskState::Missing;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+        if stdout.contains("\"disabled\"") {
+            BootTaskState::Disabled
+        } else {
+            BootTaskState::Enabled
+        }
+    }
+
+    fn has_run_registry_entry() -> bool {
         let subkey = to_wide(RUN_SUBKEY);
         let value_name = to_wide(VALUE_NAME);
         unsafe {
@@ -54,7 +84,7 @@ mod imp {
         }
     }
 
-    pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    fn set_run_registry_entry(enabled: bool) -> Result<(), String> {
         let subkey = to_wide(RUN_SUBKEY);
         let value_name = to_wide(VALUE_NAME);
         unsafe {
@@ -93,9 +123,38 @@ mod imp {
             };
 
             let _ = RegCloseKey(hkey);
-            res?;
-            Ok(is_autostart_enabled())
+            res
         }
+    }
+
+    pub fn is_autostart_enabled() -> bool {
+        query_scheduled_boot_task() == BootTaskState::Enabled || has_run_registry_entry()
+    }
+
+    pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+        let task_state = query_scheduled_boot_task();
+        if task_state != BootTaskState::Missing {
+            // Keep HKCU\...\Run clean so AudioMix never double-launches alongside Task Scheduler
+            let _ = set_run_registry_entry(false);
+            let flag = if enabled { "/ENABLE" } else { "/DISABLE" };
+            let out = Command::new("schtasks.exe")
+                .args(["/Change", "/TN", BOOT_TASK_NAME, flag])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("Failed to invoke schtasks.exe: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if err.is_empty() {
+                    format!("Failed to update Windows Scheduled Task '{BOOT_TASK_NAME}' (run AudioMix as Administrator).")
+                } else {
+                    format!("Failed to update '{BOOT_TASK_NAME}': {err}")
+                });
+            }
+            return Ok(is_autostart_enabled());
+        }
+
+        set_run_registry_entry(enabled)?;
+        Ok(is_autostart_enabled())
     }
 
     /// Signal an already-running background/tray instance of AudioMix to show and focus its window.

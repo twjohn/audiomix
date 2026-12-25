@@ -39,6 +39,7 @@ interface ChannelStripProps {
   draggingKey: string | null;
   micHwStatus?: HardwareMicStatus;
   linkOutputDevices: boolean;
+  hideVirtualOutputs?: boolean;
   defaultOutputDevice: string | null;
   outputDevices: AudioDeviceInfo[];
   inputDevices: AudioDeviceInfo[];
@@ -71,6 +72,7 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
   draggingKey,
   micHwStatus,
   linkOutputDevices,
+  hideVirtualOutputs = false,
   defaultOutputDevice,
   outputDevices,
   inputDevices,
@@ -197,12 +199,14 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
               }
             >
               <option value="">System Default Output</option>
-              {outputDevices.map((d) => (
-                <option key={d.name} value={d.name}>
-                  {d.is_virtual ? "[V] " : ""}
-                  {d.name}
-                </option>
-              ))}
+              {outputDevices
+                .filter((d) => !hideVirtualOutputs || !d.is_virtual)
+                .map((d) => (
+                  <option key={d.name} value={d.name}>
+                    {d.is_virtual ? "[V] " : ""}
+                    {d.name}
+                  </option>
+                ))}
             </select>
           </>
         )}

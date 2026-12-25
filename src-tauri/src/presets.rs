@@ -38,6 +38,10 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
+fn is_last_session_file(path: &std::path::Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()) == Some("_last_session.json")
+}
+
 pub fn list_all_presets() -> Vec<PresetSummary> {
     let mut out: Vec<PresetSummary> = factory_presets()
         .into_iter()
@@ -52,6 +56,9 @@ pub fn list_all_presets() -> Vec<PresetSummary> {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
+            if is_last_session_file(&path) {
+                continue;
+            }
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if let Ok(preset) = serde_json::from_str::<MixerPreset>(&raw) {
@@ -82,6 +89,9 @@ pub fn load_preset_by_name(name: &str) -> Result<MixerPreset, String> {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
+            if is_last_session_file(&path) {
+                continue;
+            }
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if let Ok(preset) = serde_json::from_str::<MixerPreset>(&raw) {
@@ -124,6 +134,9 @@ pub fn delete_user_preset(name: &str) -> Result<(), String> {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
+            if is_last_session_file(&path) {
+                continue;
+            }
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if let Ok(preset) = serde_json::from_str::<MixerPreset>(&raw) {

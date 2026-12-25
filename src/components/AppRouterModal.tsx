@@ -533,12 +533,18 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                   }
                 >
                   <option value="">System Default Output</option>
-                  {devices.outputs.map((d) => (
-                    <option key={d.name} value={d.name}>
-                      {d.is_virtual ? "[Virtual] " : ""}
-                      {d.name} ({d.sample_rate} Hz)
-                    </option>
-                  ))}
+                  {devices.outputs
+                    .filter(
+                      (d) =>
+                        !(preset.native_virtual_speakers || preset.virtual_dsp_mode) ||
+                        !d.is_virtual
+                    )
+                    .map((d) => (
+                      <option key={d.name} value={d.name}>
+                        {d.is_virtual ? "[Virtual] " : ""}
+                        {d.name} ({d.sample_rate} Hz)
+                      </option>
+                    ))}
                 </select>
               </div>
 
@@ -593,12 +599,18 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                       style={{ fontSize: 11 }}
                     >
                       <option value="">System Default Output</option>
-                      {devices.outputs.map((d) => (
-                        <option key={d.name} value={d.name}>
-                          {d.is_virtual ? "[Virtual] " : ""}
-                          {d.name}
-                        </option>
-                      ))}
+                      {devices.outputs
+                        .filter(
+                          (d) =>
+                            !(preset.native_virtual_speakers || preset.virtual_dsp_mode) ||
+                            !d.is_virtual
+                        )
+                        .map((d) => (
+                          <option key={d.name} value={d.name}>
+                            {d.is_virtual ? "[Virtual] " : ""}
+                            {d.name}
+                          </option>
+                        ))}
                     </select>
                   </div>
                 );

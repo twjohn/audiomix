@@ -1651,11 +1651,18 @@ fn import_full_backup(
         rt.duck_game_gain = 1.0;
         rt.rebuild_routes_map();
         rt.mic_vol_dirty = true;
+        rt.master_sync_dirty = true;
         let copy = rt.preset.clone();
         rt.handle.push_preset(&copy);
         save_last_session(&copy);
         copy
     };
+
+    if let Ok(guard) = state.hotkey_mgr.lock() {
+        if let Some(mgr) = guard.as_ref() {
+            let _ = mgr.update(&preset_copy.overlay_hotkey);
+        }
+    }
 
     state.rebuild_audio();
     refresh_tray_ui(&app, None);
@@ -1689,6 +1696,11 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         let existing_routes = rt.preset.app_routes.clone();
         let existing_hidden = rt.preset.hidden_apps.clone();
         let show_test_gen = rt.preset.show_test_gen;
+        let existing_ducking = rt.preset.ducking;
+        let existing_virt_mode = rt.preset.virtual_dsp_mode;
+        let existing_native_virt = rt.preset.native_virtual_speakers;
+        let existing_virt_sinks = rt.preset.channel_virtual_sinks.clone();
+        let existing_hotkey = rt.preset.overlay_hotkey.clone();
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -1705,6 +1717,11 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
             rt.preset.hidden_apps = existing_hidden;
         }
         rt.preset.show_test_gen = show_test_gen;
+        rt.preset.ducking = existing_ducking;
+        rt.preset.virtual_dsp_mode = existing_virt_mode;
+        rt.preset.native_virtual_speakers = existing_native_virt;
+        rt.preset.channel_virtual_sinks = existing_virt_sinks;
+        rt.preset.overlay_hotkey = existing_hotkey;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -1749,6 +1766,8 @@ fn import_steelseries_sonar(
                 != imported.channels[ChannelId::Mic.index()].input_device;
         rt.preset = imported.clone();
         rt.rebuild_routes_map();
+        rt.mic_vol_dirty = true;
+        rt.master_sync_dirty = true;
         rt.handle.push_preset(&imported);
         save_last_session(&imported);
         if options.save_as_preset {
@@ -2243,8 +2262,21 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 last_sys_master_poll = Instant::now();
             } else if last_sys_master_poll.elapsed() >= Duration::from_millis(80) {
                 last_sys_master_poll = Instant::now();
-                if let Some(sys) = sys_master_mon.get() {
-                    if let Some((prev_scalar, prev_muted)) = last_sys_master {
+                if let Some((sys, endpoint_switched)) = sys_master_mon.get_checked() {
+                    if endpoint_switched {
+                        // Default playback device changed (e.g., attaching Native Speakers or switching headset):
+                        // push AudioMix's current Master Bus level onto the newly active Windows endpoint instead of
+                        // letting the new endpoint's old Windows volume overwrite AudioMix.
+                        let (scalar, muted) = {
+                            let rt = state.runtime.lock().unwrap();
+                            (
+                                (rt.preset.personal_master_fader / 0.75).clamp(0.0, 1.0),
+                                rt.preset.personal_master_mute,
+                            )
+                        };
+                        sys_master_mon.set(scalar, muted);
+                        last_sys_master = Some((scalar, muted));
+                    } else if let Some((prev_scalar, prev_muted)) = last_sys_master {
                         let scalar_changed = (sys.scalar - prev_scalar).abs() > 0.004;
                         let mute_changed = sys.muted != prev_muted;
                         if scalar_changed || mute_changed {
@@ -2450,6 +2482,7 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                     }
                     let sessions = enumerate_and_sync(&routes, Some(&targets));
                     let mut rt = state.runtime.lock().unwrap();
+                    rt.master_sync_dirty = true;
                     sync_windows_app_endpoints(
                         &sessions,
                         &ch_outputs,

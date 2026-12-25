@@ -936,6 +936,9 @@ export default function App() {
                 draggingKey={draggingKey}
                 micHwStatus={ch.id === "mic" ? micHwStatus : undefined}
                 linkOutputDevices={preset.link_output_devices}
+                hideVirtualOutputs={
+                  preset.native_virtual_speakers || preset.virtual_dsp_mode
+                }
                 defaultOutputDevice={preset.personal_output_device}
                 outputDevices={devices.outputs}
                 inputDevices={devices.inputs}

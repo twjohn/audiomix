@@ -56,12 +56,12 @@ impl GlobalHotkeyManager {
                     let tid = GetCurrentThreadId();
                     let _ = tid_tx.send(tid);
 
-                    let mut registered = false;
+                    let mut current_binding: Option<(HOT_KEY_MODIFIERS, u32)> = None;
                     if let Ok(Some((mods, vk))) = parse_hotkey_spec(&init) {
                         if RegisterHotKey(HWND::default(), HOTKEY_ID, mods | MOD_NOREPEAT, vk)
                             .is_ok()
                         {
-                            registered = true;
+                            current_binding = Some((mods, vk));
                         }
                     }
 
@@ -74,32 +74,50 @@ impl GlobalHotkeyManager {
                                 let res = match parse_hotkey_spec(&req.spec) {
                                     Err(e) => Err(e),
                                     Ok(None) => {
-                                        if registered {
+                                        if current_binding.is_some() {
                                             let _ = UnregisterHotKey(HWND::default(), HOTKEY_ID);
-                                            registered = false;
+                                            current_binding = None;
                                         }
                                         Ok(())
                                     }
                                     Ok(Some((mods, vk))) => {
-                                        if registered {
-                                            let _ = UnregisterHotKey(HWND::default(), HOTKEY_ID);
-                                            registered = false;
-                                        }
-                                        if RegisterHotKey(
-                                            HWND::default(),
-                                            HOTKEY_ID,
-                                            mods | MOD_NOREPEAT,
-                                            vk,
-                                        )
-                                        .is_ok()
-                                        {
-                                            registered = true;
+                                        if current_binding == Some((mods, vk)) {
                                             Ok(())
                                         } else {
-                                            Err(format!(
-                                                "Shortcut '{}' is already reserved by Windows or another application. Try another combination.",
-                                                req.spec
-                                            ))
+                                            let prev = current_binding;
+                                            if prev.is_some() {
+                                                let _ = UnregisterHotKey(HWND::default(), HOTKEY_ID);
+                                                current_binding = None;
+                                            }
+                                            if RegisterHotKey(
+                                                HWND::default(),
+                                                HOTKEY_ID,
+                                                mods | MOD_NOREPEAT,
+                                                vk,
+                                            )
+                                            .is_ok()
+                                            {
+                                                current_binding = Some((mods, vk));
+                                                Ok(())
+                                            } else {
+                                                // Restore previous working binding so a failed update never leaves the user hotkey-less
+                                                if let Some((pm, pvk)) = prev {
+                                                    if RegisterHotKey(
+                                                        HWND::default(),
+                                                        HOTKEY_ID,
+                                                        pm | MOD_NOREPEAT,
+                                                        pvk,
+                                                    )
+                                                    .is_ok()
+                                                    {
+                                                        current_binding = Some((pm, pvk));
+                                                    }
+                                                }
+                                                Err(format!(
+                                                    "Shortcut '{}' is already reserved by Windows or another application. Try another combination.",
+                                                    req.spec
+                                                ))
+                                            }
                                         }
                                     }
                                 };
@@ -108,7 +126,7 @@ impl GlobalHotkeyManager {
                         }
                     }
 
-                    if registered {
+                    if current_binding.is_some() {
                         let _ = UnregisterHotKey(HWND::default(), HOTKEY_ID);
                     }
                 })

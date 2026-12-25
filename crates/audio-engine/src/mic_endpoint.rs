@@ -279,6 +279,7 @@ mod imp {
         cached_dev_id: String,
         cached_vol: Option<IAudioEndpointVolume>,
         last_dev_check: std::time::Instant,
+        endpoint_switched: bool,
     }
 
     impl SystemMasterMonitor {
@@ -296,15 +297,17 @@ mod imp {
                 last_dev_check: std::time::Instant::now()
                     .checked_sub(std::time::Duration::from_secs(2))
                     .unwrap_or_else(std::time::Instant::now),
+                endpoint_switched: false,
             }
         }
 
         pub fn invalidate(&mut self) {
             self.cached_vol = None;
             self.cached_dev_id.clear();
+            self.endpoint_switched = false;
         }
 
-        fn ensure_endpoint(&mut self, force_refresh: bool) -> Option<&IAudioEndpointVolume> {
+        fn ensure_endpoint(&mut self, force_refresh: bool) {
             use windows::Win32::System::Com::CoTaskMemFree;
 
             let need_check = force_refresh
@@ -340,6 +343,9 @@ mod imp {
                                 .unwrap_or_default();
                             if self.cached_vol.is_none() || (!id.is_empty() && id != self.cached_dev_id)
                             {
+                                if !self.cached_dev_id.is_empty() && !id.is_empty() && id != self.cached_dev_id {
+                                    self.endpoint_switched = true;
+                                }
                                 self.cached_vol =
                                     dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok();
                                 self.cached_dev_id = id;
@@ -350,17 +356,28 @@ mod imp {
                     }
                 }
             }
-            self.cached_vol.as_ref()
         }
 
         pub fn get(&mut self) -> Option<SystemMasterVolume> {
-            let vol = self.ensure_endpoint(false)?;
+            self.get_checked().map(|(v, _)| v)
+        }
+
+        /// Returns `(volume, endpoint_switched)`. When `endpoint_switched` is `true`, Windows just
+        /// changed its default render endpoint, so the caller should push AudioMix's Master Bus
+        /// onto the new endpoint instead of pulling the new endpoint's old cached volume.
+        pub fn get_checked(&mut self) -> Option<(SystemMasterVolume, bool)> {
+            self.ensure_endpoint(false);
+            let switched = std::mem::replace(&mut self.endpoint_switched, false);
+            let vol = self.cached_vol.as_ref()?;
             unsafe {
                 match (vol.GetMasterVolumeLevelScalar(), vol.GetMute()) {
-                    (Ok(scalar), Ok(muted)) => Some(SystemMasterVolume {
-                        scalar: scalar.clamp(0.0, 1.0),
-                        muted: muted.as_bool(),
-                    }),
+                    (Ok(scalar), Ok(muted)) => Some((
+                        SystemMasterVolume {
+                            scalar: scalar.clamp(0.0, 1.0),
+                            muted: muted.as_bool(),
+                        },
+                        switched,
+                    )),
                     _ => {
                         self.invalidate();
                         None
@@ -371,7 +388,9 @@ mod imp {
 
         pub fn set(&mut self, scalar: f32, muted: bool) {
             let clamped = scalar.clamp(0.0, 1.0);
-            if let Some(vol) = self.ensure_endpoint(true) {
+            self.ensure_endpoint(true);
+            self.endpoint_switched = false;
+            if let Some(vol) = self.cached_vol.as_ref() {
                 unsafe {
                     let _ = vol.SetMasterVolumeLevelScalar(clamped, std::ptr::null());
                     let _ = vol.SetMute(muted, std::ptr::null());
@@ -434,6 +453,9 @@ mod imp {
         }
         pub fn invalidate(&mut self) {}
         pub fn get(&mut self) -> Option<SystemMasterVolume> {
+            None
+        }
+        pub fn get_checked(&mut self) -> Option<(SystemMasterVolume, bool)> {
             None
         }
         pub fn set(&mut self, _scalar: f32, _muted: bool) {}
