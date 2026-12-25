@@ -18,3 +18,7 @@ Thumbs.db
 
 # Bundled third-party driver installers (staged by scripts/build-installer.ps1)
 src-tauri/resources/drivers/*.exe
+
+# Built Windows setup installers
+AudioMix_*_setup.exe
+AudioMix_*-setup.exe

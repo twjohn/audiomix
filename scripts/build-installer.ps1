@@ -64,8 +64,10 @@ $installer = Get-ChildItem (Join-Path $repoRoot "target\release\bundle\nsis") -F
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 
 if ($installer) {
+    $topLevelDest = Join-Path $repoRoot $installer.Name
+    Copy-Item $installer.FullName $topLevelDest -Force
     $sizeMb = [math]::Round($installer.Length / 1MB, 1)
-    Write-Host "[4/4] Installer ready: $($installer.FullName) ($sizeMb MB)" -ForegroundColor Green
+    Write-Host "[4/4] Installer ready: $topLevelDest ($sizeMb MB)" -ForegroundColor Green
 } else {
     Write-Warning "Build finished, but installer file was not found under target\release\bundle\nsis."
 }
