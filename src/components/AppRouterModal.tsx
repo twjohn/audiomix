@@ -342,7 +342,6 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
         );
       })
       .sort((a, b) => {
-        if (a.is_active !== b.is_active) return a.is_active ? -1 : 1;
         if (a.kind !== b.kind) return a.kind === "playback" ? -1 : 1;
         return a.display_name.localeCompare(b.display_name);
       });
@@ -696,7 +695,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                                     type="range"
                                     min={0}
                                     max={1}
-                                    step={0.02}
+                                    step={0.01}
                                     value={s.trim_volume ?? 1}
                                     onChange={(e) =>
                                       onSetAppTrim(
@@ -705,11 +704,26 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                                         s.trim_muted
                                       )
                                     }
+                                    onWheel={(e) => {
+                                      e.preventDefault();
+                                      const cur = s.trim_volume ?? 1;
+                                      const delta = e.deltaY < 0 ? 0.02 : -0.02;
+                                      const next =
+                                        Math.round(
+                                          Math.max(0, Math.min(1, cur + delta)) *
+                                            100
+                                        ) / 100;
+                                      onSetAppTrim(
+                                        s.process_name,
+                                        next,
+                                        s.trim_muted
+                                      );
+                                    }}
                                     onDoubleClick={() =>
                                       onSetAppTrim(s.process_name, 1.0, false)
                                     }
                                     className="app-trim-slider"
-                                    title="Per-app volume trim within its channel · Double-click to reset to 100%"
+                                    title="Per-app volume trim · Scroll to fine-tune · Double-click to reset to 100%"
                                   />
                                   <span
                                     className={`app-trim-pct ${

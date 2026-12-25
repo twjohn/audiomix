@@ -3500,8 +3500,8 @@ html[data-overlay="true"] #root {
 }
 
 .app-trim-slider {
-  width: 74px;
-  height: 12px;
+  width: 94px;
+  height: 14px;
   margin: 0;
   accent-color: var(--accent-personal);
   cursor: pointer;

@@ -183,13 +183,9 @@ export const mixerApi = {
     });
   },
 
-  async setAppTrim(
-    processName: string,
-    volume: number,
-    muted: boolean
-  ): Promise<AppAudioSession[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<AppAudioSession[]>("set_app_trim", {
+  setAppTrim(processName: string, volume: number, muted: boolean) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_app_trim", {
       processName,
       volume,
       muted,

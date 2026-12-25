@@ -393,29 +393,22 @@ fn set_app_route(
 }
 
 #[tauri::command]
-fn set_app_trim(
-    state: State<'_, AppState>,
-    process_name: String,
-    volume: f32,
-    muted: bool,
-) -> Vec<AppAudioSession> {
+fn set_app_trim(state: State<'_, AppState>, process_name: String, volume: f32, muted: bool) {
     let clamped_vol = volume.clamp(0.0, 1.0);
-    let (routes, targets) = {
-        let mut rt = state.runtime.lock().unwrap();
-        rt.preset
-            .app_trims
-            .retain(|t| !t.process_name.eq_ignore_ascii_case(&process_name));
-        if clamped_vol < 0.995 || muted {
-            rt.preset.app_trims.push(AppTrimEntry {
-                process_name: process_name.clone(),
-                volume: clamped_vol,
-                muted,
-            });
-        }
-        rt.mark_preset_dirty();
-        (rt.routes.clone(), rt.compute_session_targets())
-    };
-    enumerate_and_sync(&routes, Some(&targets))
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset
+        .app_trims
+        .retain(|t| !t.process_name.eq_ignore_ascii_case(&process_name));
+    if clamped_vol < 0.995 || muted {
+        rt.preset.app_trims.push(AppTrimEntry {
+            process_name,
+            volume: clamped_vol,
+            muted,
+        });
+    }
+    // Coalesce rapid slider drags on the 40 Hz background session worker (zero COM pile-up)
+    rt.sessions_dirty = true;
+    rt.mark_preset_dirty();
 }
 
 #[tauri::command]

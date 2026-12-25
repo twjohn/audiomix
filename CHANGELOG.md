@@ -8,6 +8,7 @@ All notable changes to **AudioMix** are documented in this file.
 - **Top Bar Brand Subtitle (`TopBar.tsx`):** Updated the subtitle under `AUDIOMIX` from `Real-Time Rust DSP Console` to `Digital Audio Console`.
 
 ### Fixed
+- **Silky-Smooth Per-App Trim Slider Dragging (`lib.rs`, `App.tsx`, `AppRouterModal.tsx`, `tauriBridge.ts`, `index.css`):** Eliminated trim slider jumpiness by coalescing `set_app_trim` on the 40 Hz background session worker (instead of blocking/racing full WASAPI `enumerate_and_sync` calls per drag tick), adding a 700 ms optimistic override guard so background session broadcasts never snap a dragged slider back, stabilizing App Routing row order so pausing/resuming apps don't jump rows, widening the trim slider with `1%` resolution, and adding mouse-wheel fine-tuning.
 - **Suppress Stray `USBip` Shortcuts on Fresh Install (`windows/setup-helper.ps1`):** Added Inno Setup's `/NOICONS` flag when running the bundled `USBip-0.9.8.1-x64.exe` driver installer (plus cleanup of any stray `USBip` Start Menu/Desktop shortcuts) so fresh installs only create AudioMix shortcuts.
 - **Native Win32 File Open Dialog for Import Preset & Restore Backup (`lib.rs`, `TopBar.tsx`, `AppRouterModal.tsx`):** Replaced WebView2's `<input type="file">` picker (which can fail silently under elevated Administrator WebView2) with a native Win32 `GetOpenFileNameW` dialog (`pick_json_file`) anchored directly to the AudioMix window and defaulting to your `Downloads` folder.
 

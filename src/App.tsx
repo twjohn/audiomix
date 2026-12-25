@@ -152,6 +152,25 @@ export default function App() {
   // Mutable refs updated directly from Tauri events -> read by 60 FPS Canvas meters & EQ RTA
   const meterRef = useRef<MeterFrame>(emptyMeterFrame());
   const spectrumRef = useRef<number[]>(new Array(64).fill(-72));
+  // Short-lived per-app trim guard so 40 Hz background session broadcasts never snap a dragged slider back
+  const trimOverrideRef = useRef<
+    Map<string, { volume: number; muted: boolean; until: number }>
+  >(new Map());
+
+  const applyTrimOverrides = useCallback((list: AppAudioSession[]) => {
+    const map = trimOverrideRef.current;
+    if (map.size === 0) return list;
+    const now = performance.now();
+    for (const [k, v] of map.entries()) {
+      if (v.until <= now) map.delete(k);
+    }
+    if (map.size === 0) return list;
+    return list.map((s) => {
+      if (s.kind !== "playback") return s;
+      const ov = map.get(s.process_name.toLowerCase());
+      return ov ? { ...s, trim_volume: ov.volume, trim_muted: ov.muted } : s;
+    });
+  }, []);
 
   const showToast = useCallback(
     (
@@ -183,12 +202,12 @@ export default function App() {
         mixerApi.getMicHardwareStatus(),
       ]);
       setDevices(devList);
-      setSessions(sessList);
+      setSessions(applyTrimOverrides(sessList));
       setMicHwStatus(hwMic);
     } catch (err) {
       showToast(`Failed to query audio devices: ${String(err)}`, true);
     }
-  }, [showToast]);
+  }, [applyTrimOverrides, showToast]);
 
   useEffect(() => {
     let unlistenMeters: (() => void) | null = null;
@@ -225,7 +244,7 @@ export default function App() {
         void mixerApi.getMixerState().then(setPreset);
       });
       unlistenSessions = await mixerApi.subscribeSessions((list) => {
-        setSessions(list);
+        setSessions(applyTrimOverrides(list));
       });
       unlistenMicHw = await mixerApi.subscribeMicHwStatus((status) => {
         setMicHwStatus(status);
@@ -286,7 +305,7 @@ export default function App() {
       unlistenMaster?.();
       unlistenChatMix?.();
     };
-  }, [isOverlayWindow, refreshDevicesAndSessions, showToast]);
+  }, [applyTrimOverrides, isOverlayWindow, refreshDevicesAndSessions, showToast]);
 
   // Keep backend RT spectrum tap aligned with the selected channel strip
   useEffect(() => {
@@ -785,24 +804,24 @@ export default function App() {
   };
 
   const handleSetAppTrim = useCallback(
-    async (processName: string, volume: number, muted: boolean) => {
-      // Optimistic local update for silky-smooth trim slider dragging
+    (processName: string, volume: number, muted: boolean) => {
+      const clamped = Math.max(0, Math.min(1, volume));
+      const key = processName.toLowerCase();
+      trimOverrideRef.current.set(key, {
+        volume: clamped,
+        muted,
+        until: performance.now() + 700,
+      });
       setSessions((prev) =>
         prev.map((s) =>
-          s.kind === "playback" &&
-          s.process_name.toLowerCase() === processName.toLowerCase()
-            ? { ...s, trim_volume: volume, trim_muted: muted }
+          s.kind === "playback" && s.process_name.toLowerCase() === key
+            ? { ...s, trim_volume: clamped, trim_muted: muted }
             : s
         )
       );
-      try {
-        const updated = await mixerApi.setAppTrim(processName, volume, muted);
-        setSessions(updated);
-      } catch (err) {
-        showToast(String(err), true);
-      }
+      mixerApi.setAppTrim(processName, clamped, muted);
     },
-    [showToast]
+    []
   );
 
   const handleSetQuickOutputs = async (
@@ -1389,7 +1408,7 @@ export default function App() {
           onClose={() => setRouterOpen(false)}
           onRefresh={() => void refreshDevicesAndSessions()}
           onAssignApp={(p, ch) => void handleAssignApp(p, ch)}
-          onSetAppTrim={(p, v, m) => void handleSetAppTrim(p, v, m)}
+          onSetAppTrim={handleSetAppTrim}
           onSetOutputDevice={(b, d) => void handleSetOutputDevice(b, d)}
           onSetChannelOutputDevice={(ch, d) =>
             void handleSetChannelOutputDevice(ch, d)
