@@ -4,6 +4,11 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-25
+
+### Added
+- **6 New Curated Preset Themes (`themes.ts`, `index.css`, `AppRouterModal.tsx` — 18 Themes Total):** Added **Phosphor Matrix** (retro CRT obsidian & neon phosphor green), **Tokyo Night** (storm-indigo deck & electric sapphire/violet), **Solar Flare** (volcanic espresso & sunset coral-gold), **Cobalt Pro** (mastering navy & electric cobalt blue), **Moss & Copper** (deep botanical cedar & brushed warm copper), and **Mocha Pastel** (cozy Catppuccin Mocha slate with mauve & peach), complete with live EQ/Meter canvas palettes.
+
 ## [1.1.2] - 2026-12-25
 
 ### Fixed

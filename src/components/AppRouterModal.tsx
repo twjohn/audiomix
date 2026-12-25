@@ -1681,7 +1681,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                   <div>
                     <div className="settings-pane-title">Console Themes &amp; Custom Colors</div>
                     <div className="settings-pane-sub">
-                      Switch between 12 curated studio themes or customize your UI accent and individual channel strip colors live.
+                      Switch between 18 curated studio themes or customize your UI accent and individual channel strip colors live.
                     </div>
                   </div>
                 </div>

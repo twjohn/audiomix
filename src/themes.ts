@@ -12,6 +12,12 @@ export type ThemeId =
   | "sakura"
   | "ocean"
   | "graphite"
+  | "matrix"
+  | "tokyo"
+  | "sunset"
+  | "cobalt"
+  | "forest"
+  | "catppuccin"
   | "daylight";
 
 export interface ThemeOption {
@@ -97,6 +103,42 @@ export const THEMES: ThemeOption[] = [
     name: "Matte Titanium",
     description: "Neutral monochrome mastering console",
     swatches: ["#111214", "#1f2126", "#e2e8f0"],
+  },
+  {
+    id: "matrix",
+    name: "Phosphor Matrix",
+    description: "Retro CRT obsidian & neon phosphor green",
+    swatches: ["#040a05", "#0b1c0e", "#22c55e"],
+  },
+  {
+    id: "tokyo",
+    name: "Tokyo Night",
+    description: "Storm-indigo deck with electric sapphire & violet",
+    swatches: ["#131624", "#1f243b", "#7aa2f7"],
+  },
+  {
+    id: "sunset",
+    name: "Solar Flare",
+    description: "Volcanic espresso chassis & sunset coral-gold",
+    swatches: ["#140b0e", "#261318", "#fb7185"],
+  },
+  {
+    id: "cobalt",
+    name: "Cobalt Pro",
+    description: "Mastering navy with electric cobalt highlights",
+    swatches: ["#070d1a", "#111e38", "#3b82f6"],
+  },
+  {
+    id: "forest",
+    name: "Moss & Copper",
+    description: "Deep botanical cedar & brushed warm copper",
+    swatches: ["#0d120e", "#1a241c", "#d97706"],
+  },
+  {
+    id: "catppuccin",
+    name: "Mocha Pastel",
+    description: "Cozy Catppuccin Mocha slate with mauve & peach",
+    swatches: ["#181825", "#262638", "#cba6f7"],
   },
   {
     id: "daylight",
