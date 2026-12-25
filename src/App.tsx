@@ -896,14 +896,9 @@ export default function App() {
         onToggleStreamerMode={handleToggleStreamerMode}
         onToggleDucking={() => void handleToggleDucking()}
         onEnterMiniMode={() => void handleEnterMiniMode()}
-        onOpenAppsAndDevices={() => {
-          void refreshDevicesAndSessions();
-          setRouterTab("apps");
-          setRouterOpen(true);
-        }}
         onOpenSettings={() => {
           void refreshDevicesAndSessions();
-          setRouterTab("appearance");
+          setRouterTab("apps");
           setRouterOpen(true);
         }}
         onApplyPreset={handleApplyPreset}

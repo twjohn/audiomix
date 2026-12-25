@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   AudioLines,
-  Cable,
   Download,
   MoreHorizontal,
   PictureInPicture2,
@@ -29,7 +28,6 @@ interface TopBarProps {
   onToggleStreamerMode: () => void;
   onToggleDucking: () => void;
   onEnterMiniMode: () => void;
-  onOpenAppsAndDevices: () => void;
   onOpenSettings: () => void;
   onApplyPreset: (name: string) => void;
   onSavePreset: (name: string) => void;
@@ -48,7 +46,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleStreamerMode,
   onToggleDucking,
   onEnterMiniMode,
-  onOpenAppsAndDevices,
   onOpenSettings,
   onApplyPreset,
   onSavePreset,
@@ -313,16 +310,8 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           <button
             className="btn small"
-            onClick={onOpenAppsAndDevices}
-            title="Route running apps, configure audio devices & virtual speakers"
-          >
-            <Cable size={12} /> Apps &amp; Devices
-          </button>
-
-          <button
-            className="btn small"
             onClick={onOpenSettings}
-            title="Appearance, 12 Themes, Custom Colors, HUD Shortcut, Boot & Import GG"
+            title="Open AudioMix Control Center (Apps, Devices, Virtual Speakers, HUD, Themes & System)"
           >
             <Settings size={12} /> Settings
           </button>

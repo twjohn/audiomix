@@ -28,10 +28,9 @@ A streamlined, clutter-free studio header keeping everyday mixing controls front
 - **Live Mode Toggles (`Streamer`, `Ducking`):**
   - **Streamer:** Toggles Dual-Mix Streamer Mode (splits every channel and the Master Bus into independent **Personal (`PERS`)** and **Stream (`STRM`)** mixes).
   - **Ducking:** Voice-priority toggle that smoothly attenuates `MEDIA` (and optionally `GAME`) whenever `CHAT` or `MIC` exceeds your configured threshold (pulses amber with live `-XdB` reduction while actively ducking).
-- **Quick Actions (`Mini`, `Apps & Devices`, `Settings`):**
+- **Quick Actions (`Mini`, `Settings`):**
   - **`Mini`:** Switches AudioMix into its compact, per-pixel transparent **Pinned HUD Widget** (`500 × 480` frosted-glass floating mixer with all 5 channels, active app pills, live VU meters, Master Volume, ChatMix, Output Switcher, Master LUFS, `20%–88%` background opacity slider, drag-anywhere header, Unpin to full-screen Game Bar HUD, and 1-click return to the full console).
-  - **`Apps & Devices`:** Opens the unified **AudioMix Control Center** directly to the **App Routing** tab.
-  - **`Settings`:** Opens the unified **AudioMix Control Center** directly to **Appearance** (12 themes + custom colors), **HUD & Ducking**, and **System & Import** (`Boot on Login`, `Import GG`, Full Backup/Restore, `Test Gen`).
+  - **`Settings`:** Opens the unified 6-tab **AudioMix Control Center** (**App Routing**, **Audio Devices**, **Virtual Speakers**, **HUD & Ducking**, **Appearance**, and **System & Import**).
 - **Live Telemetry Pill (`48.0kHz · DSP X.X% · XRUN 0`):**
   - Displays the engine sample rate, percentage of the real-time audio callback deadline consumed by DSP (~2.67 ms budget per 128-sample block at 48 kHz), and `XRUN` (buffer dropout counter). The status dot turns amber if stream health degrades or DSP load exceeds 50%.
 
