@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("PostInstall", "PreUninstall")]
+    [ValidateSet("PreInstall", "PostInstall", "PreUninstall")]
     [string]$Action,
 
     [Parameter(Mandatory = $true)]
@@ -52,6 +52,14 @@ function Get-InteractiveUser {
         return "$($env:USERDOMAIN)\$($env:USERNAME)"
     }
     return $env:USERNAME
+}
+
+if ($Action -eq "PreInstall") {
+    Write-Output "Stopping running AudioMix process and detaching virtual speakers..."
+    Get-Process -Name "audiomix" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+    Detach-AudioMixPorts
+    exit 0
 }
 
 if ($Action -eq "PostInstall") {
