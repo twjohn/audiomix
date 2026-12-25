@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-25
+
 ### Changed
 - **Top Bar Brand Subtitle (`TopBar.tsx`):** Updated the subtitle under `AUDIOMIX` from `Real-Time Rust DSP Console` to `Digital Audio Console`.
 
