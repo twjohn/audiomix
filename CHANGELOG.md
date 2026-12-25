@@ -4,7 +4,10 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-24
+
 ### Added
+- **About & Releases Check (`AppRouterModal.tsx`, `lib.rs`):** Added installed app version display (`v1.0.0`) in the Control Center sidebar footer and an **About AudioMix & Updates** card in **System & Import** with a 1-click GitHub Releases button, synced package/crate/installer versions to `1.0.0`, and pruned unused legacy theme popover CSS from `src/index.css`.
 - **Self-Contained All-in-One Windows Setup Installer (`tauri.conf.json`, `windows/hooks.nsh`, `windows/setup-helper.ps1`, `scripts/build-installer.ps1`, `autostart.rs`, `presets.rs`, `lib.rs`):**
   - Configured a per-machine Tauri v2 NSIS Windows Setup (`AudioMix_0.1.0_x64-setup.exe`) that installs **AudioMix**, bootstraps **Microsoft Edge WebView2 Runtime** if missing, bundles and silently installs the official EV-signed **`usbip-win2` (`USBip-0.9.8.1-x64.exe`)** kernel USB bus driver if not yet installed, registers the elevated **`AudioMixAutostart`** Windows Scheduled Task (zero UAC prompts on boot, removing any duplicate `HKCU\...\Run` entry), and launches the elevated engine immediately.
   - Added first-run automatic activation in `lib.rs` (`!has_saved_session()`) so fresh installations automatically enable all 4 built-in Native Virtual Speakers (`GAME`, `CHAT`, `MEDIA`, `AUX`) mapped to the user's active physical speakers/headset out of the box.

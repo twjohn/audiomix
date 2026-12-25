@@ -468,6 +468,19 @@ export const mixerApi = {
     return invoke<string>("launch_usbip_installer");
   },
 
+  async getAppVersion(): Promise<string> {
+    if (!isTauriRuntime()) return "1.0.0";
+    return invoke<string>("get_app_version");
+  },
+
+  async openReleasesPage(): Promise<void> {
+    if (!isTauriRuntime()) {
+      window.open("https://github.com/twjohn/audiomix/releases", "_blank");
+      return;
+    }
+    return invoke("open_releases_page");
+  },
+
   async getAutostartEnabled(): Promise<boolean> {
     if (!isTauriRuntime()) return false;
     return invoke<boolean>("get_autostart_enabled");

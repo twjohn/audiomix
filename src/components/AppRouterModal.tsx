@@ -65,6 +65,8 @@ interface AppRouterModalProps {
   theme: ThemeId;
   customColors: CustomColorConfig;
   autostartEnabled: boolean;
+  appVersion: string;
+  onOpenReleases: () => void;
   onClose: () => void;
   onRefresh: () => void;
   onAssignApp: (processName: string, channel: ChannelId | null) => void;
@@ -123,6 +125,8 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   theme,
   customColors,
   autostartEnabled,
+  appVersion,
+  onOpenReleases,
   onClose,
   onRefresh,
   onAssignApp,
@@ -427,6 +431,10 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                 <span style={{ color: autostartEnabled ? "#34d399" : "var(--text-muted)" }}>
                   {autostartEnabled ? "Enabled" : "Manual"}
                 </span>
+              </div>
+              <div className="settings-quick-stat">
+                <span>Version</span>
+                <code>v{appVersion}</code>
               </div>
             </div>
           </nav>
@@ -1548,24 +1556,42 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                   </div>
                 </div>
 
-                {/* DSP Test Signal Generator Utility */}
-                <div className="settings-card">
-                  <div className="dsp-module-header">
-                    <div>
-                      <div className="settings-card-label">
-                        <Waves size={13} color="var(--accent-personal)" />
-                        CHANNEL TEST SIGNAL GENERATOR
-                      </div>
-                      <div className="settings-card-hint" style={{ marginTop: 2 }}>
-                        Reveals the <code>Gen:</code> dropdown (440 Hz, Pink Noise, Chord) on channel strip headers to audition EQ, Noise Gate, Compressor &amp; Limiter behavior.
-                      </div>
+                {/* DSP Test Signal Generator + About / Updates */}
+                <div className="device-grid">
+                  <div className="settings-card">
+                    <div className="settings-card-label">
+                      <Waves size={13} color="var(--accent-personal)" />
+                      CHANNEL TEST SIGNAL GENERATOR
                     </div>
-                    <button
-                      className={`btn small ${preset.show_test_gen ? "active" : ""}`}
-                      onClick={onToggleShowTestGen}
-                    >
-                      <Waves size={11} /> Test Gen: {preset.show_test_gen ? "ON" : "OFF"}
-                    </button>
+                    <div className="settings-card-hint">
+                      Reveals the <code>Gen:</code> dropdown (440 Hz, Pink Noise, Chord) on channel strip headers to audition EQ, Gate, Compressor &amp; Limiter.
+                    </div>
+                    <div style={{ marginTop: 4 }}>
+                      <button
+                        className={`btn small ${preset.show_test_gen ? "active" : ""}`}
+                        onClick={onToggleShowTestGen}
+                      >
+                        <Waves size={11} /> Test Gen: {preset.show_test_gen ? "ON" : "OFF"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="settings-card">
+                    <div className="dsp-module-header">
+                      <span className="settings-card-label">
+                        <Settings size={13} color="var(--accent-personal)" />
+                        ABOUT AUDIOMIX
+                      </span>
+                      <span className="status-badge ok">v{appVersion}</span>
+                    </div>
+                    <div className="settings-card-hint">
+                      Lock-free Rust RT DSP engine + Tauri v2 console. Check GitHub Releases for newer Windows installers.
+                    </div>
+                    <div style={{ marginTop: 4 }}>
+                      <button className="btn small" onClick={onOpenReleases}>
+                        <ExternalLink size={11} /> Check GitHub Releases
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

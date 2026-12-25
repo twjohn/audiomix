@@ -1792,6 +1792,31 @@ fn list_sonar_channel_presets(
 }
 
 #[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+fn open_releases_page() -> Result<(), String> {
+    const RELEASES_URL: &str = "https://github.com/twjohn/audiomix/releases";
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", RELEASES_URL])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err(format!("Open {RELEASES_URL} in your browser"))
+    }
+}
+
+#[tauri::command]
 fn get_autostart_enabled() -> bool {
     is_autostart_enabled()
 }
@@ -3231,6 +3256,8 @@ pub fn run() {
             import_steelseries_sonar,
             list_sonar_channel_presets,
             apply_sonar_channel_preset,
+            get_app_version,
+            open_releases_page,
             get_autostart_enabled,
             set_autostart,
         ])

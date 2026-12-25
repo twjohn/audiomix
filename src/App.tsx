@@ -118,6 +118,7 @@ export default function App() {
   const [routerTab, setRouterTab] = useState<SettingsTab>("apps");
   const [sonarImportOpen, setSonarImportOpen] = useState(false);
   const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [appVersion, setAppVersion] = useState("1.0.0");
   const [theme, setTheme] = useState<ThemeId>(() => loadSavedTheme());
   const [customColors, setCustomColors] = useState<CustomColorConfig>(() =>
     loadCustomColors()
@@ -181,14 +182,16 @@ export default function App() {
     let unlistenMaster: (() => void) | null = null;
 
     (async () => {
-      const [initialState, presetList, bootEnabled] = await Promise.all([
+      const [initialState, presetList, bootEnabled, versionStr] = await Promise.all([
         mixerApi.getMixerState(),
         mixerApi.listPresets(),
         mixerApi.getAutostartEnabled(),
+        mixerApi.getAppVersion(),
       ]);
       setPreset(initialState);
       setPresets(presetList);
       setAutostartEnabled(bootEnabled);
+      setAppVersion(versionStr);
       await refreshDevicesAndSessions();
 
       unlistenMeters = await mixerApi.subscribeMeters((frame) => {
@@ -1278,6 +1281,8 @@ export default function App() {
           theme={theme}
           customColors={customColors}
           autostartEnabled={autostartEnabled}
+          appVersion={appVersion}
+          onOpenReleases={() => void mixerApi.openReleasesPage()}
           onClose={() => setRouterOpen(false)}
           onRefresh={() => void refreshDevicesAndSessions()}
           onAssignApp={(p, ch) => void handleAssignApp(p, ch)}
