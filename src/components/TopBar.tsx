@@ -147,7 +147,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
         <div>
           <div className="brand-title">AUDIOMIX</div>
-          <div className="brand-sub">Real-Time Rust DSP Console</div>
+          <div className="brand-sub">Digital Audio Console</div>
         </div>
       </div>
 
