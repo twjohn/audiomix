@@ -12,8 +12,7 @@ A Sonar-style desktop digital audio mixer built with a **lock-free, zero-allocat
 6. [`Import GG` Modal (SteelSeries GG Sonar Importer)](#6-import-gg-modal-steelseries-gg-sonar-importer)
 7. [System Tray, Persistence & Background Engine](#7-system-tray-persistence--background-engine)
 8. [Real-Time Audio Architecture, Glitch-Free Hardening & Low-CPU Design](#8-real-time-audio-architecture-glitch-free-hardening--low-cpu-design)
-9. [Running, Testing & Building](#9-running-testing--building)
-10. [Quick Tips & Controls](#10-quick-tips--controls)
+9. [Quick Tips & Controls](#9-quick-tips--controls)
 
 ---
 
@@ -171,29 +170,7 @@ Organized into a clean **6-tab two-pane Control Center** (press **`Esc`** to clo
 
 ---
 
-## 9. Running, Testing & Building
-
-```powershell
-# Run all 20 automated audio-engine unit tests (biquad EQ, dynamics, enhancers, ASRC bit-exact & cubic THD,
-# UAC1/USB-IP ISO PCM delivery, MMCSS/EcoQoS, FFT & BS.1770-4 LUFS, Discord role split, loopback filter, RT zero-alloc)
-cargo test -p audio-engine --release -- --nocapture
-
-# Launch in development mode
-npm.cmd run tauri dev
-
-# Build standalone release executable (embeds dist into target\release\audiomix.exe)
-npm.cmd run build
-cargo build --release -p audiomix --features custom-protocol
-
-# Build the all-in-one Windows Setup Installer (target\release\bundle\nsis\AudioMix_*_x64-setup.exe)
-# Bundles WebView2 bootstrapper, official EV-signed usbip-win2 driver for all 4 live DSP channels
-# (Game, Chat, Media, Aux), elevated AudioMixAutostart login task, and clean uninstaller.
-.\scripts\build-installer.ps1
-```
-
----
-
-## 10. Quick Tips & Controls
+## 9. Quick Tips & Controls
 
 - **Global Game Bar HUD Shortcut:** Press your configured hotkey (`Ctrl+Alt+M` default, or `F9` / custom in **Apps & Devices**) from any game or app to toggle the translucent overlay; press **`Esc`**, click outside, or press the hotkey again to dismiss, or click **Pin** to float it over your game.
 - **Keyboard Volume Keys:** Your keyboard's **`Vol+` / `Vol-` / `Mute`** keys and volume wheel directly control AudioMix's **Master Bus** across all 4 playback channels (`GAME`, `CHAT`, `MEDIA`, `AUX`).
