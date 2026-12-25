@@ -30,6 +30,9 @@ pub struct AppAudioSession {
     pub pid: u32,
     #[serde(default)]
     pub all_pids: Vec<u32>,
+    /// Friendly names of Windows render endpoints where this session is currently `AudioSessionStateActive`.
+    #[serde(default)]
+    pub active_endpoints: Vec<String>,
     pub process_name: String,
     pub display_name: String,
     pub kind: SessionKind,
@@ -313,6 +316,16 @@ mod imp {
             let Ok(device) = collection.Item(d_idx) else {
                 continue;
             };
+            let device_name = if kind == SessionKind::Playback {
+                device
+                    .OpenPropertyStore(STGM_READ)
+                    .ok()
+                    .and_then(|st| st.GetValue(&PKEY_Device_FriendlyName).ok())
+                    .map(|v| v.to_string())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
             let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
                 continue;
             };
@@ -461,6 +474,11 @@ mod imp {
                 out.push(AppAudioSession {
                     pid,
                     all_pids: vec![pid],
+                    active_endpoints: if is_active && !device_name.is_empty() {
+                        vec![device_name.clone()]
+                    } else {
+                        Vec::new()
+                    },
                     process_name,
                     display_name,
                     kind,
@@ -520,6 +538,15 @@ mod imp {
                 Some(existing) => {
                     if !existing.all_pids.contains(&s.pid) {
                         existing.all_pids.push(s.pid);
+                    }
+                    for ep in s.active_endpoints {
+                        if !existing
+                            .active_endpoints
+                            .iter()
+                            .any(|e| e.eq_ignore_ascii_case(&ep))
+                        {
+                            existing.active_endpoints.push(ep);
+                        }
                     }
                     if s.is_active {
                         existing.is_active = true;

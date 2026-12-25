@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Self-Healing Per-App Virtual Speaker Routing (`wasapi_sessions.rs`, `policy_config.rs`, `lib.rs`):** Tracked each active playback session's actual Windows render endpoint (`active_endpoints`), cleared stale PID endpoint caches on virtual speaker attach/reconnect, routed `eCommunications` alongside `eMultimedia`/`eConsole`, and added live drift detection in `sync_windows_app_endpoints()` so if Windows PnP or an installer upgrade ever lands an app (such as Firefox or YouTube Music) on the wrong virtual speaker (e.g. `AudioMix - Aux` instead of `AudioMix - Media`), AudioMix automatically moves it back onto its assigned channel within seconds.
+
 ## [1.2.3] - 2026-12-25
 
 ### Added

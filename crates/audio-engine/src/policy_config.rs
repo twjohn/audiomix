@@ -449,6 +449,7 @@ mod imp {
             let raw_hstr = std::mem::transmute_copy::<HSTRING, *mut c_void>(&hstring_dev);
             let hr1 = set_fn(factory, pid, eRender, eMultimedia, raw_hstr);
             let hr2 = set_fn(factory, pid, eRender, eConsole, raw_hstr);
+            let _hr3 = set_fn(factory, pid, eRender, eCommunications, raw_hstr);
             drop(hstring_dev);
             com_release(factory);
 

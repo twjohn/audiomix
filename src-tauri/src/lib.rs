@@ -70,6 +70,7 @@ struct MixerRuntime {
     stream_meta: StreamMeta,
     routes: HashMap<String, ChannelId>,
     applied_pid_devices: HashMap<u32, Option<String>>,
+    pid_heal_times: HashMap<u32, Instant>,
     tray_dev_names: Vec<String>,
     tray_preset_names: Vec<String>,
     selected_channel: ChannelId,
@@ -305,14 +306,33 @@ fn list_app_sessions(state: State<'_, AppState>) -> Vec<AppAudioSession> {
     enumerate_and_sync(&routes, Some(&targets))
 }
 
+fn endpoint_name_matches_target(actual_friendly: &str, target_display: &str) -> bool {
+    let a = actual_friendly.trim();
+    let t = target_display.trim();
+    if a.eq_ignore_ascii_case(t) {
+        return true;
+    }
+    // Strip optional duplicate-monitor disambiguation suffix (" #1", " #2", etc.)
+    if let Some((prefix, suffix)) = t.rsplit_once(" #") {
+        if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
+            return a.eq_ignore_ascii_case(prefix.trim());
+        }
+    }
+    false
+}
+
 /// Route Windows audio sessions (per-PID) to their assigned channel's chosen playback device.
-/// Only invokes COM `SetPersistedDefaultAudioEndpoint` when a PID's desired device actually changed.
+/// Verifies live `active_endpoints` on every poll so if Windows PnP / driver re-attach ever drops
+/// a running app onto the wrong virtual speaker (e.g. Firefox landing on Aux instead of Media),
+/// AudioMix automatically self-heals it back onto its assigned channel!
 fn sync_windows_app_endpoints(
     sessions: &[AppAudioSession],
     channel_outputs: &[Option<String>; NUM_CHANNELS],
     cache: &mut HashMap<u32, Option<String>>,
+    heal_times: &mut HashMap<u32, Instant>,
     force_all_assigned: bool,
 ) {
+    let now = Instant::now();
     for s in sessions {
         if s.kind != SessionKind::Playback {
             continue;
@@ -321,15 +341,35 @@ fn sync_windows_app_endpoints(
             continue;
         };
         let target_dev = &channel_outputs[ch.index()];
+        // Detect real-world drift: active playback session is currently playing on an endpoint
+        // that does NOT match its assigned channel's target endpoint.
+        let drifted = target_dev
+            .as_deref()
+            .map(|tgt| {
+                !s.active_endpoints.is_empty()
+                    && s.active_endpoints
+                        .iter()
+                        .any(|ep| !endpoint_name_matches_target(ep, tgt))
+            })
+            .unwrap_or(false);
+
         for &pid in &s.all_pids {
             if pid == 0 {
                 continue;
             }
-            let needs_update =
-                force_all_assigned || cache.get(&pid).map(|prev| prev != target_dev).unwrap_or(true);
+            let cache_miss = cache.get(&pid).map(|prev| prev != target_dev).unwrap_or(true);
+            let heal_due = drifted
+                && heal_times
+                    .get(&pid)
+                    .map(|t| now.duration_since(*t) >= Duration::from_secs(3))
+                    .unwrap_or(true);
+            let needs_update = force_all_assigned || cache_miss || heal_due;
             if needs_update {
                 if set_process_render_device(pid, target_dev.as_deref()).is_ok() {
                     cache.insert(pid, target_dev.clone());
+                    if drifted {
+                        heal_times.insert(pid, now);
+                    }
                 }
             }
         }
@@ -788,7 +828,14 @@ fn set_channel_output_device(
     let sessions = enumerate_and_sync(&routes, Some(&targets));
     {
         let mut rt = state.runtime.lock().unwrap();
-        sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+        let rt_ref = &mut *rt;
+        sync_windows_app_endpoints(
+            &sessions,
+            &ch_outputs,
+            &mut rt_ref.applied_pid_devices,
+            &mut rt_ref.pid_heal_times,
+            true,
+        );
     }
 
     state.rebuild_audio();
@@ -839,7 +886,14 @@ fn set_link_output_devices(
         }
         let sessions = enumerate_and_sync(&routes, Some(&targets));
         let mut rt = state.runtime.lock().unwrap();
-        sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+        let rt_ref = &mut *rt;
+        sync_windows_app_endpoints(
+            &sessions,
+            &ch_outputs,
+            &mut rt_ref.applied_pid_devices,
+            &mut rt_ref.pid_heal_times,
+            true,
+        );
     }
 
     if needs_rebuild {
@@ -904,7 +958,14 @@ fn set_output_device(
         }
         let sessions = enumerate_and_sync(&routes, Some(&targets));
         let mut rt = state.runtime.lock().unwrap();
-        sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+        let rt_ref = &mut *rt;
+        sync_windows_app_endpoints(
+            &sessions,
+            &ch_outputs,
+            &mut rt_ref.applied_pid_devices,
+            &mut rt_ref.pid_heal_times,
+            true,
+        );
     }
 
     state.rebuild_audio();
@@ -1142,7 +1203,15 @@ fn set_native_virtual_speakers(
         let sessions = enumerate_and_sync(&routes, Some(&targets));
         {
             let mut rt = state.runtime.lock().unwrap();
-            sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+            rt.applied_pid_devices.clear();
+            let rt_ref = &mut *rt;
+            sync_windows_app_endpoints(
+                &sessions,
+                &ch_outputs,
+                &mut rt_ref.applied_pid_devices,
+                &mut rt_ref.pid_heal_times,
+                true,
+            );
         }
         let _ = app.emit("mixer://devices-changed", ());
         refresh_tray_ui(&app, None);
@@ -1185,7 +1254,15 @@ fn set_native_virtual_speakers(
         let sessions = enumerate_and_sync(&routes, Some(&targets));
         {
             let mut rt = state.runtime.lock().unwrap();
-            sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+            rt.applied_pid_devices.clear();
+            let rt_ref = &mut *rt;
+            sync_windows_app_endpoints(
+                &sessions,
+                &ch_outputs,
+                &mut rt_ref.applied_pid_devices,
+                &mut rt_ref.pid_heal_times,
+                true,
+            );
         }
         state.rebuild_audio();
         let _ = app.emit("mixer://devices-changed", ());
@@ -1288,7 +1365,15 @@ fn set_virtual_dsp_mode(
         let sessions = enumerate_and_sync(&routes, Some(&targets));
         {
             let mut rt = state.runtime.lock().unwrap();
-            sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+            rt.applied_pid_devices.clear();
+            let rt_ref = &mut *rt;
+            sync_windows_app_endpoints(
+                &sessions,
+                &ch_outputs,
+                &mut rt_ref.applied_pid_devices,
+                &mut rt_ref.pid_heal_times,
+                true,
+            );
         }
         state.rebuild_audio();
         let _ = app.emit("mixer://devices-changed", ());
@@ -1337,7 +1422,15 @@ fn set_virtual_dsp_mode(
         let sessions = enumerate_and_sync(&routes, Some(&targets));
         {
             let mut rt = state.runtime.lock().unwrap();
-            sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+            rt.applied_pid_devices.clear();
+            let rt_ref = &mut *rt;
+            sync_windows_app_endpoints(
+                &sessions,
+                &ch_outputs,
+                &mut rt_ref.applied_pid_devices,
+                &mut rt_ref.pid_heal_times,
+                true,
+            );
         }
         state.rebuild_audio();
         let _ = app.emit("mixer://devices-changed", ());
@@ -1647,7 +1740,14 @@ fn switch_personal_output_device(
     let sessions = enumerate_and_sync(&routes, Some(&targets));
     {
         let mut rt = state.runtime.lock().unwrap();
-        sync_windows_app_endpoints(&sessions, &ch_outputs, &mut rt.applied_pid_devices, true);
+        let rt_ref = &mut *rt;
+        sync_windows_app_endpoints(
+            &sessions,
+            &ch_outputs,
+            &mut rt_ref.applied_pid_devices,
+            &mut rt_ref.pid_heal_times,
+            true,
+        );
     }
     state.rebuild_audio();
     let _ = app.emit("mixer://devices-changed", ());
@@ -3025,10 +3125,12 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 let sessions = enumerate_and_sync(&routes, Some(&targets));
                 {
                     let mut rt = state.runtime.lock().unwrap();
+                    let rt_ref = &mut *rt;
                     sync_windows_app_endpoints(
                         &sessions,
                         &ch_outputs,
-                        &mut rt.applied_pid_devices,
+                        &mut rt_ref.applied_pid_devices,
+                        &mut rt_ref.pid_heal_times,
                         false,
                     );
                 }
@@ -3167,10 +3269,13 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                     let sessions = enumerate_and_sync(&routes, Some(&targets));
                     let mut rt = state.runtime.lock().unwrap();
                     rt.master_sync_dirty = true;
+                    rt.applied_pid_devices.clear();
+                    let rt_ref = &mut *rt;
                     sync_windows_app_endpoints(
                         &sessions,
                         &ch_outputs,
-                        &mut rt.applied_pid_devices,
+                        &mut rt_ref.applied_pid_devices,
+                        &mut rt_ref.pid_heal_times,
                         true,
                     );
                 }
@@ -3483,6 +3588,7 @@ pub fn run() {
         stream_meta,
         routes,
         applied_pid_devices: HashMap::new(),
+        pid_heal_times: HashMap::new(),
         tray_dev_names: Vec::new(),
         tray_preset_names: Vec::new(),
         selected_channel: ChannelId::Game,
@@ -3642,10 +3748,12 @@ pub fn run() {
                                 let sessions = enumerate_and_sync(&routes, Some(&targets));
                                 {
                                     let mut rt = state.runtime.lock().unwrap();
+                                    let rt_ref = &mut *rt;
                                     sync_windows_app_endpoints(
                                         &sessions,
                                         &ch_outputs,
-                                        &mut rt.applied_pid_devices,
+                                        &mut rt_ref.applied_pid_devices,
+                                        &mut rt_ref.pid_heal_times,
                                         true,
                                     );
                                 }
@@ -3777,10 +3885,13 @@ pub fn run() {
                             let sessions = enumerate_and_sync(&routes, Some(&targets));
                             {
                                 let mut rt = state.runtime.lock().unwrap();
+                                rt.applied_pid_devices.clear();
+                                let rt_ref = &mut *rt;
                                 sync_windows_app_endpoints(
                                     &sessions,
                                     &ch_outputs,
-                                    &mut rt.applied_pid_devices,
+                                    &mut rt_ref.applied_pid_devices,
+                                    &mut rt_ref.pid_heal_times,
                                     true,
                                 );
                             }
