@@ -468,6 +468,11 @@ export const mixerApi = {
     return invoke<string>("launch_usbip_installer");
   },
 
+  async pickJsonFile(title: string): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>("pick_json_file", { title });
+  },
+
   async saveExportFile(
     fileStem: string,
     extension: string,

@@ -48,6 +48,7 @@ import {
   THEMES,
   ThemeId,
 } from "../themes";
+import { isTauriRuntime, mixerApi } from "../utils/tauriBridge";
 
 export type SettingsTab =
   | "apps"
@@ -1541,7 +1542,17 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                       </button>
                       <button
                         className="btn small active"
-                        onClick={() => backupInputRef.current?.click()}
+                        onClick={() => {
+                          if (isTauriRuntime()) {
+                            void mixerApi
+                              .pickJsonFile("Restore AudioMix Full Backup (.json)")
+                              .then((json) => {
+                                if (json) onImportFullBackup(json);
+                              });
+                          } else {
+                            backupInputRef.current?.click();
+                          }
+                        }}
                       >
                         <Upload size={11} /> Restore Backup
                       </button>

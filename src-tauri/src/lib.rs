@@ -1792,6 +1792,82 @@ fn list_sonar_channel_presets(
 }
 
 #[tauri::command]
+async fn pick_json_file(app: AppHandle, title: String) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    let owner_hwnd: isize = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+    #[cfg(not(windows))]
+    let _ = app;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            use std::ffi::OsStr;
+            use std::os::windows::ffi::OsStrExt;
+            use windows::core::{PCWSTR, PWSTR};
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::Controls::Dialogs::{
+                GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+                OFN_PATHMUSTEXIST, OPENFILENAMEW,
+            };
+
+            let to_wide = |s: &str| -> Vec<u16> {
+                OsStr::new(s).encode_wide().chain(Some(0)).collect()
+            };
+
+            // Double-null-terminated Win32 filter string
+            let filter_str = "AudioMix JSON (*.json)\0*.json\0All Files (*.*)\0*.*\0\0";
+            let filter_w: Vec<u16> = filter_str.encode_utf16().collect();
+            let title_w = to_wide(&title);
+            let init_dir_w = dirs::download_dir()
+                .map(|p| to_wide(&p.to_string_lossy()))
+                .unwrap_or_else(|| vec![0]);
+            let mut file_buf = vec![0u16; 4096];
+
+            let mut ofn = OPENFILENAMEW {
+                lStructSize: core::mem::size_of::<OPENFILENAMEW>() as u32,
+                hwndOwner: HWND(owner_hwnd as *mut core::ffi::c_void),
+                lpstrFilter: PCWSTR(filter_w.as_ptr()),
+                nFilterIndex: 1,
+                lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+                nMaxFile: file_buf.len() as u32,
+                lpstrInitialDir: if init_dir_w.len() > 1 {
+                    PCWSTR(init_dir_w.as_ptr())
+                } else {
+                    PCWSTR::null()
+                },
+                lpstrTitle: PCWSTR(title_w.as_ptr()),
+                Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+                ..Default::default()
+            };
+
+            let ok = unsafe { GetOpenFileNameW(&mut ofn).as_bool() };
+            if !ok {
+                return Ok(None);
+            }
+            let end = file_buf.iter().position(|&c| c == 0).unwrap_or(0);
+            if end == 0 {
+                return Ok(None);
+            }
+            let chosen = String::from_utf16_lossy(&file_buf[..end]);
+            let content = std::fs::read_to_string(&chosen)
+                .map_err(|e| format!("Failed to read '{chosen}': {e}"))?;
+            Ok(Some(content))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = title;
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|e| format!("File dialog task failed: {e}"))?
+}
+
+#[tauri::command]
 fn save_export_file(
     file_stem: String,
     extension: String,
@@ -3320,6 +3396,7 @@ pub fn run() {
             apply_sonar_channel_preset,
             get_app_version,
             open_releases_page,
+            pick_json_file,
             save_export_file,
             reveal_in_explorer,
             get_autostart_enabled,

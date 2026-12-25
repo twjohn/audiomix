@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Native Win32 File Open Dialog for Import Preset & Restore Backup (`lib.rs`, `TopBar.tsx`, `AppRouterModal.tsx`):** Replaced WebView2's `<input type="file">` picker (which can fail silently under elevated Administrator WebView2) with a native Win32 `GetOpenFileNameW` dialog (`pick_json_file`) anchored directly to the AudioMix window and defaulting to your `Downloads` folder.
+
 ### Added
 - **Export Confirmation Popup with "Show in File Explorer" (`lib.rs`, `tauriBridge.ts`, `App.tsx`, `index.css`):** Exporting a preset (`.audiomix.json`) or full backup (`audiomix-backup-YYYY-MM-DD.json`) now writes directly to your Windows `Downloads` folder (auto-numbering if a file with that name exists) and displays a confirmation toast with a 1-click **Show in File Explorer** button (`explorer.exe /select,"<path>"`) that highlights the exact exported file.
 

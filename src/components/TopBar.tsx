@@ -17,6 +17,7 @@ import {
   MeterFrame,
   PresetSummary,
 } from "../types/mixer";
+import { isTauriRuntime, mixerApi } from "../utils/tauriBridge";
 
 interface TopBarProps {
   presetName: string;
@@ -232,7 +233,15 @@ export const TopBar: React.FC<TopBarProps> = ({
                       className="topbar-dropdown-item"
                       onClick={() => {
                         setPresetMenuOpen(false);
-                        fileInputRef.current?.click();
+                        if (isTauriRuntime()) {
+                          void mixerApi
+                            .pickJsonFile("Import AudioMix Preset (.json)")
+                            .then((json) => {
+                              if (json) onImportJson(json);
+                            });
+                        } else {
+                          fileInputRef.current?.click();
+                        }
                       }}
                     >
                       <Upload size={12} /> Import Preset (.json)
