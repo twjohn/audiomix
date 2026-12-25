@@ -1934,14 +1934,14 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
 
                 {/* Version & Updates Hero Card */}
                 <div className="settings-card">
-                  <div className="dsp-module-header" style={{ flexWrap: "wrap", gap: 8 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <div className="settings-header-icon" style={{ width: 28, height: 28 }}>
-                        <Sliders size={14} color="#ffffff" />
+                  <div className="about-hero-row">
+                    <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
+                      <div className="settings-header-icon" style={{ width: 30, height: 30 }}>
+                        <Sliders size={15} color="#ffffff" />
                       </div>
-                      <div>
+                      <div style={{ minWidth: 0 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                          <span style={{ fontWeight: 700, fontSize: 13, color: "var(--text-primary)" }}>
+                          <span style={{ fontWeight: 700, fontSize: 13.5, color: "var(--text-primary)" }}>
                             AudioMix
                           </span>
                           <span className="status-badge ok">v{appVersion}</span>
@@ -1952,9 +1952,9 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                       </div>
                     </div>
 
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    <div className="about-hero-actions">
                       <button
-                        className="btn small active"
+                        className="btn small active update-check-btn"
                         onClick={() => void handleCheckForUpdates()}
                         disabled={checkingUpdate || downloadingUpdate}
                       >
@@ -1965,49 +1965,59 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                         )}
                         {checkingUpdate ? "Checking..." : "Check for Updates"}
                       </button>
-                      {updateInfo?.status === "update_available" &&
-                        updateInfo.download_url && (
-                          <button
-                            className="btn small"
-                            style={{
-                              borderColor: "rgba(52, 211, 153, 0.55)",
-                              color: "#34d399",
-                            }}
-                            onClick={() => void handleDownloadAndInstallUpdate()}
-                            disabled={downloadingUpdate}
-                          >
-                            {downloadingUpdate ? (
-                              <Loader2 size={11} className="spin-icon" />
-                            ) : (
-                              <Download size={11} />
-                            )}
-                            {downloadingUpdate
-                              ? "Downloading..."
-                              : `Install v${updateInfo.latest_version}`}
-                          </button>
-                        )}
-                      <button className="btn small" onClick={onOpenReleases}>
+                      <button
+                        className="btn small"
+                        onClick={onOpenReleases}
+                        style={{ flexShrink: 0 }}
+                      >
                         <ExternalLink size={11} /> GitHub Releases
                       </button>
                     </div>
                   </div>
 
-                  {updateInfo && (
-                    <div
-                      className={`update-status-box ${
-                        updateInfo.status === "update_available"
-                          ? "available"
-                          : updateInfo.status === "up_to_date"
-                            ? "ok"
-                            : "info"
-                      }`}
-                    >
-                      <span>{updateInfo.message}</span>
-                    </div>
-                  )}
-                  {updateError && (
-                    <div className="update-status-box error">{updateError}</div>
-                  )}
+                  {/* Fixed-height status bar so checking/results/Install button never shift layout */}
+                  <div
+                    className={`update-status-box ${
+                      updateError
+                        ? "error"
+                        : checkingUpdate
+                          ? "info"
+                          : updateInfo?.status === "update_available"
+                            ? "available"
+                            : updateInfo?.status === "up_to_date"
+                              ? "ok"
+                              : "idle"
+                    }`}
+                  >
+                    <span className="update-status-text">
+                      {updateError
+                        ? updateError
+                        : checkingUpdate
+                          ? "Checking GitHub Releases for updates..."
+                          : updateInfo
+                            ? updateInfo.message
+                            : "Click Check for Updates to check GitHub Releases."}
+                    </span>
+                    {!updateError &&
+                      !checkingUpdate &&
+                      updateInfo?.status === "update_available" &&
+                      updateInfo.download_url && (
+                        <button
+                          className="btn small update-install-btn"
+                          onClick={() => void handleDownloadAndInstallUpdate()}
+                          disabled={downloadingUpdate}
+                        >
+                          {downloadingUpdate ? (
+                            <Loader2 size={11} className="spin-icon" />
+                          ) : (
+                            <Download size={11} />
+                          )}
+                          {downloadingUpdate
+                            ? "Downloading..."
+                            : `Install v${updateInfo.latest_version}`}
+                        </button>
+                      )}
+                  </div>
                 </div>
 
                 {/* Interactive FAQ Accordion */}

@@ -3936,14 +3936,59 @@ html[data-overlay="true"] #root {
   font-family: "Consolas", monospace;
 }
 
+.about-hero-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.about-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.update-check-btn {
+  width: 136px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.update-install-btn {
+  width: 124px;
+  justify-content: center;
+  flex-shrink: 0;
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #34d399;
+}
+
 .update-status-box {
-  padding: 6px 9px;
+  height: 36px;
+  padding: 0 10px;
   border-radius: 6px;
   font-size: 10.5px;
-  line-height: 1.35;
+  line-height: 1.3;
   border: 1px solid var(--border-subtle);
   background: var(--bg-well);
   color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.update-status-box.idle {
+  color: var(--text-muted);
+}
+
+.update-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .update-status-box.ok {
