@@ -39,7 +39,7 @@ import { ChannelStrip } from "./components/ChannelStrip";
 import { MeterCanvas } from "./components/MeterCanvas";
 import { ChatMixControl } from "./components/ChatMixControl";
 import { DspPanel } from "./components/DspPanel";
-import { AppRouterModal } from "./components/AppRouterModal";
+import { AppRouterModal, SettingsTab } from "./components/AppRouterModal";
 import { SonarImportModal } from "./components/SonarImportModal";
 import { AppDropZone, DropTargetId } from "./components/AppDropZone";
 import { MiniConsole } from "./components/MiniConsole";
@@ -115,6 +115,7 @@ export default function App() {
   });
   const [selectedChannel, setSelectedChannel] = useState<ChannelId>("game");
   const [routerOpen, setRouterOpen] = useState(false);
+  const [routerTab, setRouterTab] = useState<SettingsTab>("apps");
   const [sonarImportOpen, setSonarImportOpen] = useState(false);
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [theme, setTheme] = useState<ThemeId>(() => loadSavedTheme());
@@ -890,22 +891,21 @@ export default function App() {
         presets={presets}
         streamerMode={preset.streamer_mode}
         duckingEnabled={preset.ducking?.enabled ?? false}
-        autostartEnabled={autostartEnabled}
-        theme={theme}
-        customColors={customColors}
         devices={devices}
         meterRef={meterRef}
         onToggleStreamerMode={handleToggleStreamerMode}
         onToggleDucking={() => void handleToggleDucking()}
-        onToggleAutostart={() => void handleToggleAutostart()}
         onEnterMiniMode={() => void handleEnterMiniMode()}
-        onChangeTheme={handleChangeTheme}
-        onChangeCustomColors={handleChangeCustomColors}
-        onOpenRouter={() => {
+        onOpenAppsAndDevices={() => {
           void refreshDevicesAndSessions();
+          setRouterTab("apps");
           setRouterOpen(true);
         }}
-        onOpenSonarImport={() => setSonarImportOpen(true)}
+        onOpenSettings={() => {
+          void refreshDevicesAndSessions();
+          setRouterTab("appearance");
+          setRouterOpen(true);
+        }}
         onApplyPreset={handleApplyPreset}
         onSavePreset={handleSavePreset}
         onDeletePreset={handleDeletePreset}
@@ -1259,6 +1259,7 @@ export default function App() {
           spectrumRef={spectrumRef}
           onOpenRouter={() => {
             void refreshDevicesAndSessions();
+            setRouterTab("virtual");
             setRouterOpen(true);
           }}
           onInputGainChange={handleInputGain}
@@ -1275,9 +1276,13 @@ export default function App() {
 
       {routerOpen && (
         <AppRouterModal
+          initialTab={routerTab}
           preset={preset}
           devices={devices}
           sessions={sessions}
+          theme={theme}
+          customColors={customColors}
+          autostartEnabled={autostartEnabled}
           onClose={() => setRouterOpen(false)}
           onRefresh={() => void refreshDevicesAndSessions()}
           onAssignApp={(p, ch) => void handleAssignApp(p, ch)}
@@ -1299,6 +1304,10 @@ export default function App() {
           onSetOverlayHotkey={(hk) => void handleSetOverlayHotkey(hk)}
           onOpenUsbipDownload={() => void handleOpenUsbipDownload()}
           onLaunchUsbipInstaller={() => void handleLaunchUsbipInstaller()}
+          onChangeTheme={handleChangeTheme}
+          onChangeCustomColors={handleChangeCustomColors}
+          onToggleAutostart={() => void handleToggleAutostart()}
+          onOpenSonarImport={() => setSonarImportOpen(true)}
           onExportFullBackup={() => void handleExportFullBackup()}
           onImportFullBackup={(json) => void handleImportFullBackup(json)}
         />

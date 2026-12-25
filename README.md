@@ -19,19 +19,19 @@ A Sonar-style desktop digital audio mixer built with a **lock-free, zero-allocat
 
 ## 1. Top Control Bar
 
-- **Preset Selector & Management (`Save`, Delete, Export, Import):**
+A streamlined, clutter-free studio header keeping everyday mixing controls front-and-center while moving setup and customization into the unified **AudioMix Control Center**:
+
+- **Preset Switcher (`Prof 1 ▾`, `Save`, `⋯` Menu):**
   - Switch between built-in factory presets (`Studio Default`, `FPS Footsteps`, `Broadcast Voice`, `Late Night Mode`) and custom user presets saved in `%APPDATA%\AudioMix\presets\` (`_last_session.json` is automatically excluded from user preset listings).
   - Applying or importing a preset updates channel DSP, faders, and mutes while **preserving your custom app routes, selected audio devices, Native Virtual Speakers setup, Auto-Ducking rules, HUD shortcut, hidden apps, and preferences**.
-  - **Export (`↓`)** and **Import (`↑`)** save/load portable versioned `.audiomix.json` preset files.
-- **Streamer Mode (`ON / OFF`):**
-  - **OFF (Standard):** Single `MIX` fader per channel feeding your Personal Mix output.
-  - **ON (Dual-Mix):** Splits every channel and the Master Bus into two independent mixes — **Personal (`PERS`)** for your headphones/speakers and **Stream (`STRM`)** for OBS or a virtual capture cable — each with its own fader and mute toggle (`P-MUTE` / `S-MUTE`).
-- **Auto-Ducking (`Ducking: ON / OFF`):** Voice-priority toggle that smoothly attenuates `MEDIA` (and optionally `GAME`) whenever `CHAT` or `MIC` exceeds your configured threshold, then fades back up smoothly after the release tail (pulses amber with live dB reduction while actively ducking; configure triggers, targets, threshold, depth, Ping Filter duration, and release inside **Apps & Devices**).
-- **Import GG:** Opens the read-only SteelSeries GG (Sonar) importer & preset library browser (see [§6](#6-import-gg-modal-steelseries-gg-sonar-importer)).
-- **Boot (`ON / OFF`):** Manages Windows login autostart with `--minimized` so AudioMix launches silently in the system tray on boot. Automatically detects and controls the elevated **`AudioMixAutostart`** Windows Scheduled Task when registered (keeping `HKCU\...\Run` clean so AudioMix never double-launches), or falls back to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` otherwise.
-- **Apps & Devices:** Opens the Native Virtual Speakers setup, HUD global shortcut picker, WASAPI device routing, running app sessions, hidden apps, Auto-Ducking rules, Full Settings Backup/Restore, and `Test Gen` toggle modal (see [§5](#5-apps--devices-modal)).
-- **Mini / Game Bar HUD (`Mini`):** Switches AudioMix into its compact, per-pixel transparent **Pinned HUD Widget** (`500 × 480` frosted-glass floating mixer with all 5 channels, active app pills, live VU meters, Master Volume, ChatMix, Output Switcher, Master LUFS, `20%–88%` background opacity slider, drag-anywhere header, Unpin to full-screen Game Bar HUD, and 1-click return to the full console).
-- **Console Theme & Custom Color Picker (Palette Icon):** Switch live between **12 hardware-inspired themes** — **Midnight Studio**, **Pitch Black OLED**, **Synthwave Neon**, **Vintage Analog**, **Broadcast Emerald**, **Crimson Tactical**, **Arctic Nord**, **Velvet Dracula**, **Sakura Dusk**, **Abyssal Deep**, **Matte Titanium**, and **Studio Light** — plus customize your **UI Accent** and individual **per-channel colors** (`GAME`, `CHAT`, `MEDIA`, `AUX`, `MIC`) with live repainting across strips, VU meters, EQ curves, and the RTA spectrum.
+  - Click **`⋯`** beside `Save` to **Export Preset (`.json`)**, **Import Preset (`.json`)**, or **Delete** the active custom preset.
+- **Live Mode Toggles (`Streamer`, `Ducking`):**
+  - **Streamer:** Toggles Dual-Mix Streamer Mode (splits every channel and the Master Bus into independent **Personal (`PERS`)** and **Stream (`STRM`)** mixes).
+  - **Ducking:** Voice-priority toggle that smoothly attenuates `MEDIA` (and optionally `GAME`) whenever `CHAT` or `MIC` exceeds your configured threshold (pulses amber with live `-XdB` reduction while actively ducking).
+- **Quick Actions (`Mini`, `Apps & Devices`, `Settings`):**
+  - **`Mini`:** Switches AudioMix into its compact, per-pixel transparent **Pinned HUD Widget** (`500 × 480` frosted-glass floating mixer with all 5 channels, active app pills, live VU meters, Master Volume, ChatMix, Output Switcher, Master LUFS, `20%–88%` background opacity slider, drag-anywhere header, Unpin to full-screen Game Bar HUD, and 1-click return to the full console).
+  - **`Apps & Devices`:** Opens the unified **AudioMix Control Center** directly to the **App Routing** tab.
+  - **`Settings`:** Opens the unified **AudioMix Control Center** directly to **Appearance** (12 themes + custom colors), **HUD & Ducking**, and **System & Import** (`Boot on Login`, `Import GG`, Full Backup/Restore, `Test Gen`).
 - **Live Telemetry Pill (`48.0kHz · DSP X.X% · XRUN 0`):**
   - Displays the engine sample rate, percentage of the real-time audio callback deadline consumed by DSP (~2.67 ms budget per 128-sample block at 48 kHz), and `XRUN` (buffer dropout counter). The status dot turns amber if stream health degrades or DSP load exceeds 50%.
 
@@ -118,24 +118,18 @@ Each channel processes audio in a fixed, deterministic order:
 
 ---
 
-## 5. `Apps & Devices` Modal
+## 5. `Apps & Devices` Modal (AudioMix Control Center)
 
-- **Xbox Game Bar-Style Transparent HUD Overlay (Global Windows Hotkey):** Press your global shortcut (`Ctrl + Alt + M` default; customizable live to `F9`, `Win+Alt+A`, `Alt+Shift+M`, `Ctrl+Shift+A`, `Ctrl+Alt+A`, or `Disabled` with automatic rollback if a chosen shortcut is already reserved by Windows/another app) from any app or borderless fullscreen game — even while AudioMix is hidden in the system tray — to summon a **true per-pixel transparent Game Bar HUD** on your active monitor (subtle dimmed scrim, floating Top-Center Command Pill, and frosted-glass Audio Mixer Widget with a live **`20%–88%` Background Opacity Slider** that keeps all channel names, app pills, faders, VU meters, and Mute/Solo buttons 100% crisp and opaque). Click anywhere on the game outside the widgets, hit **`Esc`**, or press the shortcut again to vanish straight back to your game — or click **`Pin`** to dock just the compact translucent Audio Mixer Widget floating over your game while you play.
-- **AudioMix Native Virtual Speakers (Built-In 4-Channel Live DSP — Zero 3rd-Party Apps):** Spawns 4 **playback-only** virtual USB speakers directly inside AudioMix (`AudioMix - Game`, `AudioMix - Chat`, `AudioMix - Media`, `AudioMix - Aux`) over a pure-Rust USB/IP v0x0111 + UAC1 server using Microsoft's built-in `usbaudio.sys` and the official EV-signed `usbip-win2` kernel bus driver:
-  - **Zero Fake Microphones:** Playback-only Isochronous OUT endpoints mean Windows can never hijack your physical microphone.
-  - **Direct-to-DSP Ultra-Low Latency (~10 ms):** Incoming 48 kHz stereo PCM feeds directly into lock-free SPSC ring buffers (`AdaptiveInputConsumer` → `MixerGraph`), giving all 4 channels independent live 10-band EQ, Bass Boost, Stereo Width, Compressor, Limiter, post-DSP VU metering, and live post-EQ RTA spectrum.
-  - **Guided 1-Time Setup & Zero-UAC Boot:** Automatically detects `usbip-win2` driver presence, any `USBip-*.exe` installer already in `Downloads`, and whether AudioMix is running as Administrator — walking new users through a 3-step setup with 1-click **Download usbip-win2 (GitHub Releases)** / **Run Downloaded Installer** buttons, live 4-channel status indicators, automatic physical speaker restoration + clean detach on quit, and a dynamic **Copy Boot Task** command using AudioMix's actual install path for silent elevated startup at login.
-- **External Virtual Cable Fallback (VB-Cable / VoiceMeeter):** If external virtual audio cable pairs are detected, AudioMix also supports 1-click wiring for single-cable or multi-cable setups.
-- **Test Gen (`ON / OFF`):** Shows or hides the per-channel `Gen:` test-signal dropdown on mixer strip headers.
-- **Master Output Devices:** Select your **Personal Mix Output** and optional **Stream Mix Output** (e.g., OBS / Virtual Cable) in WASAPI Shared Mode.
-- **Playback Channel Output Devices (`GAME` / `CHAT` / `MEDIA` / `AUX`) + `Linked All`:** Manage per-channel output targets from one view.
-- **Channel Input Endpoints (Adaptive ASRC):**
-  - **`MIC`:** Choose your physical microphone for live DSP, monitoring, and hardware mute sync.
-  - **`GAME` / `CHAT` / `MEDIA` / `AUX`:** Leave on **`None / App Mix`** for normal Windows app mixing. Assign a virtual audio cable (e.g., VB-Cable) or physical Line-In / capture card here if you want AudioMix's real-time Rust DSP engine to process external audio streams with automatic sample-rate conversion (**Adaptive ASRC**).
-- **Running Windows Audio Apps (`IAudioSessionManager2`):** Lists active playback and capture sessions with live volume/peak stats, one-click channel assignment buttons, and an **Eye** toggle to hide/unhide background apps.
-- **Hidden Apps:** Displays chips for any hidden processes so you can restore them to `Apps to be routed` in one click.
-- **Auto-Ducking (Voice Priority) Rules:** Enable/disable Auto-Ducking, choose triggers (`CHAT`, `MIC`) and duck targets (`MEDIA`, `GAME`), and tune Voice Threshold, Duck Amount (`-24` to `-3 dB`), **Ping Filter (`0–500 ms` minimum sustained duration)**, and Hold/Release time.
-- **Full Settings Backup & Restore:** 1-click **Export Full Backup** / **Restore Backup** bundling your active mixer session, all saved user presets, app routes, hidden apps, auto-ducking rules, HUD shortcut, console theme, and custom colors into a single portable `.json` file (restoring automatically re-registers your HUD shortcut and syncs Windows Master volume live).
+Organized into a clean **6-tab two-pane Control Center** (press **`Esc`** to close) with live status badges:
+
+- **Tab 1 — `App Routing`:** Searchable list of running Windows audio apps (`IAudioSessionManager2`) with channel filter pills (`All`, `Unrouted`, `GAME`, `CHAT`, `MEDIA`, `AUX`, `MIC`, `Hidden`), live mini horizontal signal level bars, segmented channel route buttons, and a Hidden Apps restore strip.
+- **Tab 2 — `Audio Devices`:** Hero cards for **Personal Mix Output**, optional **Stream Mix Output (OBS / Capture)**, **Playback Channel Outputs** (`Linked All` toggle — expands 4 independent channel overrides only when unlinked), **Microphone Input**, and a collapsible **Advanced External Channel Inputs** drawer (`Adaptive ASRC`).
+- **Tab 3 — `Virtual Speakers` (AudioMix Native Virtual Speakers — Built-In 4-Channel Live DSP):** Spawns 4 **playback-only** virtual USB speakers directly inside AudioMix (`AudioMix - Game`, `AudioMix - Chat`, `AudioMix - Media`, `AudioMix - Aux`) over a pure-Rust USB/IP v0x0111 + UAC1 server using Microsoft's built-in `usbaudio.sys` and the official EV-signed `usbip-win2` kernel bus driver — displayed as 4 live channel status tiles with driver/admin readiness badges, 3-step onboarding (if needed), 1-click **Enable / Disable**, **Copy Boot Task**, and optional **External Virtual Cable Fallback**.
+- **Tab 4 — `HUD & Ducking`:**
+  - **Game Bar HUD Global Shortcut Keycap Grid:** Pick or disable your global Windows hotkey (`Ctrl+Alt+M`, `F9`, `Win+Alt+A`, `Alt+Shift+M`, `Ctrl+Shift+A`, `Ctrl+Alt+A`, `Disabled`, with automatic rollback if a shortcut is already reserved) to summon the per-pixel transparent Xbox Game Bar-style HUD overlay from any app or borderless game.
+  - **Auto-Ducking (Voice Priority):** Toggle chips for voice triggers (`CHAT`, `MIC`) and duck targets (`MEDIA`, `GAME`) plus 2×2 sliders for **Voice Threshold**, **Duck Reduction (`-24` to `-3 dB`)**, **Ping Filter (`0–500 ms`)**, and **Hold / Release Tail**.
+- **Tab 5 — `Appearance`:** 3-column visual swatch grid for all **12 curated console themes** (**Midnight Studio**, **Pitch Black OLED**, **Synthwave Neon**, **Vintage Analog**, **Broadcast Emerald**, **Crimson Tactical**, **Arctic Nord**, **Velvet Dracula**, **Sakura Dusk**, **Abyssal Deep**, **Matte Titanium**, **Studio Light**) plus **Custom UI Accent & Per-Channel Color** tiles with 1-click Reset.
+- **Tab 6 — `System & Import`:** **Boot on Windows Login** toggle (unified `AudioMixAutostart` Scheduled Task + Run registry), 1-click **SteelSeries GG Sonar Importer** launcher, **Full Settings Backup & Restore** (`.json` bundle), and **Channel Test Signal Generator (`Test Gen`)** toggle.
 
 ---
 

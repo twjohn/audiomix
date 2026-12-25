@@ -2570,16 +2570,19 @@ html[data-overlay="true"] #root {
   }
 }
 
+@media (max-width: 1120px) {
+  .telemetry-pill {
+    display: none;
+  }
+}
+
 @media (max-width: 1240px) {
   .top-bar .btn {
     padding: 3px 6px;
     font-size: 10.5px;
   }
   .top-bar select {
-    max-width: 96px;
-  }
-  .telemetry-pill {
-    display: none;
+    max-width: 110px;
   }
   .dsp-rack {
     grid-template-columns: 205px minmax(0, 1fr) 245px;
@@ -2646,5 +2649,873 @@ html[data-overlay="true"] #root {
   .eq-band-pill {
     padding: 2px 3px;
     font-size: 8.5px;
+  }
+}
+
+
+/* ==========================================================================
+   Streamlined Top Bar Control Groups & Overflow Preset Menu
+   ========================================================================== */
+.topbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.topbar-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border-subtle);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.topbar-preset-select {
+  min-width: 122px;
+  max-width: 160px;
+  height: 26px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.topbar-menu-wrap {
+  position: relative;
+}
+
+.topbar-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 178px;
+  background: var(--bg-modal);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 5px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.topbar-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease;
+}
+
+.topbar-dropdown-item:hover {
+  background: var(--bg-btn-hover);
+}
+
+.topbar-dropdown-item.danger {
+  color: #fda4af;
+}
+
+.topbar-dropdown-item.danger:hover {
+  background: rgba(244, 63, 94, 0.16);
+}
+
+.topbar-dropdown-sep {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 3px 4px;
+}
+
+/* ==========================================================================
+   AudioMix Control Center (Two-Pane Tabbed Apps, Devices & Settings Modal)
+   ========================================================================== */
+.modal-panel.settings-modal {
+  width: min(960px, 94vw);
+  height: min(650px, 86vh);
+  max-height: 88vh;
+}
+
+.settings-header-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--accent-personal), #6366f1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(56, 189, 248, 0.28);
+}
+
+.settings-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 1px;
+  min-width: 0;
+}
+
+.settings-meta-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 280px;
+}
+
+.settings-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 204px minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.settings-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 10px;
+  background: var(--bg-well);
+  border-right: 1px solid var(--border-subtle);
+  overflow-y: auto;
+}
+
+.settings-nav-section-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  padding: 2px 8px 4px;
+}
+
+.settings-nav-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.13s ease;
+}
+
+.settings-nav-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.settings-nav-btn.active {
+  background: var(--accent-personal-soft);
+  border-color: var(--accent-personal-border);
+  color: var(--accent-personal-text);
+  font-weight: 600;
+}
+
+.settings-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-nav-badge {
+  font-family: "Consolas", monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.15);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.settings-nav-badge.ok {
+  background: rgba(52, 211, 153, 0.16);
+  color: #34d399;
+}
+
+.settings-nav-badge.warn {
+  background: rgba(251, 191, 36, 0.18);
+  color: #fbbf24;
+}
+
+.settings-nav-swatch-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  flex-shrink: 0;
+}
+
+.settings-sidebar-footer {
+  margin-top: auto;
+  padding: 10px 8px 2px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.settings-quick-stat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.settings-quick-stat code {
+  font-family: "Consolas", monospace;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.settings-content {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px 18px;
+}
+
+.settings-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.settings-pane-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-pane-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.settings-pane-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 13px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.settings-card.compact {
+  padding: 10px 12px;
+  gap: 7px;
+}
+
+.settings-card select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: 30px;
+  font-size: 11.5px;
+}
+
+.settings-card-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-primary);
+}
+
+.settings-card-hint {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.settings-subcard {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: 7px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.settings-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+
+.settings-4col {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.settings-accordion-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+/* App Routing Tab: Search, Filter Pills & Live Signal Cards */
+.app-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.app-search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.app-search-box:focus-within {
+  border-color: var(--accent-personal);
+}
+
+.app-search-box input {
+  flex: 1;
+  border: none !important;
+  background: transparent !important;
+  padding: 0 !important;
+  font-size: 12px;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.app-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.filter-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.filter-pill {
+  padding: 3px 9px;
+  border-radius: 99px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.filter-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.filter-pill.active {
+  background: var(--accent-personal-soft);
+  border-color: var(--accent-personal-border);
+  color: var(--accent-personal-text);
+}
+
+.app-sessions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.app-card-row {
+  display: grid;
+  grid-template-columns: 3px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 8px;
+  border-radius: 8px;
+  background: var(--bg-session-row);
+  border: 1px solid var(--border-subtle);
+  transition: border-color 0.13s ease;
+}
+
+.app-card-row:hover {
+  border-color: var(--border-strong);
+}
+
+.app-card-accent {
+  width: 3px;
+  height: 28px;
+  border-radius: 3px;
+  background: var(--row-accent, var(--accent-personal));
+}
+
+.app-card-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.app-card-title-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.app-card-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-card-proc {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-tag {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.app-tag.muted {
+  background: rgba(244, 63, 94, 0.18);
+  color: #fda4af;
+}
+
+.app-card-meter-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.app-mini-meter-track {
+  width: 78px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--bg-well);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.app-mini-meter-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.14s linear;
+}
+
+.app-card-stats {
+  font-family: "Consolas", monospace;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.route-seg-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.route-seg-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.settings-empty-box {
+  padding: 24px 16px;
+  text-align: center;
+  border-radius: 9px;
+  border: 1px dashed var(--border-strong);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* Virtual Speakers Status Tiles & Badges */
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 99px;
+}
+
+.status-badge.ok {
+  background: rgba(52, 211, 153, 0.16);
+  color: #34d399;
+}
+
+.status-badge.warn {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fbbf24;
+}
+
+.virtual-ch-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.virtual-ch-tile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.virtual-ch-tile-sub {
+  font-size: 10px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.virtual-ch-tile-state {
+  font-family: "Consolas", monospace;
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.settings-onboarding-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-well);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.settings-info-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.settings-error-box {
+  font-size: 11px;
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.12);
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  border-radius: 7px;
+  padding: 8px 10px;
+  line-height: 1.45;
+}
+
+/* HUD Shortcut Keycap Grid & Ducking Toggle Chips */
+.hotkey-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  gap: 7px;
+}
+
+.hotkey-cap-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-well);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: all 0.13s ease;
+}
+
+.hotkey-cap-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-btn-hover);
+}
+
+.hotkey-cap-btn.active {
+  background: var(--accent-personal-soft);
+  border-color: var(--accent-personal);
+  color: var(--accent-personal-text);
+  box-shadow: 0 0 12px var(--accent-personal-soft);
+}
+
+.hotkey-cap-text {
+  font-family: "Consolas", monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.hotkey-cap-hint {
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.duck-toggle-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.duck-toggle-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+}
+
+.duck-group-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.toggle-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+/* Appearance Tab: 3-Column Theme Visual Swatch Cards & Custom Color Tiles */
+.theme-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.14s ease;
+}
+
+.theme-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.theme-card.selected {
+  border-color: var(--accent-personal);
+  box-shadow: 0 0 0 1px var(--accent-personal), 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.theme-card-preview {
+  display: flex;
+  height: 16px;
+  width: 100%;
+}
+
+.theme-card-bar {
+  flex: 1;
+  height: 100%;
+}
+
+.theme-card-body {
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.theme-card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.theme-card-desc {
+  font-size: 10px;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
+.custom-color-bar {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.custom-color-tile {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.custom-color-tile input[type="color"] {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.custom-color-name {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.custom-color-hex {
+  font-family: "Consolas", monospace;
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
+/* Narrow-window responsive collapse for Control Center */
+@media (max-width: 780px) {
+  .settings-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .settings-sidebar {
+    flex-direction: row;
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 8px;
+    overflow-x: auto;
+    gap: 5px;
+  }
+  .settings-nav-section-label,
+  .settings-sidebar-footer {
+    display: none;
+  }
+  .settings-nav-btn {
+    width: auto;
+    flex-shrink: 0;
+    padding: 6px 9px;
+  }
+  .settings-4col {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .theme-card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .custom-color-bar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }

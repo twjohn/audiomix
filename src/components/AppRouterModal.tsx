@@ -1,8 +1,10 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AudioLines,
   Cable,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
@@ -10,12 +12,20 @@ import {
   EyeOff,
   Headphones,
   Keyboard,
+  Layers,
   Link2,
+  Mic,
+  Palette,
   Power,
   Radio,
   RefreshCw,
+  RotateCcw,
+  Search,
+  Settings,
   ShieldAlert,
   ShieldCheck,
+  Sliders,
+  Sparkles,
   Speaker,
   Unlink,
   Upload,
@@ -32,11 +42,29 @@ import {
   DuckingConfig,
   MixerPreset,
 } from "../types/mixer";
+import {
+  CustomColorConfig,
+  resolveChannelColor,
+  THEMES,
+  ThemeId,
+} from "../themes";
+
+export type SettingsTab =
+  | "apps"
+  | "devices"
+  | "virtual"
+  | "automation"
+  | "appearance"
+  | "system";
 
 interface AppRouterModalProps {
+  initialTab?: SettingsTab;
   preset: MixerPreset;
   devices: AudioDeviceList;
   sessions: AppAudioSession[];
+  theme: ThemeId;
+  customColors: CustomColorConfig;
+  autostartEnabled: boolean;
   onClose: () => void;
   onRefresh: () => void;
   onAssignApp: (processName: string, channel: ChannelId | null) => void;
@@ -52,15 +80,31 @@ interface AppRouterModalProps {
   onSetOverlayHotkey: (hotkey: string) => void;
   onOpenUsbipDownload: () => void;
   onLaunchUsbipInstaller: () => void;
+  onChangeTheme: (theme: ThemeId) => void;
+  onChangeCustomColors: (colors: CustomColorConfig) => void;
+  onToggleAutostart: () => void;
+  onOpenSonarImport: () => void;
   onExportFullBackup: () => void;
   onImportFullBackup: (json: string) => void;
 }
 
+type AppFilter = "all" | "unrouted" | ChannelId | "hidden";
+
 const APP_CHANNELS: ChannelId[] = ["game", "chat", "media", "aux"];
+
+const HOTKEY_CHOICES: { value: string; label: string; hint?: string }[] = [
+  { value: "Ctrl+Alt+M", label: "Ctrl + Alt + M", hint: "Default" },
+  { value: "F9", label: "F9", hint: "Single key" },
+  { value: "Win+Alt+A", label: "Win + Alt + A" },
+  { value: "Alt+Shift+M", label: "Alt + Shift + M" },
+  { value: "Ctrl+Shift+A", label: "Ctrl + Shift + A" },
+  { value: "Ctrl+Alt+A", label: "Ctrl + Alt + A" },
+  { value: "None", label: "Disabled" },
+];
 
 function buildAdminBootTaskCmd(exePath: string | null): string {
   const safePath = (
-    exePath ?? "$env:USERPROFILE\\OneDrive\\Desktop\\AudioMix\\target\\release\\audiomix.exe"
+    exePath ?? "C:\\Program Files\\AudioMix\\audiomix.exe"
   ).replace(/"/g, '`"');
   return (
     `$exe = "${safePath}"; ` +
@@ -72,9 +116,13 @@ function buildAdminBootTaskCmd(exePath: string | null): string {
 }
 
 export const AppRouterModal: React.FC<AppRouterModalProps> = ({
+  initialTab = "apps",
   preset,
   devices,
   sessions,
+  theme,
+  customColors,
+  autostartEnabled,
   onClose,
   onRefresh,
   onAssignApp,
@@ -90,12 +138,54 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onSetOverlayHotkey,
   onOpenUsbipDownload,
   onLaunchUsbipInstaller,
+  onChangeTheme,
+  onChangeCustomColors,
+  onToggleAutostart,
+  onOpenSonarImport,
   onExportFullBackup,
   onImportFullBackup,
 }) => {
-  const hiddenSet = new Set(preset.hidden_apps.map((h) => h.toLowerCase()));
-  const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [appSearch, setAppSearch] = useState("");
+  const [appFilter, setAppFilter] = useState<AppFilter>("all");
+  const [showAdvancedInputs, setShowAdvancedInputs] = useState(
+    () => !(preset.native_virtual_speakers || preset.virtual_dsp_mode)
+  );
   const [copiedTask, setCopiedTask] = useState(false);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  // Press Escape to close modal cleanly
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const channelColor = (chId: ChannelId) =>
+    resolveChannelColor(chId, customColors).color;
+
+  const hiddenSet = useMemo(
+    () => new Set(preset.hidden_apps.map((h) => h.toLowerCase())),
+    [preset.hidden_apps]
+  );
+
+  const isVirtualDsp = Boolean(
+    preset.native_virtual_speakers || preset.virtual_dsp_mode
+  );
+  const physicalOutputs = useMemo(
+    () => devices.outputs.filter((d) => !isVirtualDsp || !d.is_virtual),
+    [devices.outputs, isVirtualDsp]
+  );
+
   const native = devices.native_virtual ?? {
     usbip_installed: false,
     usbip_path: null,
@@ -114,12 +204,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
     : null;
   const adminBootTaskCmd = buildAdminBootTaskCmd(native.audiomix_exe_path);
 
-  const handleCopyBootTask = () => {
-    void navigator.clipboard?.writeText(adminBootTaskCmd);
-    setCopiedTask(true);
-    window.setTimeout(() => setCopiedTask(false), 2400);
-  };
-  const duck = preset.ducking ?? {
+  const duck: DuckingConfig = preset.ducking ?? {
     enabled: false,
     trigger_chat: true,
     trigger_mic: true,
@@ -129,6 +214,51 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
     reduction_db: -10,
     release_ms: 650,
     min_trigger_ms: 150,
+  };
+
+  const unroutedCount = useMemo(
+    () =>
+      sessions.filter(
+        (s) =>
+          s.kind === "playback" &&
+          s.assigned_channel === null &&
+          !hiddenSet.has(s.process_name.toLowerCase())
+      ).length,
+    [sessions, hiddenSet]
+  );
+
+  const filteredSessions = useMemo(() => {
+    const q = appSearch.trim().toLowerCase();
+    return sessions
+      .filter((s) => {
+        const isHidden = hiddenSet.has(s.process_name.toLowerCase());
+        if (appFilter === "hidden") return isHidden;
+        if (appFilter === "unrouted")
+          return s.kind === "playback" && s.assigned_channel === null && !isHidden;
+        if (appFilter === "mic") return s.kind === "capture";
+        if (APP_CHANNELS.includes(appFilter as ChannelId)) {
+          return s.assigned_channel === appFilter;
+        }
+        return true;
+      })
+      .filter((s) => {
+        if (!q) return true;
+        return (
+          s.display_name.toLowerCase().includes(q) ||
+          s.process_name.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (a.is_active !== b.is_active) return a.is_active ? -1 : 1;
+        if (a.kind !== b.kind) return a.kind === "playback" ? -1 : 1;
+        return a.display_name.localeCompare(b.display_name);
+      });
+  }, [sessions, appFilter, appSearch, hiddenSet]);
+
+  const handleCopyBootTask = () => {
+    void navigator.clipboard?.writeText(adminBootTaskCmd);
+    setCopiedTask(true);
+    window.setTimeout(() => setCopiedTask(false), 2400);
   };
 
   const handleBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -143,825 +273,1303 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
     reader.readAsText(file);
     e.target.value = "";
   };
+
+  const currentHotkey =
+    preset.overlay_hotkey && preset.overlay_hotkey.trim() !== ""
+      ? preset.overlay_hotkey
+      : "None";
+
+  const activeThemeMeta = THEMES.find((t) => t.id === theme) ?? THEMES[0];
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-panel settings-modal"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Top Modal Header */}
         <div className="modal-header">
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Cable size={16} color="#38bdf8" />
-            <span style={{ fontWeight: 700, fontSize: 14 }}>
-              WASAPI Device Routing &amp; App Session Mixer
-            </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+            <div className="settings-header-icon">
+              <Cable size={15} color="#ffffff" />
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: 13.5, letterSpacing: "0.02em" }}>
+                AudioMix Control Center
+              </div>
+              <div className="settings-header-meta">
+                <span>{devices.engine_sample_rate} Hz WASAPI</span>
+                <span>·</span>
+                <span
+                  style={{
+                    color: preset.native_virtual_speakers
+                      ? "#34d399"
+                      : "var(--text-muted)",
+                  }}
+                >
+                  {preset.native_virtual_speakers
+                    ? `Native 4-Ch DSP (${attachedCount}/4 Live)`
+                    : preset.virtual_dsp_mode
+                      ? "External Cable DSP"
+                      : "Windows App Mix"}
+                </span>
+                <span>·</span>
+                <span className="settings-meta-truncate">
+                  {devices.active_personal_output ??
+                    preset.personal_output_device ??
+                    "System Default"}
+                </span>
+              </div>
+            </div>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+
+          <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
             <button
-              className={`btn small ${preset.show_test_gen ? "active" : ""}`}
-              onClick={onToggleShowTestGen}
-              title="Show or hide the built-in DSP test signal generator dropdown on mixer channel headers"
+              className="btn small"
+              onClick={onRefresh}
+              title="Rescan Windows audio endpoints and running apps"
             >
-              <Waves size={12} /> Test Gen: {preset.show_test_gen ? "ON" : "OFF"}
-            </button>
-            <button className="btn small" onClick={onRefresh}>
               <RefreshCw size={12} /> Refresh
             </button>
-            <button className="btn small" onClick={onClose}>
+            <button className="btn small" onClick={onClose} title="Close (Esc)">
               <X size={13} /> Close
             </button>
           </div>
         </div>
 
-        <div className="modal-body">
-          {/* Built-In AudioMix Native Virtual Speakers (Zero 3rd-Party Virtual Cable Apps) */}
-          <div
-            className="dsp-module-card"
-            style={{
-              gap: 8,
-              borderColor: preset.native_virtual_speakers
-                ? "rgba(52, 211, 153, 0.65)"
-                : "var(--border-subtle)",
-            }}
-          >
-            <div className="dsp-module-header" style={{ flexWrap: "wrap", gap: 6 }}>
-              <span style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                <Speaker
-                  size={13}
-                  color={preset.native_virtual_speakers ? "#34d399" : "var(--accent-personal)"}
-                />
-                AudioMix Native Virtual Speakers (Built-In 4-Channel Live DSP)
-                <span
-                  style={{
-                    fontSize: 9.5,
-                    padding: "1px 6px",
-                    borderRadius: 4,
-                    fontWeight: 700,
-                    background: native.usbip_installed
-                      ? "rgba(52, 211, 153, 0.16)"
-                      : "rgba(251, 191, 36, 0.16)",
-                    color: native.usbip_installed ? "#34d399" : "#fbbf24",
-                  }}
-                >
-                  {native.usbip_installed
-                    ? `usbip-win2 Ready (${attachedCount}/4 attached)`
-                    : "1-Time Driver Setup Required"}
-                </span>
-                {native.usbip_installed && !preset.native_virtual_speakers && attachedCount < 4 && (
-                  <span
-                    style={{
-                      fontSize: 9.5,
-                      padding: "1px 6px",
-                      borderRadius: 4,
-                      fontWeight: 700,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 3,
-                      background: native.is_elevated
-                        ? "rgba(52, 211, 153, 0.14)"
-                        : "rgba(251, 191, 36, 0.14)",
-                      color: native.is_elevated ? "#34d399" : "#fbbf24",
-                    }}
-                  >
-                    {native.is_elevated ? (
-                      <>
-                        <ShieldCheck size={10} /> Admin Ready
-                      </>
-                    ) : (
-                      <>
-                        <ShieldAlert size={10} /> Run as Admin to Attach
-                      </>
-                    )}
-                  </span>
-                )}
-              </span>
-              <button
-                className={`btn small ${preset.native_virtual_speakers ? "active" : ""}`}
-                onClick={onToggleNativeVirtualSpeakers}
-                disabled={!preset.native_virtual_speakers && !native.usbip_installed}
+        {/* Two-Pane Body: Navigation Sidebar + Focused Content Pane */}
+        <div className="settings-layout">
+          <nav className="settings-sidebar" aria-label="Control Center sections">
+            <div className="settings-nav-section-label">ROUTING &amp; AUDIO</div>
+            <button
+              className={`settings-nav-btn ${activeTab === "apps" ? "active" : ""}`}
+              onClick={() => setActiveTab("apps")}
+            >
+              <Layers size={14} />
+              <span className="settings-nav-label">App Routing</span>
+              <span
+                className={`settings-nav-badge ${unroutedCount > 0 ? "warn" : ""}`}
                 title={
-                  !native.usbip_installed && !preset.native_virtual_speakers
-                    ? "Complete Step 1 below to install usbip-win2 first, then click Refresh"
-                    : preset.native_virtual_speakers
-                      ? "Detach AudioMix native speakers and restore direct physical output"
-                      : "Spawn 4 playback-only AudioMix speakers (Game, Chat, Media, Aux) directly into our RT DSP engine"
+                  unroutedCount > 0
+                    ? `${unroutedCount} unrouted playback app${unroutedCount === 1 ? "" : "s"}`
+                    : `${sessions.length} detected sessions`
                 }
               >
-                <Power size={10} />{" "}
-                {preset.native_virtual_speakers
-                  ? "Native Speakers: ON"
-                  : "Enable Native Speakers (4-Ch)"}
-              </button>
-            </div>
-
-            <div style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.45 }}>
-              Spawns <b>4 playback-only virtual USB speakers</b> directly inside AudioMix (zero fake microphones,
-              zero 3rd-party cable apps, ~10 ms direct-to-DSP latency). Each channel runs its own live{" "}
-              <b>10-band EQ, Bass Boost, Stereo Width, Compressor &amp; Limiter</b>.
-            </div>
-
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {APP_CHANNELS.map((chId, i) => {
-                const isAttached = Boolean(native.attached_mask[i]);
-                const sink = preset.channel_virtual_sinks?.[i];
-                const chColor = CHANNEL_META[chId].color;
-                return (
-                  <span
-                    key={chId}
-                    className={`dsp-chip ${isAttached ? "on" : ""}`}
-                    style={{
-                      fontSize: 10,
-                      padding: "2px 7px",
-                      color: isAttached ? chColor : "var(--text-muted)",
-                      borderColor: isAttached ? chColor : "var(--border-subtle)",
-                    }}
-                  >
-                    {isAttached ? "● " : "○ "}
-                    AudioMix - {CHANNEL_META[chId].label}
-                    {sink ? " (Live)" : ""}
-                  </span>
-                );
-              })}
-            </div>
-
-            {native.last_error && (
-              <div
-                style={{
-                  fontSize: 10.5,
-                  color: "#fda4af",
-                  background: "rgba(244, 63, 94, 0.1)",
-                  border: "1px solid rgba(244, 63, 94, 0.3)",
-                  borderRadius: 6,
-                  padding: "6px 8px",
-                  lineHeight: 1.45,
-                }}
-              >
-                {native.last_error}
-              </div>
-            )}
-
-            {!native.usbip_installed ? (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 8,
-                  padding: "8px 10px",
-                  borderRadius: 6,
-                  background: "var(--bg-well)",
-                  border: "1px solid rgba(251, 191, 36, 0.32)",
-                  fontSize: 11,
-                  color: "var(--text-secondary)",
-                  lineHeight: 1.5,
-                }}
-              >
-                <div style={{ fontWeight: 700, color: "var(--text-primary)", fontSize: 11.5 }}>
-                  How to Set Up Native Virtual Speakers (1-Time Free Setup)
-                </div>
-                <div>
-                  <b>1. Install the official signed <code>usbip-win2</code> USB bus driver:</b>{" "}
-                  Windows requires a signed kernel driver to expose virtual USB audio devices. AudioMix uses
-                  the free open-source <b>usbip-win2</b> driver together with Windows' built-in{" "}
-                  <code>usbaudio.sys</code> — no 3rd-party mixer app needed.
-                </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-                  {installerFileName && (
-                    <button
-                      className="btn small active"
-                      onClick={onLaunchUsbipInstaller}
-                      title={`Run ${native.downloaded_installer_path}`}
-                    >
-                      <Download size={11} /> Run Downloaded {installerFileName}
-                    </button>
-                  )}
-                  <button
-                    className={`btn small ${installerFileName ? "" : "active"}`}
-                    onClick={onOpenUsbipDownload}
-                    title={`Open ${native.releases_url}`}
-                  >
-                    <ExternalLink size={11} /> Download usbip-win2 (GitHub Releases)
-                  </button>
-                  <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                    Download <code>USBip-*-x64.exe</code> from Releases and run it.
-                  </span>
-                </div>
-                <div>
-                  <b>2. Finish the installer &amp; click Refresh:</b> Accept the Windows security prompt
-                  (reboot if Windows asks), then click <b>Refresh</b> at the top-right of this window.
-                </div>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <span>
-                    <b>3. Activate &amp; Auto-Start (Zero UAC):</b> Mounting virtual USB speakers requires
-                    Administrator rights. Run AudioMix as Administrator once, or register our elevated boot
-                    task in Admin PowerShell so all 4 speakers attach silently on every login.
-                  </span>
-                  <button
-                    className="btn small"
-                    onClick={handleCopyBootTask}
-                    title="Copy PowerShell command to register an elevated AudioMix boot task"
-                    style={{ flexShrink: 0 }}
-                  >
-                    {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
-                    {copiedTask ? "Copied!" : "Copy Boot Task"}
-                  </button>
-                </div>
-              </div>
-            ) : !preset.native_virtual_speakers && !native.is_elevated ? (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                  padding: "8px 10px",
-                  borderRadius: 6,
-                  background: "var(--bg-well)",
-                  border: "1px solid rgba(251, 191, 36, 0.32)",
-                  fontSize: 10.5,
-                  color: "var(--text-secondary)",
-                  lineHeight: 1.5,
-                }}
-              >
-                <div style={{ color: "#fbbf24", fontWeight: 700, display: "flex", alignItems: "center", gap: 5 }}>
-                  <ShieldAlert size={12} /> usbip-win2 is installed, but AudioMix isn&apos;t running as Administrator yet
-                </div>
-                <div>
-                  Windows requires Administrator privileges to call <code>usbip.exe attach</code> and mount
-                  your 4 virtual speakers. Choose either option:
-                </div>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <span>
-                    • <b>Recommended (Zero UAC Prompts on Boot):</b> Click <b>Copy Boot Task</b>, paste once
-                    in <b>PowerShell (Administrator)</b>, then run{" "}
-                    <code>Start-ScheduledTask -TaskName &quot;AudioMixAutostart&quot;</code>.<br />
-                    • <b>Quick 1-Time Test:</b> Quit AudioMix from the system tray, right-click{" "}
-                    <code>audiomix.exe</code> → <b>Run as administrator</b>, then click{" "}
-                    <b>Enable Native Speakers (4-Ch)</b>.
-                  </span>
-                  <button
-                    className="btn small active"
-                    onClick={handleCopyBootTask}
-                    title="Copy PowerShell command to register an elevated AudioMix boot task (zero UAC prompts)"
-                    style={{ flexShrink: 0 }}
-                  >
-                    {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
-                    {copiedTask ? "Copied!" : "Copy Boot Task"}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  padding: "6px 8px",
-                  borderRadius: 6,
-                  background: "var(--bg-well)",
-                  border: "1px solid var(--border-subtle)",
-                  fontSize: 10.5,
-                  color: "var(--text-secondary)",
-                }}
-              >
-                <span>
-                  {preset.native_virtual_speakers ? (
-                    <>
-                      <b>Active:</b> Drag apps onto <b>GAME</b>, <b>CHAT</b>, <b>MEDIA</b>, or <b>AUX</b> to
-                      route them into each speaker&apos;s live 10-band EQ &amp; DSP. Quitting AudioMix restores
-                      your physical speakers automatically.
-                    </>
-                  ) : (
-                    <>
-                      <b>Admin Ready:</b> Click <b>Enable Native Speakers (4-Ch)</b> above to create all 4
-                      speakers now. Want silent startup on boot? Register the elevated Boot Task once in Admin
-                      PowerShell.
-                    </>
-                  )}
-                </span>
-                <button
-                  className="btn small"
-                  onClick={handleCopyBootTask}
-                  title="Copy PowerShell command to register an elevated AudioMix boot task (zero UAC prompts on startup)"
-                  style={{ flexShrink: 0 }}
-                >
-                  {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
-                  {copiedTask ? "Copied!" : "Copy Boot Task"}
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Global Quick-Mixer Overlay Hotkey (Win+G-style instant compact mixer) */}
-          <div className="dsp-module-card" style={{ gap: 6 }}>
-            <div className="dsp-module-header">
-              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <Keyboard size={13} color="var(--accent-personal)" />
-                Quick-Mixer Overlay Shortcut (Global Windows Hotkey)
+                {unroutedCount > 0 ? `${unroutedCount} new` : sessions.length}
               </span>
-              <select
-                value={preset.overlay_hotkey || "None"}
-                onChange={(e) => onSetOverlayHotkey(e.target.value)}
-                style={{ width: 170, fontSize: 11 }}
-                title="Press this shortcut anywhere in Windows or games to pop open/hide the compact Mini Mixer Overlay"
-              >
-                <option value="Ctrl+Alt+M">Ctrl + Alt + M (Default)</option>
-                <option value="Win+Alt+A">Win + Alt + A</option>
-                <option value="Alt+Shift+M">Alt + Shift + M</option>
-                <option value="Ctrl+Shift+A">Ctrl + Shift + A</option>
-                <option value="Ctrl+Alt+A">Ctrl + Alt + A</option>
-                <option value="F9">F9</option>
-                <option value="None">Disabled</option>
-              </select>
-            </div>
-            <div style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.4 }}>
-              Press <b>{preset.overlay_hotkey && preset.overlay_hotkey !== "None" ? preset.overlay_hotkey : "your chosen shortcut"}</b> from any app or borderless game — even while AudioMix is in the system tray — to toggle a floating Quick-Mixer with all 5 channels, active apps, volume sliders, live VU meters, and 1-click mute. Press again or hit <b>Esc</b> to hide.
-            </div>
-          </div>
+            </button>
 
-          {/* Optional External Virtual Cable Fallback (only prominent if external cables are installed or active) */}
-          {(devices.virtual_cables.length > 0 || (preset.virtual_dsp_mode && !preset.native_virtual_speakers)) && (
-            <div
-              className="dsp-module-card"
-              style={{
-                gap: 8,
-                borderColor:
-                  preset.virtual_dsp_mode && !preset.native_virtual_speakers
-                    ? "rgba(52, 211, 153, 0.55)"
-                    : "var(--border-subtle)",
-              }}
+            <button
+              className={`settings-nav-btn ${activeTab === "devices" ? "active" : ""}`}
+              onClick={() => setActiveTab("devices")}
             >
-              <div className="dsp-module-header">
-                <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <Waves
-                    size={13}
-                    color={
-                      preset.virtual_dsp_mode && !preset.native_virtual_speakers
-                        ? "#34d399"
-                        : "var(--accent-personal)"
-                    }
-                  />
-                  External Virtual Cable Mode ({devices.virtual_cables.length} detected)
-                </span>
-                <button
-                  className={`btn small ${preset.virtual_dsp_mode && !preset.native_virtual_speakers ? "active" : ""}`}
-                  onClick={onToggleVirtualDspMode}
-                  disabled={!preset.virtual_dsp_mode && devices.virtual_cables.length === 0}
-                >
-                  <Power size={10} />{" "}
-                  {preset.virtual_dsp_mode && !preset.native_virtual_speakers
-                    ? "External Cables: ON"
-                    : `Use External Cables (${devices.virtual_cables.length})`}
-                </button>
-              </div>
-              <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-                Detected: {devices.virtual_cables.map((c) => c.label).join(", ")}
-              </div>
-            </div>
-          )}
+              <Headphones size={14} />
+              <span className="settings-nav-label">Audio Devices</span>
+              <span className="settings-nav-badge">{physicalOutputs.length}</span>
+            </button>
 
-          {/* Output Buses */}
-          <div>
-            <div className="dsp-module-header" style={{ marginBottom: 8 }}>
-              <span>Master Output Devices (WASAPI Shared Mode · {devices.engine_sample_rate} Hz)</span>
+            <button
+              className={`settings-nav-btn ${activeTab === "virtual" ? "active" : ""}`}
+              onClick={() => setActiveTab("virtual")}
+            >
+              <Speaker size={14} />
+              <span className="settings-nav-label">Virtual Speakers</span>
+              <span
+                className={`settings-nav-badge ${
+                  preset.native_virtual_speakers && attachedCount === 4
+                    ? "ok"
+                    : !native.usbip_installed
+                      ? "warn"
+                      : ""
+                }`}
+              >
+                {preset.native_virtual_speakers ? `${attachedCount}/4` : "OFF"}
+              </span>
+            </button>
+
+            <div className="settings-nav-section-label" style={{ marginTop: 8 }}>
+              PREFERENCES
             </div>
-            <div className="device-grid">
-              <div className="dsp-module-card">
-                <div style={{ display: "flex", alignItems: "center", gap: 6, color: "#38bdf8", fontWeight: 700, fontSize: 11 }}>
-                  <Headphones size={13} /> PERSONAL MIX OUTPUT
+            <button
+              className={`settings-nav-btn ${activeTab === "automation" ? "active" : ""}`}
+              onClick={() => setActiveTab("automation")}
+            >
+              <Sliders size={14} />
+              <span className="settings-nav-label">HUD &amp; Ducking</span>
+              {duck.enabled && <span className="settings-nav-badge ok">ON</span>}
+            </button>
+
+            <button
+              className={`settings-nav-btn ${activeTab === "appearance" ? "active" : ""}`}
+              onClick={() => setActiveTab("appearance")}
+            >
+              <Palette size={14} />
+              <span className="settings-nav-label">Appearance</span>
+              <span className="settings-nav-swatch-dot" style={{ background: activeThemeMeta.swatches[1] }} />
+            </button>
+
+            <button
+              className={`settings-nav-btn ${activeTab === "system" ? "active" : ""}`}
+              onClick={() => setActiveTab("system")}
+            >
+              <Settings size={14} />
+              <span className="settings-nav-label">System &amp; Import</span>
+              {autostartEnabled && <span className="settings-nav-badge ok">BOOT</span>}
+            </button>
+
+            <div className="settings-sidebar-footer">
+              <div className="settings-quick-stat">
+                <span>HUD Key</span>
+                <code>{currentHotkey}</code>
+              </div>
+              <div className="settings-quick-stat">
+                <span>Startup</span>
+                <span style={{ color: autostartEnabled ? "#34d399" : "var(--text-muted)" }}>
+                  {autostartEnabled ? "Enabled" : "Manual"}
+                </span>
+              </div>
+            </div>
+          </nav>
+
+          <div className="settings-content">
+            {/* ==================== TAB 1: APP ROUTING ==================== */}
+            {activeTab === "apps" && (
+              <div className="settings-pane">
+                <div className="settings-pane-head">
+                  <div>
+                    <div className="settings-pane-title">Running Windows Audio Apps</div>
+                    <div className="settings-pane-sub">
+                      Click a channel to route an app into its dedicated fader, 10-band EQ &amp; DSP. Click the active channel again to unassign.
+                    </div>
+                  </div>
                 </div>
-                <select
-                  value={preset.personal_output_device ?? ""}
-                  onChange={(e) =>
-                    onSetOutputDevice("personal", e.target.value || null)
-                  }
-                >
-                  <option value="">System Default Output</option>
-                  {devices.outputs
-                    .filter(
-                      (d) =>
-                        !(preset.native_virtual_speakers || preset.virtual_dsp_mode) ||
-                        !d.is_virtual
-                    )
-                    .map((d) => (
+
+                {/* Search + Channel Filter Bar */}
+                <div className="app-filter-bar">
+                  <div className="app-search-box">
+                    <Search size={13} color="var(--text-muted)" />
+                    <input
+                      type="text"
+                      value={appSearch}
+                      onChange={(e) => setAppSearch(e.target.value)}
+                      placeholder="Search apps (Discord, Firefox, Steam...)"
+                    />
+                    {appSearch && (
+                      <button
+                        className="app-search-clear"
+                        onClick={() => setAppSearch("")}
+                        title="Clear search"
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="filter-pill-row">
+                    {(
+                      [
+                        { id: "all", label: `All (${sessions.length})` },
+                        {
+                          id: "unrouted",
+                          label: `Unrouted (${unroutedCount})`,
+                        },
+                        ...APP_CHANNELS.map((c) => ({
+                          id: c,
+                          label: CHANNEL_META[c].label,
+                          color: channelColor(c),
+                        })),
+                        { id: "mic", label: "MIC", color: channelColor("mic") },
+                        ...(preset.hidden_apps.length > 0
+                          ? [
+                              {
+                                id: "hidden" as AppFilter,
+                                label: `Hidden (${preset.hidden_apps.length})`,
+                              },
+                            ]
+                          : []),
+                      ] as { id: AppFilter; label: string; color?: string }[]
+                    ).map((pill) => {
+                      const active = appFilter === pill.id;
+                      return (
+                        <button
+                          key={pill.id}
+                          className={`filter-pill ${active ? "active" : ""}`}
+                          style={
+                            active && pill.color
+                              ? {
+                                  borderColor: pill.color,
+                                  color: pill.color,
+                                  background: `${pill.color}20`,
+                                }
+                              : undefined
+                          }
+                          onClick={() => setAppFilter(pill.id)}
+                        >
+                          {pill.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* App Session List */}
+                {filteredSessions.length === 0 ? (
+                  <div className="settings-empty-box">
+                    {sessions.length === 0 ? (
+                      <>
+                        No active external Windows audio sessions detected right now.
+                        <br />
+                        Play audio in a game, Discord, Spotify, or browser and click <b>Refresh</b>.
+                      </>
+                    ) : (
+                      <>No apps match the current filter.</>
+                    )}
+                  </div>
+                ) : (
+                  <div className="app-sessions-list">
+                    {filteredSessions.map((s) => {
+                      const isHidden = hiddenSet.has(s.process_name.toLowerCase());
+                      const accent =
+                        s.kind === "capture"
+                          ? channelColor("mic")
+                          : s.assigned_channel
+                            ? channelColor(s.assigned_channel)
+                            : "rgba(148, 163, 184, 0.35)";
+                      const peakPct = Math.min(100, Math.round(s.peak * 100));
+
+                      return (
+                        <div
+                          key={`${s.process_name.toLowerCase()}-${s.kind}`}
+                          className="app-card-row"
+                          style={{ "--row-accent": accent } as React.CSSProperties}
+                        >
+                          <div className="app-card-accent" />
+                          <div className="app-card-info">
+                            <div className="app-card-title-line">
+                              <span
+                                className={`status-dot ${s.is_active ? "" : "warn"}`}
+                                style={{
+                                  opacity: s.is_active ? 1 : 0.35,
+                                  flexShrink: 0,
+                                }}
+                                title={s.is_active ? "Actively playing audio" : "Idle session"}
+                              />
+                              <span className="app-card-name">{s.display_name}</span>
+                              <span className="app-card-proc">{s.process_name}</span>
+                              {s.muted && <span className="app-tag muted">MUTED</span>}
+                              {isHidden && <span className="app-tag">HIDDEN</span>}
+                            </div>
+                            <div className="app-card-meter-line">
+                              <div className="app-mini-meter-track">
+                                <div
+                                  className="app-mini-meter-fill"
+                                  style={{
+                                    width: `${peakPct}%`,
+                                    background: accent,
+                                  }}
+                                />
+                              </div>
+                              <span className="app-card-stats">
+                                Vol {Math.round(s.volume * 100)}% · Peak {peakPct}%
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="route-pills">
+                            {s.kind === "capture" ? (
+                              <span
+                                className="btn small"
+                                style={{
+                                  background: `${channelColor("mic")}22`,
+                                  borderColor: channelColor("mic"),
+                                  color: channelColor("mic"),
+                                  cursor: "default",
+                                }}
+                              >
+                                <Mic size={10} /> MIC
+                              </span>
+                            ) : (
+                              <>
+                                {APP_CHANNELS.map((chId) => {
+                                  const active = s.assigned_channel === chId;
+                                  const col = channelColor(chId);
+                                  return (
+                                    <button
+                                      key={chId}
+                                      className={`route-seg-btn ${active ? "active" : ""}`}
+                                      style={
+                                        active
+                                          ? {
+                                              background: `${col}26`,
+                                              borderColor: col,
+                                              color: col,
+                                            }
+                                          : undefined
+                                      }
+                                      onClick={() =>
+                                        onAssignApp(
+                                          s.process_name,
+                                          active ? null : chId
+                                        )
+                                      }
+                                    >
+                                      {CHANNEL_META[chId].label}
+                                    </button>
+                                  );
+                                })}
+                                <button
+                                  className={`btn small ${isHidden ? "active" : ""}`}
+                                  onClick={() =>
+                                    onSetAppHidden(s.process_name, !isHidden)
+                                  }
+                                  title={
+                                    isHidden
+                                      ? "Restore app to Apps to be routed"
+                                      : "Hide app from Apps to be routed"
+                                  }
+                                >
+                                  {isHidden ? <Eye size={11} /> : <EyeOff size={11} />}
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Hidden Apps Restore Chips */}
+                {preset.hidden_apps.length > 0 && (
+                  <div className="settings-card compact">
+                    <div className="dsp-module-header">
+                      <span>Hidden Apps ({preset.hidden_apps.length})</span>
+                      <span style={{ fontSize: 10, color: "var(--text-muted)", textTransform: "none" }}>
+                        Click any app to restore it to &quot;Apps to be routed&quot;
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      {preset.hidden_apps.map((proc) => (
+                        <button
+                          key={proc}
+                          className="btn small"
+                          onClick={() => onSetAppHidden(proc, false)}
+                          title={`Restore ${proc} to Apps to be routed`}
+                        >
+                          <Eye size={11} /> {proc}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ==================== TAB 2: AUDIO DEVICES ==================== */}
+            {activeTab === "devices" && (
+              <div className="settings-pane">
+                <div className="settings-pane-head">
+                  <div>
+                    <div className="settings-pane-title">Speakers, Headphones &amp; Microphone</div>
+                    <div className="settings-pane-sub">
+                      Choose your physical listening output, optional OBS Stream output, and hardware microphone.
+                    </div>
+                  </div>
+                </div>
+
+                {/* Primary Output Buses */}
+                <div className="device-grid">
+                  <div className="settings-card">
+                    <div className="settings-card-label" style={{ color: "#38bdf8" }}>
+                      <Headphones size={13} /> PERSONAL MIX OUTPUT
+                    </div>
+                    <div className="settings-card-hint">
+                      Your physical headphones or speakers (Master Bus destination).
+                    </div>
+                    <select
+                      value={preset.personal_output_device ?? ""}
+                      onChange={(e) =>
+                        onSetOutputDevice("personal", e.target.value || null)
+                      }
+                    >
+                      <option value="">System Default Output</option>
+                      {physicalOutputs.map((d) => (
+                        <option key={d.name} value={d.name}>
+                          {d.is_virtual ? "[Virtual] " : ""}
+                          {d.name} ({d.sample_rate} Hz)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="settings-card">
+                    <div className="settings-card-label" style={{ color: "#c084fc" }}>
+                      <Radio size={13} /> STREAM MIX OUTPUT (OBS / CAPTURE)
+                    </div>
+                    <div className="settings-card-hint">
+                      Optional secondary bus when Streamer Mode is enabled.
+                    </div>
+                    <select
+                      value={preset.stream_output_device ?? ""}
+                      onChange={(e) =>
+                        onSetOutputDevice("stream", e.target.value || null)
+                      }
+                    >
+                      <option value="">Disabled (No Secondary Bus)</option>
+                      {devices.outputs.map((d) => (
+                        <option key={d.name} value={d.name}>
+                          {d.is_virtual ? "[Virtual] " : ""}
+                          {d.name} ({d.sample_rate} Hz)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Per-Channel Playback Output Routing */}
+                <div className="settings-card">
+                  <div className="dsp-module-header">
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: 11.5, color: "var(--text-primary)" }}>
+                        Playback Channel Outputs (Game / Chat / Media / Aux)
+                      </div>
+                      <div className="settings-card-hint" style={{ marginTop: 2 }}>
+                        {preset.link_output_devices
+                          ? "All 4 playback channels are linked to your Personal Mix Output above."
+                          : "Unlinked: assign each channel to a separate physical speaker or headset."}
+                      </div>
+                    </div>
+                    <button
+                      className={`btn small ${preset.link_output_devices ? "active" : ""}`}
+                      onClick={onToggleLinkOutputs}
+                    >
+                      {preset.link_output_devices ? (
+                        <Link2 size={11} />
+                      ) : (
+                        <Unlink size={11} />
+                      )}
+                      {preset.link_output_devices ? "Linked All: ON" : "Linked All: OFF"}
+                    </button>
+                  </div>
+
+                  {!preset.link_output_devices && (
+                    <div className="settings-4col">
+                      {APP_CHANNELS.map((id, idx) => {
+                        const ch = preset.channels[idx];
+                        const col = channelColor(id);
+                        return (
+                          <div key={id} className="settings-subcard">
+                            <span style={{ fontWeight: 700, fontSize: 11, color: col }}>
+                              {CHANNEL_META[id].label} OUT
+                            </span>
+                            <select
+                              value={ch.output_device ?? preset.personal_output_device ?? ""}
+                              onChange={(e) =>
+                                onSetChannelOutputDevice(id, e.target.value || null)
+                              }
+                              style={{ fontSize: 11 }}
+                            >
+                              <option value="">System Default Output</option>
+                              {physicalOutputs.map((d) => (
+                                <option key={d.name} value={d.name}>
+                                  {d.is_virtual ? "[Virtual] " : ""}
+                                  {d.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Microphone Input Hero Card */}
+                <div className="settings-card">
+                  <div className="settings-card-label" style={{ color: channelColor("mic") }}>
+                    <Mic size={13} /> MICROPHONE INPUT &amp; HARDWARE MUTE TARGET
+                  </div>
+                  <div className="settings-card-hint">
+                    Feeds the MIC channel&apos;s AI RNNoise, Gate, 10-band EQ, De-Esser &amp; Compressor, and links two-way hardware mute (including SteelSeries Alias LED sync).
+                  </div>
+                  <select
+                    value={preset.channels[4]?.input_device ?? ""}
+                    onChange={(e) =>
+                      onSetChannelInputDevice("mic", e.target.value || null)
+                    }
+                  >
+                    <option value="">Auto-Detect Physical Microphone</option>
+                    {devices.inputs.map((d) => (
                       <option key={d.name} value={d.name}>
                         {d.is_virtual ? "[Virtual] " : ""}
                         {d.name} ({d.sample_rate} Hz)
                       </option>
                     ))}
-                </select>
-              </div>
-
-              <div className="dsp-module-card">
-                <div style={{ display: "flex", alignItems: "center", gap: 6, color: "#c084fc", fontWeight: 700, fontSize: 11 }}>
-                  <Radio size={13} /> STREAM MIX OUTPUT (OBS / Virtual Cable)
+                  </select>
                 </div>
-                <select
-                  value={preset.stream_output_device ?? ""}
-                  onChange={(e) =>
-                    onSetOutputDevice("stream", e.target.value || null)
-                  }
+
+                {/* Collapsible Advanced External Channel Inputs */}
+                <div className="settings-card compact">
+                  <button
+                    className="settings-accordion-btn"
+                    onClick={() => setShowAdvancedInputs((v) => !v)}
+                  >
+                    <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      {showAdvancedInputs ? (
+                        <ChevronDown size={13} />
+                      ) : (
+                        <ChevronRight size={13} />
+                      )}
+                      Advanced: External Channel Inputs (Line-In / Capture Card / Virtual Cables)
+                    </span>
+                    <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                      {preset.native_virtual_speakers
+                        ? "Handled automatically by Native Virtual Speakers"
+                        : "Adaptive ASRC"}
+                    </span>
+                  </button>
+
+                  {showAdvancedInputs && (
+                    <div className="settings-4col" style={{ marginTop: 8 }}>
+                      {APP_CHANNELS.map((id, idx) => {
+                        const ch = preset.channels[idx];
+                        const col = channelColor(id);
+                        return (
+                          <div key={id} className="settings-subcard">
+                            <span style={{ fontWeight: 700, fontSize: 11, color: col }}>
+                              {CHANNEL_META[id].label} IN
+                            </span>
+                            <select
+                              value={ch.input_device ?? ""}
+                              onChange={(e) =>
+                                onSetChannelInputDevice(id, e.target.value || null)
+                              }
+                              style={{ fontSize: 11 }}
+                            >
+                              <option value="">None / App Mix</option>
+                              {devices.inputs.map((d) => (
+                                <option key={d.name} value={d.name}>
+                                  {d.is_virtual ? "[Virtual] " : ""}
+                                  {d.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* ==================== TAB 3: VIRTUAL SPEAKERS ==================== */}
+            {activeTab === "virtual" && (
+              <div className="settings-pane">
+                <div className="settings-pane-head">
+                  <div>
+                    <div className="settings-pane-title">AudioMix Native Virtual Speakers</div>
+                    <div className="settings-pane-sub">
+                      4 built-in playback-only virtual USB speakers (~10 ms direct-to-DSP, zero fake microphones) giving every channel its own live 10-band EQ, Bass Boost, Stereo Width, Compressor &amp; Limiter.
+                    </div>
+                  </div>
+                </div>
+
+                {/* Native Speakers Hero Status Card */}
+                <div
+                  className="settings-card"
+                  style={{
+                    borderColor: preset.native_virtual_speakers
+                      ? "rgba(52, 211, 153, 0.55)"
+                      : "var(--border-subtle)",
+                  }}
                 >
-                  <option value="">Disabled (No Secondary Bus)</option>
-                  {devices.outputs.map((d) => (
-                    <option key={d.name} value={d.name}>
-                      {d.is_virtual ? "[Virtual] " : ""}
-                      {d.name} ({d.sample_rate} Hz)
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Per-Channel Playback Output Devices + Link All */}
-          <div>
-            <div className="dsp-module-header" style={{ marginBottom: 8 }}>
-              <span>Playback Channel Output Devices (Game / Chat / Media / Aux)</span>
-              <button
-                className={`btn small ${preset.link_output_devices ? "active" : ""}`}
-                onClick={onToggleLinkOutputs}
-              >
-                {preset.link_output_devices ? <Link2 size={11} /> : <Unlink size={11} />}
-                {preset.link_output_devices ? "Linked All: ON" : "Linked All: OFF"}
-              </button>
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 8 }}>
-              {APP_CHANNELS.map((id, idx) => {
-                const ch = preset.channels[idx];
-                const meta = CHANNEL_META[id];
-                return (
-                  <div key={id} className="dsp-module-card" style={{ gap: 5 }}>
-                    <span style={{ fontWeight: 700, fontSize: 11, color: meta.color }}>
-                      {meta.label} OUT
-                    </span>
-                    <select
-                      value={ch.output_device ?? preset.personal_output_device ?? ""}
-                      onChange={(e) =>
-                        onSetChannelOutputDevice(id, e.target.value || null)
-                      }
-                      style={{ fontSize: 11 }}
-                    >
-                      <option value="">System Default Output</option>
-                      {devices.outputs
-                        .filter(
-                          (d) =>
-                            !(preset.native_virtual_speakers || preset.virtual_dsp_mode) ||
-                            !d.is_virtual
-                        )
-                        .map((d) => (
-                          <option key={d.name} value={d.name}>
-                            {d.is_virtual ? "[Virtual] " : ""}
-                            {d.name}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Per-Channel Hardware / Virtual Audio Inputs */}
-          <div>
-            <div className="dsp-module-header" style={{ marginBottom: 8 }}>
-              <span>Channel Input Endpoints (Mic &amp; Virtual Audio Cables with Adaptive ASRC)</span>
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8 }}>
-              {CHANNEL_ORDER.map((id, idx) => {
-                const ch = preset.channels[idx];
-                const meta = CHANNEL_META[id];
-                return (
-                  <div key={id} className="dsp-module-card" style={{ gap: 5 }}>
-                    <span style={{ fontWeight: 700, fontSize: 11, color: meta.color }}>
-                      {meta.label}
-                    </span>
-                    <select
-                      value={ch.input_device ?? ""}
-                      onChange={(e) =>
-                        onSetChannelInputDevice(id, e.target.value || null)
-                      }
-                      style={{ fontSize: 11 }}
-                    >
-                      <option value="">None / App Mix</option>
-                      {devices.inputs.map((d) => (
-                        <option key={d.name} value={d.name}>
-                          {d.is_virtual ? "[Virtual] " : ""}
-                          {d.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Windows Audio Session API (IAudioSessionManager2) App Assignment */}
-          <div>
-            <div className="dsp-module-header" style={{ marginBottom: 8 }}>
-              <span>Running Windows Audio Apps (WASAPI IAudioSessionManager2)</span>
-              <span style={{ fontSize: 10, color: "#64748b", textTransform: "none" }}>
-                Assign apps to sync Personal Fader, Mute, Solo &amp; ChatMix directly
-              </span>
-            </div>
-
-            {sessions.length === 0 ? (
-              <div
-                style={{
-                  padding: 16,
-                  textAlign: "center",
-                  borderRadius: 8,
-                  border: "1px dashed rgba(148,163,184,0.22)",
-                  color: "#64748b",
-                }}
-              >
-                No active external Windows audio sessions detected right now. Play audio in a
-                game, Discord, Spotify, or browser and click Refresh.
-              </div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                {sessions.map((s) => (
-                  <div key={`${s.process_name.toLowerCase()}-${s.kind}`} className="session-row">
-                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <span
-                        className={`status-dot ${s.is_active ? "" : "warn"}`}
-                        style={{
-                          opacity: s.is_active ? 1 : 0.35,
-                          flexShrink: 0,
-                        }}
+                  <div className="dsp-module-header" style={{ flexWrap: "wrap", gap: 8 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <Speaker
+                        size={14}
+                        color={
+                          preset.native_virtual_speakers
+                            ? "#34d399"
+                            : "var(--accent-personal)"
+                        }
                       />
-                      <div>
-                        <div style={{ fontWeight: 600, fontSize: 12 }}>
-                          {s.display_name}{" "}
-                          <span style={{ color: "#64748b", fontWeight: 400, fontSize: 11 }}>
-                            ({s.process_name})
+                      <span style={{ fontWeight: 700, fontSize: 12 }}>
+                        4-Channel Direct-to-DSP Engine
+                      </span>
+                      <span
+                        className={`status-badge ${native.usbip_installed ? "ok" : "warn"}`}
+                      >
+                        {native.usbip_installed
+                          ? `usbip-win2 Ready (${attachedCount}/4 attached)`
+                          : "1-Time Driver Setup Required"}
+                      </span>
+                      {native.usbip_installed &&
+                        !preset.native_virtual_speakers &&
+                        attachedCount < 4 && (
+                          <span
+                            className={`status-badge ${native.is_elevated ? "ok" : "warn"}`}
+                          >
+                            {native.is_elevated ? (
+                              <>
+                                <ShieldCheck size={10} /> Admin Ready
+                              </>
+                            ) : (
+                              <>
+                                <ShieldAlert size={10} /> Run as Admin to Attach
+                              </>
+                            )}
                           </span>
+                        )}
+                    </div>
+
+                    <button
+                      className={`btn small ${preset.native_virtual_speakers ? "active" : ""}`}
+                      onClick={onToggleNativeVirtualSpeakers}
+                      disabled={
+                        !preset.native_virtual_speakers && !native.usbip_installed
+                      }
+                    >
+                      <Power size={11} />{" "}
+                      {preset.native_virtual_speakers
+                        ? "Native Speakers: ON"
+                        : "Enable Native Speakers (4-Ch)"}
+                    </button>
+                  </div>
+
+                  {/* 4-Channel Live Speaker Status Tiles */}
+                  <div className="settings-4col">
+                    {APP_CHANNELS.map((chId, i) => {
+                      const isAttached = Boolean(native.attached_mask[i]);
+                      const sink = preset.channel_virtual_sinks?.[i];
+                      const col = channelColor(chId);
+                      return (
+                        <div
+                          key={chId}
+                          className="virtual-ch-tile"
+                          style={{
+                            borderColor: isAttached ? `${col}77` : "var(--border-subtle)",
+                            background: isAttached ? `${col}12` : "var(--bg-well)",
+                          }}
+                        >
+                          <div className="virtual-ch-tile-top">
+                            <span style={{ fontWeight: 700, fontSize: 11, color: col }}>
+                              {CHANNEL_META[chId].label}
+                            </span>
+                            <span
+                              className={`status-dot ${isAttached ? "" : "warn"}`}
+                              style={{ opacity: isAttached ? 1 : 0.28 }}
+                            />
+                          </div>
+                          <div className="virtual-ch-tile-sub">
+                            {sink ?? `AudioMix - ${CHANNEL_META[chId].label}`}
+                          </div>
+                          <div className="virtual-ch-tile-state">
+                            {isAttached ? "Live 48 kHz DSP" : "Detached"}
+                          </div>
                         </div>
-                        <div style={{ fontSize: 10, color: "#64748b", fontFamily: "Consolas, monospace" }}>
-                          Vol: {Math.round(s.volume * 100)}% {s.muted ? "· MUTED" : ""} · Peak:{" "}
-                          {Math.round(s.peak * 100)}%
-                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {native.last_error && (
+                    <div className="settings-error-box">{native.last_error}</div>
+                  )}
+
+                  {!native.usbip_installed ? (
+                    <div className="settings-onboarding-box">
+                      <div style={{ fontWeight: 700, color: "var(--text-primary)", fontSize: 11.5 }}>
+                        1-Time Free Driver Setup (usbip-win2)
+                      </div>
+                      <div>
+                        <b>1.</b> Install the official signed <b>usbip-win2</b> USB bus driver so Windows&apos; built-in <code>usbaudio.sys</code> can host AudioMix&apos;s 4 virtual speakers.
+                      </div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                        {installerFileName && (
+                          <button
+                            className="btn small active"
+                            onClick={onLaunchUsbipInstaller}
+                          >
+                            <Download size={11} /> Run {installerFileName}
+                          </button>
+                        )}
+                        <button
+                          className={`btn small ${installerFileName ? "" : "active"}`}
+                          onClick={onOpenUsbipDownload}
+                        >
+                          <ExternalLink size={11} /> Download usbip-win2 (GitHub Releases)
+                        </button>
+                      </div>
+                      <div>
+                        <b>2.</b> Complete the installer (reboot if prompted) and click <b>Refresh</b>.
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span>
+                          <b>3.</b> Run AudioMix as Administrator once or register the elevated Boot Task for zero-UAC auto-attach on login.
+                        </span>
+                        <button
+                          className="btn small"
+                          onClick={handleCopyBootTask}
+                          style={{ flexShrink: 0 }}
+                        >
+                          {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
+                          {copiedTask ? "Copied!" : "Copy Boot Task"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : !preset.native_virtual_speakers && !native.is_elevated ? (
+                    <div className="settings-onboarding-box">
+                      <div style={{ color: "#fbbf24", fontWeight: 700, display: "flex", alignItems: "center", gap: 5 }}>
+                        <ShieldAlert size={12} /> Administrator rights required to attach virtual speakers
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span>
+                          Register the elevated Boot Task once in <b>PowerShell (Admin)</b> (recommended, zero UAC prompts), or relaunch AudioMix as Administrator.
+                        </span>
+                        <button
+                          className="btn small active"
+                          onClick={handleCopyBootTask}
+                          style={{ flexShrink: 0 }}
+                        >
+                          {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
+                          {copiedTask ? "Copied!" : "Copy Boot Task"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="settings-info-strip">
+                      <span>
+                        {preset.native_virtual_speakers ? (
+                          <>
+                            <b>Active:</b> All 4 channels run live Rust DSP. Quitting AudioMix automatically detaches virtual speakers and restores your physical speakers.
+                          </>
+                        ) : (
+                          <>
+                            <b>Ready:</b> Click <b>Enable Native Speakers (4-Ch)</b> above to attach all 4 channels now.
+                          </>
+                        )}
+                      </span>
+                      <button
+                        className="btn small"
+                        onClick={handleCopyBootTask}
+                        title="Copy PowerShell command to register an elevated AudioMix boot task"
+                        style={{ flexShrink: 0 }}
+                      >
+                        {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
+                        {copiedTask ? "Copied!" : "Copy Boot Task"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* External Virtual Cable Fallback */}
+                {(devices.virtual_cables.length > 0 ||
+                  (preset.virtual_dsp_mode && !preset.native_virtual_speakers)) && (
+                  <div
+                    className="settings-card"
+                    style={{
+                      borderColor:
+                        preset.virtual_dsp_mode && !preset.native_virtual_speakers
+                          ? "rgba(52, 211, 153, 0.55)"
+                          : "var(--border-subtle)",
+                    }}
+                  >
+                    <div className="dsp-module-header">
+                      <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <Waves size={13} color="var(--accent-personal)" />
+                        External Virtual Cable Mode ({devices.virtual_cables.length} detected)
+                      </span>
+                      <button
+                        className={`btn small ${
+                          preset.virtual_dsp_mode && !preset.native_virtual_speakers
+                            ? "active"
+                            : ""
+                        }`}
+                        onClick={onToggleVirtualDspMode}
+                        disabled={
+                          !preset.virtual_dsp_mode && devices.virtual_cables.length === 0
+                        }
+                      >
+                        <Power size={10} />{" "}
+                        {preset.virtual_dsp_mode && !preset.native_virtual_speakers
+                          ? "External Cables: ON"
+                          : `Use External Cables (${devices.virtual_cables.length})`}
+                      </button>
+                    </div>
+                    <div className="settings-card-hint">
+                      Detected: {devices.virtual_cables.map((c) => c.label).join(", ")}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ==================== TAB 4: HUD & DUCKING ==================== */}
+            {activeTab === "automation" && (
+              <div className="settings-pane">
+                <div className="settings-pane-head">
+                  <div>
+                    <div className="settings-pane-title">Game Bar HUD &amp; Auto-Ducking</div>
+                    <div className="settings-pane-sub">
+                      Configure your global overlay hotkey and voice-priority volume ducking rules.
+                    </div>
+                  </div>
+                </div>
+
+                {/* Global HUD Hotkey Keycap Selector */}
+                <div className="settings-card">
+                  <div className="dsp-module-header">
+                    <span className="settings-card-label">
+                      <Keyboard size={13} color="var(--accent-personal)" />
+                      GAME BAR HUD SHORTCUT (GLOBAL WINDOWS HOTKEY)
+                    </span>
+                    <span className="status-badge ok">{currentHotkey}</span>
+                  </div>
+                  <div className="settings-card-hint">
+                    Press from any app or borderless game — even while minimized in the tray — to summon the frosted-glass Audio Mixer HUD. Press again, hit <b>Esc</b>, or click outside to dismiss.
+                  </div>
+                  <div className="hotkey-grid">
+                    {HOTKEY_CHOICES.map((opt) => {
+                      const selected =
+                        currentHotkey.toLowerCase() === opt.value.toLowerCase();
+                      return (
+                        <button
+                          key={opt.value}
+                          className={`hotkey-cap-btn ${selected ? "active" : ""}`}
+                          onClick={() => onSetOverlayHotkey(opt.value)}
+                        >
+                          <span className="hotkey-cap-text">{opt.label}</span>
+                          {opt.hint && (
+                            <span className="hotkey-cap-hint">{opt.hint}</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Auto-Ducking (Voice Priority) */}
+                <div
+                  className="settings-card"
+                  style={{
+                    borderColor: duck.enabled
+                      ? "var(--accent-personal-border)"
+                      : "var(--border-subtle)",
+                  }}
+                >
+                  <div className="dsp-module-header">
+                    <span className="settings-card-label">
+                      <AudioLines size={13} color="var(--accent-personal)" />
+                      AUTO-DUCKING (VOICE PRIORITY)
+                    </span>
+                    <button
+                      className={`btn small ${duck.enabled ? "active" : ""}`}
+                      onClick={() => onSetDucking({ ...duck, enabled: !duck.enabled })}
+                    >
+                      <Power size={10} /> {duck.enabled ? "ON" : "OFF"}
+                    </button>
+                  </div>
+
+                  <div className="duck-toggle-groups">
+                    <div className="duck-toggle-group">
+                      <span className="duck-group-label">When voice is active on:</span>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          className={`toggle-chip ${duck.trigger_chat ? "active" : ""}`}
+                          style={
+                            duck.trigger_chat
+                              ? {
+                                  borderColor: channelColor("chat"),
+                                  color: channelColor("chat"),
+                                  background: `${channelColor("chat")}20`,
+                                }
+                              : undefined
+                          }
+                          onClick={() =>
+                            onSetDucking({ ...duck, trigger_chat: !duck.trigger_chat })
+                          }
+                        >
+                          {duck.trigger_chat && <Check size={10} />} CHAT
+                        </button>
+                        <button
+                          className={`toggle-chip ${duck.trigger_mic ? "active" : ""}`}
+                          style={
+                            duck.trigger_mic
+                              ? {
+                                  borderColor: channelColor("mic"),
+                                  color: channelColor("mic"),
+                                  background: `${channelColor("mic")}20`,
+                                }
+                              : undefined
+                          }
+                          onClick={() =>
+                            onSetDucking({ ...duck, trigger_mic: !duck.trigger_mic })
+                          }
+                        >
+                          {duck.trigger_mic && <Check size={10} />} MIC
+                        </button>
                       </div>
                     </div>
 
-                      <div className="route-pills">
-                        {s.kind === "capture" ? (
-                          <span
-                            className="btn small"
-                            style={{
-                              background: `${CHANNEL_META.mic.color}26`,
-                              borderColor: CHANNEL_META.mic.color,
-                              color: CHANNEL_META.mic.color,
-                              cursor: "default",
-                            }}
-                          >
-                            MIC (CAPTURE)
-                          </span>
-                        ) : (
-                          <>
-                            {APP_CHANNELS.map((chId) => {
-                              const active = s.assigned_channel === chId;
-                              const col = CHANNEL_META[chId].color;
-                              return (
-                                <button
-                                  key={chId}
-                                  className="btn small"
-                                  style={
-                                    active
-                                      ? {
-                                          background: `${col}26`,
-                                          borderColor: col,
-                                          color: col,
-                                        }
-                                      : undefined
-                                  }
-                                  onClick={() =>
-                                    onAssignApp(s.process_name, active ? null : chId)
-                                  }
-                                >
-                                  {CHANNEL_META[chId].label}
-                                </button>
-                              );
-                            })}
-                            <button
-                              className={`btn small ${
-                                hiddenSet.has(s.process_name.toLowerCase()) ? "active" : ""
-                              }`}
-                              onClick={() =>
-                                onSetAppHidden(
-                                  s.process_name,
-                                  !hiddenSet.has(s.process_name.toLowerCase())
-                                )
-                              }
-                              title={
-                                hiddenSet.has(s.process_name.toLowerCase())
-                                  ? "Unhide app in Apps to be routed"
-                                  : "Hide app from Apps to be routed"
-                              }
-                            >
-                              {hiddenSet.has(s.process_name.toLowerCase()) ? (
-                                <Eye size={11} />
-                              ) : (
-                                <EyeOff size={11} />
-                              )}
-                            </button>
-                          </>
-                        )}
+                    <div className="duck-toggle-group">
+                      <span className="duck-group-label">Smoothly lower volume on:</span>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          className={`toggle-chip ${duck.target_media ? "active" : ""}`}
+                          style={
+                            duck.target_media
+                              ? {
+                                  borderColor: channelColor("media"),
+                                  color: channelColor("media"),
+                                  background: `${channelColor("media")}20`,
+                                }
+                              : undefined
+                          }
+                          onClick={() =>
+                            onSetDucking({ ...duck, target_media: !duck.target_media })
+                          }
+                        >
+                          {duck.target_media && <Check size={10} />} MEDIA
+                        </button>
+                        <button
+                          className={`toggle-chip ${duck.target_game ? "active" : ""}`}
+                          style={
+                            duck.target_game
+                              ? {
+                                  borderColor: channelColor("game"),
+                                  color: channelColor("game"),
+                                  background: `${channelColor("game")}20`,
+                                }
+                              : undefined
+                          }
+                          onClick={() =>
+                            onSetDucking({ ...duck, target_game: !duck.target_game })
+                          }
+                        >
+                          {duck.target_game && <Check size={10} />} GAME
+                        </button>
                       </div>
+                    </div>
                   </div>
-                ))}
+
+                  <div className="settings-2col">
+                    <div className="param-row">
+                      <div className="param-label">
+                        <span>Voice Threshold</span>
+                        <span>{duck.threshold_db.toFixed(0)} dBFS</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-54}
+                        max={-12}
+                        step={1}
+                        value={duck.threshold_db}
+                        onChange={(e) =>
+                          onSetDucking({
+                            ...duck,
+                            threshold_db: parseFloat(e.target.value),
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="param-row">
+                      <div className="param-label">
+                        <span>Duck Reduction</span>
+                        <span>{duck.reduction_db.toFixed(0)} dB</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-24}
+                        max={-3}
+                        step={1}
+                        value={duck.reduction_db}
+                        onChange={(e) =>
+                          onSetDucking({
+                            ...duck,
+                            reduction_db: parseFloat(e.target.value),
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="param-row">
+                      <div className="param-label">
+                        <span>Ping Filter (Min Duration)</span>
+                        <span>{(duck.min_trigger_ms ?? 150).toFixed(0)} ms</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={500}
+                        step={25}
+                        value={duck.min_trigger_ms ?? 150}
+                        onChange={(e) =>
+                          onSetDucking({
+                            ...duck,
+                            min_trigger_ms: parseFloat(e.target.value),
+                          })
+                        }
+                        title="Ignores brief notification chimes shorter than this duration"
+                      />
+                    </div>
+                    <div className="param-row">
+                      <div className="param-label">
+                        <span>Hold / Release Tail</span>
+                        <span>{duck.release_ms.toFixed(0)} ms</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={150}
+                        max={2000}
+                        step={50}
+                        value={duck.release_ms}
+                        onChange={(e) =>
+                          onSetDucking({
+                            ...duck,
+                            release_ms: parseFloat(e.target.value),
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
-          </div>
 
-          {preset.hidden_apps.length > 0 && (
-            <div>
-              <div className="dsp-module-header" style={{ marginBottom: 8 }}>
-                <span>Hidden Apps (Excluded from "Apps to be routed")</span>
-                <span style={{ fontSize: 10, color: "#64748b", textTransform: "none" }}>
-                  Click an app to restore it to the unassigned tray
-                </span>
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {preset.hidden_apps.map((proc) => (
-                  <button
-                    key={proc}
-                    className="btn small"
-                    onClick={() => onSetAppHidden(proc, false)}
-                    title={`Restore ${proc} to Apps to be routed`}
-                  >
-                    <Eye size={11} /> {proc}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Auto-Ducking (Voice Priority) Settings */}
-          <div className="dsp-module-card" style={{ gap: 8 }}>
-            <div className="dsp-module-header">
-              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <AudioLines size={13} color="var(--accent-personal)" />
-                Auto-Ducking (Voice Priority)
-              </span>
-              <button
-                className={`btn small ${duck.enabled ? "active" : ""}`}
-                onClick={() => onSetDucking({ ...duck, enabled: !duck.enabled })}
-              >
-                <Power size={10} /> {duck.enabled ? "ON" : "OFF"}
-              </button>
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 1fr",
-                gap: 10,
-                fontSize: 11.5,
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Triggers:</span>
-                <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={duck.trigger_chat}
-                    onChange={(e) =>
-                      onSetDucking({ ...duck, trigger_chat: e.target.checked })
-                    }
-                  />
-                  CHAT
-                </label>
-                <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={duck.trigger_mic}
-                    onChange={(e) =>
-                      onSetDucking({ ...duck, trigger_mic: e.target.checked })
-                    }
-                  />
-                  MIC
-                </label>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Duck Targets:</span>
-                <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={duck.target_media}
-                    onChange={(e) =>
-                      onSetDucking({ ...duck, target_media: e.target.checked })
-                    }
-                  />
-                  MEDIA
-                </label>
-                <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={duck.target_game}
-                    onChange={(e) =>
-                      onSetDucking({ ...duck, target_game: e.target.checked })
-                    }
-                  />
-                  GAME
-                </label>
-              </div>
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }}>
-              <div className="param-row">
-                <div className="param-label">
-                  <span>Voice Threshold</span>
-                  <span>{duck.threshold_db.toFixed(0)} dBFS</span>
+            {/* ==================== TAB 5: APPEARANCE ==================== */}
+            {activeTab === "appearance" && (
+              <div className="settings-pane">
+                <div className="settings-pane-head">
+                  <div>
+                    <div className="settings-pane-title">Console Themes &amp; Custom Colors</div>
+                    <div className="settings-pane-sub">
+                      Switch between 12 curated studio themes or customize your UI accent and individual channel strip colors live.
+                    </div>
+                  </div>
                 </div>
-                <input
-                  type="range"
-                  min={-54}
-                  max={-12}
-                  step={1}
-                  value={duck.threshold_db}
-                  onChange={(e) =>
-                    onSetDucking({ ...duck, threshold_db: parseFloat(e.target.value) })
-                  }
-                />
-              </div>
-              <div className="param-row">
-                <div className="param-label">
-                  <span>Duck Amount</span>
-                  <span>{duck.reduction_db.toFixed(0)} dB</span>
-                </div>
-                <input
-                  type="range"
-                  min={-24}
-                  max={-3}
-                  step={1}
-                  value={duck.reduction_db}
-                  onChange={(e) =>
-                    onSetDucking({ ...duck, reduction_db: parseFloat(e.target.value) })
-                  }
-                />
-              </div>
-              <div className="param-row">
-                <div className="param-label">
-                  <span>Ping Filter</span>
-                  <span>{(duck.min_trigger_ms ?? 150).toFixed(0)} ms</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={500}
-                  step={25}
-                  value={duck.min_trigger_ms ?? 150}
-                  onChange={(e) =>
-                    onSetDucking({ ...duck, min_trigger_ms: parseFloat(e.target.value) })
-                  }
-                  title="Minimum sustained voice duration before ducking engages (ignores brief notification pings)"
-                />
-              </div>
-              <div className="param-row">
-                <div className="param-label">
-                  <span>Hold / Release</span>
-                  <span>{duck.release_ms.toFixed(0)} ms</span>
-                </div>
-                <input
-                  type="range"
-                  min={150}
-                  max={2000}
-                  step={50}
-                  value={duck.release_ms}
-                  onChange={(e) =>
-                    onSetDucking({ ...duck, release_ms: parseFloat(e.target.value) })
-                  }
-                />
-              </div>
-            </div>
-          </div>
 
-          {/* Full Settings Backup & Restore */}
-          <div className="dsp-module-card" style={{ gap: 6 }}>
-            <div className="dsp-module-header">
-              <span>Full Settings Backup &amp; Restore</span>
-              <div style={{ display: "flex", gap: 6 }}>
-                <button className="btn small" onClick={onExportFullBackup}>
-                  <Download size={11} /> Export Full Backup
-                </button>
-                <button
-                  className="btn small active"
-                  onClick={() => backupInputRef.current?.click()}
-                >
-                  <Upload size={11} /> Restore Backup
-                </button>
-                <input
-                  ref={backupInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  style={{ display: "none" }}
-                  onChange={handleBackupFile}
-                />
+                {/* 12-Theme Visual Swatch Grid */}
+                <div className="theme-card-grid">
+                  {THEMES.map((t) => {
+                    const isSelected = t.id === theme;
+                    return (
+                      <button
+                        key={t.id}
+                        className={`theme-card ${isSelected ? "selected" : ""}`}
+                        onClick={() => onChangeTheme(t.id)}
+                      >
+                        <div className="theme-card-preview">
+                          {t.swatches.map((hex, i) => (
+                            <span
+                              key={i}
+                              className="theme-card-bar"
+                              style={{ background: hex }}
+                            />
+                          ))}
+                        </div>
+                        <div className="theme-card-body">
+                          <div className="theme-card-title">
+                            <span>{t.name}</span>
+                            {isSelected && <Check size={12} color="var(--accent-personal)" />}
+                          </div>
+                          <div className="theme-card-desc">{t.description}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Custom Accent & Per-Channel Color Overrides */}
+                <div className="settings-card">
+                  <div className="dsp-module-header">
+                    <span className="settings-card-label">
+                      <Palette size={13} color="var(--accent-personal)" />
+                      CUSTOM ACCENT &amp; CHANNEL STRIP COLORS
+                    </span>
+                    {(customColors.accent ||
+                      Object.keys(customColors.channels).length > 0) && (
+                      <button
+                        className="btn small"
+                        onClick={() =>
+                          onChangeCustomColors({ accent: null, channels: {} })
+                        }
+                      >
+                        <RotateCcw size={10} /> Reset to Theme Defaults
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="custom-color-bar">
+                    <label className="custom-color-tile">
+                      <input
+                        type="color"
+                        value={customColors.accent ?? "#38bdf8"}
+                        onChange={(e) =>
+                          onChangeCustomColors({
+                            ...customColors,
+                            accent: e.target.value,
+                          })
+                        }
+                      />
+                      <div>
+                        <div className="custom-color-name">UI ACCENT</div>
+                        <div className="custom-color-hex">
+                          {customColors.accent ?? "Theme"}
+                        </div>
+                      </div>
+                    </label>
+
+                    {CHANNEL_ORDER.map((chId) => {
+                      const resolved = channelColor(chId);
+                      return (
+                        <label
+                          key={chId}
+                          className="custom-color-tile"
+                          title={`Customize ${CHANNEL_META[chId].label} strip, meter & EQ color`}
+                        >
+                          <input
+                            type="color"
+                            value={resolved}
+                            onChange={(e) =>
+                              onChangeCustomColors({
+                                ...customColors,
+                                channels: {
+                                  ...customColors.channels,
+                                  [chId]: e.target.value,
+                                },
+                              })
+                            }
+                          />
+                          <div>
+                            <div
+                              className="custom-color-name"
+                              style={{ color: resolved }}
+                            >
+                              {CHANNEL_META[chId].label}
+                            </div>
+                            <div className="custom-color-hex">{resolved}</div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
-            </div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              Exports or restores your active mixer session, all saved user presets, app routes,
-              hidden apps, auto-ducking rules, console theme, and custom colors in one portable file.
-            </div>
+            )}
+
+            {/* ==================== TAB 6: SYSTEM & IMPORT ==================== */}
+            {activeTab === "system" && (
+              <div className="settings-pane">
+                <div className="settings-pane-head">
+                  <div>
+                    <div className="settings-pane-title">Startup, Importers, Backup &amp; Tools</div>
+                    <div className="settings-pane-sub">
+                      Manage Windows login startup, SteelSeries GG migration, full settings backups, and diagnostic utilities.
+                    </div>
+                  </div>
+                </div>
+
+                {/* Windows Boot Startup Card */}
+                <div className="settings-card">
+                  <div className="dsp-module-header">
+                    <div>
+                      <div className="settings-card-label">
+                        <Power
+                          size={13}
+                          color={autostartEnabled ? "#34d399" : "var(--text-muted)"}
+                        />
+                        LAUNCH AUDIOMIX ON WINDOWS BOOT
+                      </div>
+                      <div className="settings-card-hint" style={{ marginTop: 2 }}>
+                        Starts silently minimized in the system tray on login so your 4 virtual speakers, routing, EQ, and keyboard volume sync are ready automatically.
+                      </div>
+                    </div>
+                    <button
+                      className={`btn small ${autostartEnabled ? "active" : ""}`}
+                      onClick={onToggleAutostart}
+                    >
+                      <Power size={11} /> Boot: {autostartEnabled ? "ON" : "OFF"}
+                    </button>
+                  </div>
+                </div>
+
+                {/* SteelSeries GG Importer + Full Backup */}
+                <div className="device-grid">
+                  <div className="settings-card">
+                    <div className="settings-card-label" style={{ color: "#fdba74" }}>
+                      <Sparkles size={13} color="#fb923c" />
+                      STEELSERIES GG SONAR IMPORTER
+                    </div>
+                    <div className="settings-card-hint">
+                      Read-only import of your active Sonar EQ curves, volumes, devices, or browse 400+ built-in Sonar game &amp; voice presets.
+                    </div>
+                    <div style={{ marginTop: 4 }}>
+                      <button
+                        className="btn small"
+                        onClick={() => {
+                          onClose();
+                          onOpenSonarImport();
+                        }}
+                        style={{
+                          borderColor: "rgba(251, 146, 60, 0.5)",
+                          color: "#fed7aa",
+                        }}
+                      >
+                        <Sparkles size={11} color="#fb923c" /> Open GG Sonar Importer
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="settings-card">
+                    <div className="settings-card-label">
+                      <Download size={13} color="var(--accent-personal)" />
+                      FULL SETTINGS BACKUP &amp; RESTORE
+                    </div>
+                    <div className="settings-card-hint">
+                      Save or restore your active mix, all user presets, app routes, hidden apps, ducking rules, HUD shortcut, theme &amp; custom colors in one file.
+                    </div>
+                    <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                      <button className="btn small" onClick={onExportFullBackup}>
+                        <Download size={11} /> Export Backup
+                      </button>
+                      <button
+                        className="btn small active"
+                        onClick={() => backupInputRef.current?.click()}
+                      >
+                        <Upload size={11} /> Restore Backup
+                      </button>
+                      <input
+                        ref={backupInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        style={{ display: "none" }}
+                        onChange={handleBackupFile}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* DSP Test Signal Generator Utility */}
+                <div className="settings-card">
+                  <div className="dsp-module-header">
+                    <div>
+                      <div className="settings-card-label">
+                        <Waves size={13} color="var(--accent-personal)" />
+                        CHANNEL TEST SIGNAL GENERATOR
+                      </div>
+                      <div className="settings-card-hint" style={{ marginTop: 2 }}>
+                        Reveals the <code>Gen:</code> dropdown (440 Hz, Pink Noise, Chord) on channel strip headers to audition EQ, Noise Gate, Compressor &amp; Limiter behavior.
+                      </div>
+                    </div>
+                    <button
+                      className={`btn small ${preset.show_test_gen ? "active" : ""}`}
+                      onClick={onToggleShowTestGen}
+                    >
+                      <Waves size={11} /> Test Gen: {preset.show_test_gen ? "ON" : "OFF"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
