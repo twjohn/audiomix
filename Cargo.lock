@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "audio-engine"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "nnnoiseless",
  "ringbuf",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "audiomix"
-version = "1.2.3"
+version = "1.2.4"
 dependencies = [
  "audio-engine",
  "cpal",
