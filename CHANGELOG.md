@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Export Confirmation Popup with "Show in File Explorer" (`lib.rs`, `tauriBridge.ts`, `App.tsx`, `index.css`):** Exporting a preset (`.audiomix.json`) or full backup (`audiomix-backup-YYYY-MM-DD.json`) now writes directly to your Windows `Downloads` folder (auto-numbering if a file with that name exists) and displays a confirmation toast with a 1-click **Show in File Explorer** button (`explorer.exe /select,"<path>"`) that highlights the exact exported file.
+
 ## [1.0.0] - 2026-12-24
 
 ### Added

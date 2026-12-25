@@ -468,6 +468,29 @@ export const mixerApi = {
     return invoke<string>("launch_usbip_installer");
   },
 
+  async saveExportFile(
+    fileStem: string,
+    extension: string,
+    content: string
+  ): Promise<string> {
+    if (!isTauriRuntime()) {
+      const blob = new Blob([content], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${fileStem}.${extension}`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return `${fileStem}.${extension}`;
+    }
+    return invoke<string>("save_export_file", { fileStem, extension, content });
+  },
+
+  async revealInExplorer(path: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke("reveal_in_explorer", { path });
+  },
+
   async getAppVersion(): Promise<string> {
     if (!isTauriRuntime()) return "1.0.0";
     return invoke<string>("get_app_version");

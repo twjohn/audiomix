@@ -1792,6 +1792,68 @@ fn list_sonar_channel_presets(
 }
 
 #[tauri::command]
+fn save_export_file(
+    file_stem: String,
+    extension: String,
+    content: String,
+) -> Result<String, String> {
+    let dir = dirs::download_dir()
+        .or_else(dirs::document_dir)
+        .or_else(dirs::home_dir)
+        .ok_or_else(|| "Could not locate Downloads folder".to_string())?;
+    let _ = std::fs::create_dir_all(&dir);
+
+    let safe_stem: String = file_stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let base = if safe_stem.is_empty() {
+        "audiomix_export".to_string()
+    } else {
+        safe_stem
+    };
+    let ext = extension.trim_start_matches('.');
+
+    let mut candidate = dir.join(format!("{base}.{ext}"));
+    let mut n = 1u32;
+    while candidate.exists() && n < 999 {
+        candidate = dir.join(format!("{base} ({n}).{ext}"));
+        n += 1;
+    }
+
+    std::fs::write(&candidate, content)
+        .map_err(|e| format!("Failed to save export file: {e}"))?;
+    Ok(candidate.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn reveal_in_explorer(path: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        // Pass `/select,<path>` as a single raw argument so spaces in paths never break explorer.exe
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", path.replace('"', "")))
+            .spawn()
+            .map_err(|e| format!("Failed to open File Explorer: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+#[tauri::command]
 fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
@@ -3258,6 +3320,8 @@ pub fn run() {
             apply_sonar_channel_preset,
             get_app_version,
             open_releases_page,
+            save_export_file,
+            reveal_in_explorer,
             get_autostart_enabled,
             set_autostart,
         ])

@@ -1760,14 +1760,56 @@ input[type="text"]:focus {
   position: fixed;
   bottom: 16px;
   right: 16px;
-  padding: 9px 14px;
-  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 9px;
   background: var(--bg-toast);
   border: 1px solid var(--accent-personal);
   color: #f8fafc;
   font-size: 12px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-  z-index: 80;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  z-index: 95;
+}
+
+.toast-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-personal-border);
+  background: var(--accent-personal-soft);
+  color: var(--accent-personal-text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter 0.12s ease;
+}
+
+.toast-action-btn:hover {
+  filter: brightness(1.15);
+}
+
+.toast-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.toast-close-btn:hover {
+  color: var(--text-primary);
+  background: rgba(148, 163, 184, 0.14);
 }
 
 .toast-banner.error {

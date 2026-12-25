@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Headphones, Radio, VolumeX } from "lucide-react";
+import { FolderOpen, Headphones, Radio, VolumeX, X } from "lucide-react";
 import {
   AppAudioSession,
   AudioDeviceList,
@@ -141,20 +141,38 @@ export default function App() {
     y: number;
     overTarget: DropTargetId | null;
   } | null>(null);
-  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(
-    null
-  );
+  const [toast, setToast] = useState<{
+    text: string;
+    isError?: boolean;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
 
   // Mutable refs updated directly from Tauri events -> read by 60 FPS Canvas meters & EQ RTA
   const meterRef = useRef<MeterFrame>(emptyMeterFrame());
   const spectrumRef = useRef<number[]>(new Array(64).fill(-72));
 
-  const showToast = useCallback((text: string, isError = false) => {
-    setToast({ text, isError });
-    window.setTimeout(() => {
-      setToast((prev) => (prev?.text === text ? null : prev));
-    }, 3200);
-  }, []);
+  const showToast = useCallback(
+    (
+      text: string,
+      isError = false,
+      action?: { label: string; onClick: () => void }
+    ) => {
+      setToast({
+        text,
+        isError,
+        actionLabel: action?.label,
+        onAction: action?.onClick,
+      });
+      window.setTimeout(
+        () => {
+          setToast((prev) => (prev?.text === text ? null : prev));
+        },
+        action ? 7500 : 3200
+      );
+    },
+    []
+  );
 
   const refreshDevicesAndSessions = useCallback(async () => {
     try {
@@ -430,15 +448,17 @@ export default function App() {
         theme,
         custom_colors: customColors,
       });
-      const blob = new Blob([json], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
       const stamp = new Date().toISOString().slice(0, 10);
-      a.href = url;
-      a.download = `audiomix-backup-${stamp}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast("Exported full AudioMix backup");
+      const savedPath = await mixerApi.saveExportFile(
+        `audiomix-backup-${stamp}`,
+        "json",
+        json
+      );
+      const fileName = savedPath.split(/[\\/]/).pop() ?? savedPath;
+      showToast(`Exported backup: ${fileName}`, false, {
+        label: "Show in File Explorer",
+        onClick: () => void mixerApi.revealInExplorer(savedPath),
+      });
     } catch (err) {
       showToast(String(err), true);
     }
@@ -579,14 +599,13 @@ export default function App() {
   const handleExportJson = async () => {
     try {
       const json = await mixerApi.exportPresetJson();
-      const blob = new Blob([json], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${preset.name.toLowerCase().replace(/\s+/g, "_")}.audiomix.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast("Exported versioned JSON preset");
+      const stem = preset.name.toLowerCase().replace(/\s+/g, "_");
+      const savedPath = await mixerApi.saveExportFile(stem, "audiomix.json", json);
+      const fileName = savedPath.split(/[\\/]/).pop() ?? savedPath;
+      showToast(`Exported preset: ${fileName}`, false, {
+        label: "Show in File Explorer",
+        onClick: () => void mixerApi.revealInExplorer(savedPath),
+      });
     } catch (err) {
       showToast(String(err), true);
     }
@@ -1340,7 +1359,25 @@ export default function App() {
 
       {toast && (
         <div className={`toast-banner ${toast.isError ? "error" : ""}`}>
-          {toast.text}
+          <span>{toast.text}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              className="toast-action-btn"
+              onClick={() => {
+                toast.onAction?.();
+                setToast(null);
+              }}
+            >
+              <FolderOpen size={12} /> {toast.actionLabel}
+            </button>
+          )}
+          <button
+            className="toast-close-btn"
+            onClick={() => setToast(null)}
+            title="Dismiss"
+          >
+            <X size={12} />
+          </button>
         </div>
       )}
     </div>
