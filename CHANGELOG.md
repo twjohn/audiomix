@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-25
+
 ### Added
 - **Push-to-Mute / Push-to-Talk Global Mic Hold Key (`protocol.rs`, `hotkey.rs`, `lib.rs`, `HotkeyRecorder.tsx`, `AppRouterModal.tsx`, `index.css`):** Added a zero-hook, Condvar-idle Win32 `GetAsyncKeyState` hold monitor supporting **Push-to-Mute** (temporarily mutes hardware mic + SteelSeries Alias LED while held and restores prior mute state on release) and **Push-to-Talk** (keeps mic muted until held, with configurable `0–800 ms` release tail delay so syllables never clip). Supports any keyboard key (`CapsLock`, `RightCtrl`, `V`, `Pause`, `F1–F24`, Numpad) and side mouse buttons (`Mouse4`, `Mouse5`, `Mouse3`) via live click-to-record capture or quick-pick chips inside **Settings → HUD & Ducking**.
 
