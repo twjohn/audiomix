@@ -17,11 +17,12 @@ interface OsdToastPayload {
   accent: string;
   icon: string;
   duration_ms: number;
+  position?: string;
   seq: number;
 }
 
 const renderOsdIcon = (icon: string, accent: string) => {
-  const props = { size: 17, color: accent };
+  const props = { size: 13, color: accent };
   switch (icon) {
     case "mic_off":
       return <MicOff {...props} />;
@@ -75,8 +76,15 @@ export const OsdToastView: React.FC = () => {
     return null;
   }
 
+  const alignClass =
+    toast.position === "top_left" || toast.position === "bottom_left"
+      ? "align-left"
+      : toast.position === "top_center"
+        ? "align-center"
+        : "align-right";
+
   return (
-    <div className="osd-stage">
+    <div className={`osd-stage ${alignClass}`}>
       <div
         key={toast.seq}
         className={`osd-pill ${visible ? "show" : "hide"}`}
@@ -86,7 +94,9 @@ export const OsdToastView: React.FC = () => {
           } as React.CSSProperties
         }
       >
-        <div className="osd-icon-badge">{renderOsdIcon(toast.icon, toast.accent || "#38bdf8")}</div>
+        <div className="osd-icon-badge">
+          {renderOsdIcon(toast.icon, toast.accent || "#38bdf8")}
+        </div>
         <div className="osd-text">
           <div className="osd-title">{toast.title}</div>
           <div className="osd-subtitle">{toast.subtitle}</div>

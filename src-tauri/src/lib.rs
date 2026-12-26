@@ -1913,8 +1913,8 @@ fn dismiss_mini_overlay(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-const OSD_W: f64 = 336.0;
-const OSD_H: f64 = 78.0;
+const OSD_W: f64 = 248.0;
+const OSD_H: f64 = 54.0;
 
 #[derive(Clone, serde::Serialize)]
 struct OsdToastPayload {
@@ -1923,6 +1923,7 @@ struct OsdToastPayload {
     accent: String,
     icon: String,
     duration_ms: u32,
+    position: OsdPosition,
     seq: u64,
 }
 
@@ -2043,8 +2044,8 @@ fn layout_osd_bounds(win: &tauri::WebviewWindow, pos: OsdPosition) {
         let scale = win.scale_factor().unwrap_or(1.0);
         let pw = (OSD_W * scale).round() as i32;
         let ph = (OSD_H * scale).round() as i32;
-        let margin = (24.0 * scale).round() as i32;
-        let bottom_margin = (64.0 * scale).round() as i32; // Clear Windows taskbar
+        let margin = (16.0 * scale).round() as i32;
+        let bottom_margin = (56.0 * scale).round() as i32; // Clear Windows taskbar
         let (px, py) = match pos {
             OsdPosition::TopRight => (mx + (mw as i32 - pw - margin).max(margin), my + margin),
             OsdPosition::TopLeft => (mx + margin, my + margin),
@@ -2086,6 +2087,7 @@ fn show_osd_toast(
         accent: accent.to_string(),
         icon: icon.to_string(),
         duration_ms: cfg.duration_ms.clamp(800, 4000),
+        position: cfg.position,
         seq,
     };
 

@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Compact Hotkey OSD Toast Pills (`lib.rs`, `OsdToastView.tsx`, `index.css`):** Shrank the OSD toast window (`248 × 54`, tucked `16px` into the corner) and switched pills to content-hugging `fit-content` sizing with smaller `24px` icon badges and tighter typography so in-game notifications stay unobtrusive.
+
 ## [1.5.2] - 2026-12-26
 
 ### Fixed

@@ -4439,27 +4439,40 @@ html[data-osd="true"] #root {
   height: 100%;
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding: 6px;
+  justify-content: flex-end;
+  padding: 4px;
   box-sizing: border-box;
   background: transparent;
 }
 
+.osd-stage.align-left {
+  justify-content: flex-start;
+}
+
+.osd-stage.align-center {
+  justify-content: center;
+}
+
+.osd-stage.align-right {
+  justify-content: flex-end;
+}
+
 .osd-pill {
   --osd-accent: #38bdf8;
-  width: 100%;
-  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  display: inline-flex;
   align-items: center;
-  gap: 11px;
-  padding: 10px 14px;
-  border-radius: 13px;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
   background: rgba(15, 20, 30, 0.88);
-  backdrop-filter: blur(16px);
+  backdrop-filter: blur(14px);
   border: 1px solid color-mix(in srgb, var(--osd-accent) 45%, rgba(255, 255, 255, 0.14));
   box-shadow:
-    0 10px 28px rgba(0, 0, 0, 0.48),
+    0 6px 18px rgba(0, 0, 0, 0.45),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .osd-pill.show {
@@ -4469,13 +4482,13 @@ html[data-osd="true"] #root {
 
 .osd-pill.hide {
   opacity: 0;
-  transform: translateY(-6px) scale(0.96);
+  transform: translateY(-4px) scale(0.96);
 }
 
 .osd-icon-badge {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
   background: color-mix(in srgb, var(--osd-accent) 18%, rgba(255, 255, 255, 0.04));
   border: 1px solid color-mix(in srgb, var(--osd-accent) 36%, transparent);
   display: flex;
@@ -4485,16 +4498,16 @@ html[data-osd="true"] #root {
 }
 
 .osd-text {
-  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .osd-title {
-  font-size: 13px;
+  font-size: 11.5px;
   font-weight: 700;
+  line-height: 1.2;
   color: #f8fafc;
   letter-spacing: 0.01em;
   white-space: nowrap;
@@ -4503,7 +4516,8 @@ html[data-osd="true"] #root {
 }
 
 .osd-subtitle {
-  font-size: 11px;
+  font-size: 9.5px;
+  line-height: 1.2;
   color: #94a3b8;
   white-space: nowrap;
   overflow: hidden;
@@ -4511,11 +4525,11 @@ html[data-osd="true"] #root {
 }
 
 .osd-brand-dot {
-  width: 7px;
-  height: 7px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--osd-accent);
-  box-shadow: 0 0 10px var(--osd-accent);
+  box-shadow: 0 0 8px var(--osd-accent);
   flex-shrink: 0;
 }
 
