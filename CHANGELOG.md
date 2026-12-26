@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-26
+
 ### Fixed
 - **Hotkey OSD Toast Visibility & Active Game Monitor Targeting (`capabilities/default.json`, `lib.rs`):** Added `"osd"` to Tauri v2's `capabilities/default.json` window ACL list (fixing `mixer://osd-toast` events being blocked in the OSD webview), ensured `win.show()` runs with `WS_EX_NOACTIVATE` pre-applied so WebView2 paints without stealing game focus, and targeted the active foreground window's monitor (`GetForegroundWindow`) so OSD toasts always appear on your game monitor in multi-monitor setups.
 
