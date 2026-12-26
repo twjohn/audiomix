@@ -5,6 +5,8 @@ interface HotkeyRecorderProps {
   value: string;
   onChange: (spec: string) => void;
   placeholder?: string;
+  /** Allow single non-modifier keys (CapsLock, V, etc.) and mouse buttons (Mouse3/4/5) for Push-to-Mute/Talk. */
+  allowSingleKeyAndMouse?: boolean;
 }
 
 const STANDALONE_KEYS = new Set([
@@ -70,6 +72,7 @@ function eventToKeyToken(e: KeyboardEvent): string | null {
     Space: "Space",
     Tab: "Tab",
     Backspace: "Backspace",
+    CapsLock: "CapsLock",
     Pause: "Pause",
     ScrollLock: "ScrollLock",
     Insert: "Insert",
@@ -102,6 +105,7 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
   value,
   onChange,
   placeholder = "Click to record",
+  allowSingleKeyAndMouse = false,
 }) => {
   const [recording, setRecording] = useState(false);
   const [heldMods, setHeldMods] = useState<string[]>([]);
@@ -122,6 +126,21 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
         return;
       }
 
+      if (allowSingleKeyAndMouse) {
+        const singleModMap: Record<string, string> = {
+          ControlRight: "RightCtrl",
+          AltRight: "RightAlt",
+          ShiftRight: "RightShift",
+        };
+        if (singleModMap[e.code] && !e.metaKey) {
+          setRecording(false);
+          setHeldMods([]);
+          setHint(null);
+          onChange(singleModMap[e.code]);
+          return;
+        }
+      }
+
       const mods: string[] = [];
       if (e.ctrlKey) mods.push("Ctrl");
       if (e.altKey) mods.push("Alt");
@@ -135,7 +154,7 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
         return;
       }
 
-      if (mods.length === 0 && !isStandaloneAllowed(token)) {
+      if (!allowSingleKeyAndMouse && mods.length === 0 && !isStandaloneAllowed(token)) {
         setHint("Add Ctrl, Alt, or Shift");
         return;
       }
@@ -157,6 +176,23 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
     };
 
     const onMouseDown = (e: MouseEvent) => {
+      if (allowSingleKeyAndMouse) {
+        const mouseBtnMap: Record<number, string> = {
+          1: "Mouse3",
+          3: "Mouse4",
+          4: "Mouse5",
+        };
+        const mapped = mouseBtnMap[e.button];
+        if (mapped) {
+          e.preventDefault();
+          e.stopPropagation();
+          setRecording(false);
+          setHeldMods([]);
+          setHint(null);
+          onChange(mapped);
+          return;
+        }
+      }
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setRecording(false);
         setHeldMods([]);
@@ -164,15 +200,24 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
       }
     };
 
+    const onAuxClick = (e: MouseEvent) => {
+      if (allowSingleKeyAndMouse && (e.button === 1 || e.button === 3 || e.button === 4)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("auxclick", onAuxClick, true);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("mousedown", onMouseDown, true);
+      window.removeEventListener("auxclick", onAuxClick, true);
     };
-  }, [recording, onChange]);
+  }, [allowSingleKeyAndMouse, recording, onChange]);
 
   const unset = isUnset(value);
   const parts = unset
@@ -196,8 +241,12 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
         }}
         title={
           recording
-            ? "Press any key combo (or Esc to cancel)"
-            : "Click, then press any key combination (e.g. Ctrl+Alt+X, F10, Num5, Pause)"
+            ? allowSingleKeyAndMouse
+              ? "Press any key or Mouse4/Mouse5 (Esc to cancel)"
+              : "Press any key combo (or Esc to cancel)"
+            : allowSingleKeyAndMouse
+              ? "Click, then press any key (CapsLock, V, Pause, RightCtrl) or Mouse4 / Mouse5"
+              : "Click, then press any key combination (e.g. Ctrl+Alt+X, F10, Num5, Pause)"
         }
       >
         {recording ? (
@@ -207,7 +256,9 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
               ? hint
               : heldMods.length > 0
                 ? `${heldMods.join(" + ")} + …`
-                : "Press keys…"}
+                : allowSingleKeyAndMouse
+                  ? "Press key / Mouse4-5…"
+                  : "Press keys…"}
           </span>
         ) : parts.length > 0 ? (
           <span className="hotkey-keycaps">

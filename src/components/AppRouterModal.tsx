@@ -49,6 +49,8 @@ import {
   DuckingConfig,
   ExtraHotkeyAction,
   MixerPreset,
+  PushToConfig,
+  PushToMode,
   UpdateCheckResult,
 } from "../types/mixer";
 import {
@@ -98,6 +100,7 @@ interface AppRouterModalProps {
   onToggleNativeVirtualSpeakers: () => void;
   onSetOverlayHotkey: (hotkey: string) => void;
   onSetExtraHotkey: (action: ExtraHotkeyAction, hotkey: string) => void;
+  onSetPushTo: (cfg: PushToConfig) => void;
   onOpenUsbipDownload: () => void;
   onLaunchUsbipInstaller: () => void;
   onChangeTheme: (theme: ThemeId) => void;
@@ -150,6 +153,8 @@ const EXTRA_HOTKEY_ROWS: {
     desc: "Instantly flips between pinned Output A and Output B",
   },
 ];
+
+const PUSH_TO_QUICK_KEYS = ["Mouse4", "Mouse5", "CapsLock", "RightCtrl", "Pause"];
 
 const FAQ_ITEMS: { id: string; q: string; a: string }[] = [
   {
@@ -236,6 +241,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onToggleNativeVirtualSpeakers,
   onSetOverlayHotkey,
   onSetExtraHotkey,
+  onSetPushTo,
   onOpenUsbipDownload,
   onLaunchUsbipInstaller,
   onChangeTheme,
@@ -366,6 +372,12 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
     auto_chat: true,
   };
   const ignoredAutoCount = preset.auto_route_ignored?.length ?? 0;
+
+  const pushTo: PushToConfig = preset.push_to ?? {
+    mode: "off",
+    key: "",
+    release_delay_ms: 150,
+  };
 
   const unroutedCount = useMemo(
     () =>
@@ -1586,6 +1598,119 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                         </div>
                       );
                     })}
+                  </div>
+                </div>
+
+                {/* Push-to-Mute / Push-to-Talk (Mic Hold Key) */}
+                <div
+                  className="settings-card"
+                  style={{
+                    borderColor:
+                      pushTo.mode !== "off"
+                        ? `${channelColor("mic")}88`
+                        : "var(--border-subtle)",
+                  }}
+                >
+                  <div className="dsp-module-header" style={{ flexWrap: "wrap", gap: 8 }}>
+                    <span className="settings-card-label">
+                      <Mic size={13} color={channelColor("mic")} />
+                      PUSH-TO-MUTE / PUSH-TO-TALK (MIC HOLD KEY)
+                    </span>
+                    <div className="ptt-mode-pills">
+                      {(
+                        [
+                          { id: "off", label: "Off" },
+                          { id: "push_to_mute", label: "Push-to-Mute" },
+                          { id: "push_to_talk", label: "Push-to-Talk" },
+                        ] as { id: PushToMode; label: string }[]
+                      ).map((opt) => {
+                        const active = pushTo.mode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            className={`ptt-mode-btn ${active ? "active" : ""}`}
+                            onClick={() =>
+                              onSetPushTo({ ...pushTo, mode: opt.id })
+                            }
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="settings-card-hint">
+                    {pushTo.mode === "push_to_mute" ? (
+                      <>
+                        Hold <b>{pushTo.key || "your trigger key"}</b> to temporarily mute your hardware mic + SteelSeries Alias LED (great for coughing or talking in the room), then release to go live again.
+                      </>
+                    ) : pushTo.mode === "push_to_talk" ? (
+                      <>
+                        Mic stays muted while idle; hold <b>{pushTo.key || "your trigger key"}</b> to unmute and speak, then release to auto-mute again.
+                      </>
+                    ) : (
+                      <>
+                        Hold any keyboard key or side mouse button (<code>Mouse4</code> / <code>Mouse5</code> / <code>CapsLock</code>) to temporarily mute or talk — zero game input hooks, sleeps at 0% CPU when Off.
+                      </>
+                    )}
+                  </div>
+
+                  <div className="extra-hotkey-row">
+                    <div className="extra-hotkey-info">
+                      <span className="extra-hotkey-name">Hold Trigger Key / Mouse Button</span>
+                      <span className="extra-hotkey-desc">
+                        Click and press any single key, RightCtrl, or Mouse4 / Mouse5
+                      </span>
+                    </div>
+                    <HotkeyRecorder
+                      value={pushTo.key}
+                      allowSingleKeyAndMouse={true}
+                      placeholder="Click & press key…"
+                      onChange={(keySpec) =>
+                        onSetPushTo({
+                          ...pushTo,
+                          key: keySpec === "None" ? "" : keySpec,
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div className="ptt-quick-row">
+                    <span className="ptt-quick-label">Quick pick:</span>
+                    {PUSH_TO_QUICK_KEYS.map((k) => {
+                      const sel = pushTo.key.toLowerCase() === k.toLowerCase();
+                      return (
+                        <button
+                          key={k}
+                          className={`filter-pill ${sel ? "active" : ""}`}
+                          onClick={() => onSetPushTo({ ...pushTo, key: k })}
+                        >
+                          {k}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="param-row" style={{ marginTop: 2 }}>
+                    <div className="param-label">
+                      <span>Release Delay (Tail Hold)</span>
+                      <span>{pushTo.release_delay_ms} ms</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={800}
+                      step={25}
+                      value={pushTo.release_delay_ms}
+                      onChange={(e) =>
+                        onSetPushTo({
+                          ...pushTo,
+                          release_delay_ms: parseInt(e.target.value, 10),
+                        })
+                      }
+                      title="Extra hold time after releasing the key so your last syllable or cough never clips"
+                    />
                   </div>
                 </div>
 

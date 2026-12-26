@@ -130,6 +130,14 @@ export interface AutoRouteConfig {
   auto_chat: boolean;
 }
 
+export type PushToMode = "off" | "push_to_mute" | "push_to_talk";
+
+export interface PushToConfig {
+  mode: PushToMode;
+  key: string;
+  release_delay_ms: number;
+}
+
 export interface UpdateCheckResult {
   status: "up_to_date" | "update_available" | "private_or_unavailable";
   current_version: string;
@@ -168,6 +176,7 @@ export interface MixerPreset {
   extra_hotkeys: HotkeyBindings;
   auto_route: AutoRouteConfig;
   auto_route_ignored: string[];
+  push_to: PushToConfig;
 }
 
 export interface ChannelMeter {

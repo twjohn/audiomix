@@ -9,8 +9,10 @@
 //! - `OutputSwitch` (1-click Quick Output A ↔ B toggle)
 
 use std::collections::HashMap;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
+use audio_engine::protocol::{PushToConfig, PushToMode};
 use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
@@ -19,8 +21,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    MOD_SHIFT, MOD_WIN,
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
+    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -365,4 +367,228 @@ pub fn parse_hotkey_spec(spec: &str) -> Result<Option<(HOT_KEY_MODIFIERS, u32)>,
         return Err("Shortcut must include a modifier key (Ctrl, Alt, Shift, or Win).".to_string());
     }
     Ok(Some((mods, key)))
+}
+
+/// Parse a Push-to-Mute / Push-to-Talk hold key spec into one or more Win32 virtual key codes.
+/// Supports standalone keyboard keys (including `CapsLock`, `RightCtrl`, `RightAlt`, `V`, `Pause`,
+/// `F1..F24`, Numpad) as well as mouse buttons (`Mouse3`, `Mouse4`, `Mouse5`) and modifier combos.
+pub fn parse_push_to_vks(spec: &str) -> Result<Vec<i32>, String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("disabled")
+    {
+        return Ok(Vec::new());
+    }
+
+    let mut vks = Vec::new();
+    for part in trimmed.split('+').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let lower = part.to_ascii_lowercase();
+        let vk: i32 = match lower.as_str() {
+            "mouse3" | "middlemouse" | "mbutton" => 0x04,
+            "mouse4" | "xbutton1" | "mouseback" => 0x05,
+            "mouse5" | "xbutton2" | "mouseforward" => 0x06,
+            "ctrl" | "control" => 0x11,
+            "lctrl" | "leftctrl" | "controlleft" => 0xA2,
+            "rctrl" | "rightctrl" | "controlright" => 0xA3,
+            "alt" => 0x12,
+            "lalt" | "leftalt" | "altleft" => 0xA4,
+            "ralt" | "rightalt" | "altright" => 0xA5,
+            "shift" => 0x10,
+            "lshift" | "leftshift" | "shiftleft" => 0xA0,
+            "rshift" | "rightshift" | "shiftright" => 0xA1,
+            "capslock" | "caps" => 0x14,
+            "space" => 0x20,
+            "tab" => 0x09,
+            "backspace" | "bksp" => 0x08,
+            "pause" | "break" => 0x13,
+            "scrolllock" | "scroll" => 0x91,
+            "insert" | "ins" => 0x2D,
+            "delete" | "del" => 0x2E,
+            "home" => 0x24,
+            "end" => 0x23,
+            "pageup" | "pgup" => 0x21,
+            "pagedown" | "pgdn" => 0x22,
+            "left" | "arrowleft" => 0x25,
+            "up" | "arrowup" => 0x26,
+            "right" | "arrowright" => 0x27,
+            "down" | "arrowdown" => 0x28,
+            "tilde" | "backquote" | "`" => 0xC0,
+            "-" | "minus" => 0xBD,
+            "=" | "equal" | "plus" => 0xBB,
+            "[" | "bracketleft" => 0xDB,
+            "]" | "bracketright" => 0xDD,
+            "\\" | "backslash" => 0xDC,
+            ";" | "semicolon" => 0xBA,
+            "'" | "quote" => 0xDE,
+            "," | "comma" => 0xBC,
+            "." | "period" => 0xBE,
+            "/" | "slash" => 0xBF,
+            "num*" | "numpadmultiply" => 0x6A,
+            "num+" | "numpadadd" => 0x6B,
+            "num-" | "numpadsubtract" => 0x6D,
+            "num." | "numpaddecimal" => 0x6E,
+            "num/" | "numpaddivide" => 0x6F,
+            s if (s.starts_with("num") || s.starts_with("numpad"))
+                && s.trim_start_matches("numpad").trim_start_matches("num").len() == 1 =>
+            {
+                let digit = s.trim_start_matches("numpad").trim_start_matches("num");
+                let n = digit
+                    .parse::<i32>()
+                    .map_err(|_| format!("Unsupported numpad key: '{part}'"))?;
+                if (0..=9).contains(&n) {
+                    0x60 + n
+                } else {
+                    return Err(format!("Unsupported numpad key: '{part}'"));
+                }
+            }
+            s if s.len() == 1 => {
+                let b = s.as_bytes()[0].to_ascii_uppercase();
+                if b.is_ascii_uppercase() || b.is_ascii_digit() {
+                    b as i32
+                } else {
+                    return Err(format!("Unsupported Push-to key: '{part}'"));
+                }
+            }
+            s if s.starts_with('f') && s.len() <= 3 => {
+                let n = s[1..]
+                    .parse::<i32>()
+                    .map_err(|_| format!("Unsupported function key: '{part}'"))?;
+                if (1..=24).contains(&n) {
+                    0x70 + (n - 1)
+                } else {
+                    return Err(format!("Unsupported function key: '{part}'"));
+                }
+            }
+            _ => return Err(format!("Unsupported Push-to key token: '{part}'")),
+        };
+        if !vks.contains(&vk) {
+            vks.push(vk);
+        }
+    }
+    Ok(vks)
+}
+
+struct PushToShared {
+    mode: PushToMode,
+    vks: Vec<i32>,
+    release_delay_ms: u32,
+}
+
+/// Zero-hook, zero-idle-CPU global Push-to-Mute / Push-to-Talk key & mouse-button monitor.
+/// Sleeps on a `Condvar` when disabled (`PushToMode::Off`) and polls `GetAsyncKeyState`
+/// at 50 Hz (~0.01% CPU, zero game input hook latency) only while armed.
+pub struct PushToManager {
+    state: Arc<(Mutex<PushToShared>, Condvar)>,
+}
+
+impl PushToManager {
+    pub fn spawn<F>(initial: &PushToConfig, on_hold_change: F) -> Self
+    where
+        F: Fn(PushToMode, bool) + Send + 'static,
+    {
+        let init_vks = parse_push_to_vks(&initial.key).unwrap_or_default();
+        let state = Arc::new((
+            Mutex::new(PushToShared {
+                mode: initial.mode,
+                vks: init_vks,
+                release_delay_ms: initial.release_delay_ms.min(1000),
+            }),
+            Condvar::new(),
+        ));
+
+        #[cfg(windows)]
+        {
+            let bg = Arc::clone(&state);
+            std::thread::Builder::new()
+                .name("audiomix-push-to-mic".to_string())
+                .spawn(move || {
+                    let mut active_held = false;
+                    let mut active_mode = PushToMode::Off;
+                    let mut release_deadline: Option<Instant> = None;
+
+                    loop {
+                        let (mode, vks, release_delay_ms) = {
+                            let (lock, cvar) = &*bg;
+                            let mut guard = lock.lock().unwrap();
+                            while guard.mode == PushToMode::Off || guard.vks.is_empty() {
+                                if active_held {
+                                    active_held = false;
+                                    release_deadline = None;
+                                    let prev_mode = active_mode;
+                                    drop(guard);
+                                    on_hold_change(prev_mode, false);
+                                    guard = lock.lock().unwrap();
+                                }
+                                active_mode = guard.mode;
+                                guard = cvar.wait(guard).unwrap();
+                            }
+                            (guard.mode, guard.vks.clone(), guard.release_delay_ms)
+                        };
+
+                        if mode != active_mode {
+                            active_held = false;
+                            release_deadline = None;
+                            active_mode = mode;
+                        }
+
+                        let physically_down = unsafe {
+                            vks.iter()
+                                .all(|&vk| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0)
+                        };
+
+                        if physically_down {
+                            release_deadline = None;
+                            if !active_held {
+                                active_held = true;
+                                on_hold_change(mode, true);
+                            }
+                        } else if active_held {
+                            if release_delay_ms == 0 {
+                                active_held = false;
+                                release_deadline = None;
+                                on_hold_change(mode, false);
+                            } else {
+                                let now = Instant::now();
+                                let deadline = *release_deadline.get_or_insert_with(|| {
+                                    now + Duration::from_millis(release_delay_ms as u64)
+                                });
+                                if now >= deadline {
+                                    active_held = false;
+                                    release_deadline = None;
+                                    on_hold_change(mode, false);
+                                }
+                            }
+                        }
+
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                })
+                .expect("failed to spawn push-to-mic monitor thread");
+        }
+
+        #[cfg(not(windows))]
+        {
+            let _ = on_hold_change;
+        }
+
+        Self { state }
+    }
+
+    pub fn update(&self, cfg: &PushToConfig) -> Result<(), String> {
+        let vks = parse_push_to_vks(&cfg.key)?;
+        if cfg.mode != PushToMode::Off && vks.is_empty() {
+            // Allow saving mode with empty key (arms automatically once user binds a key)
+        }
+        let (lock, cvar) = &*self.state;
+        {
+            let mut guard = lock.lock().unwrap();
+            guard.mode = cfg.mode;
+            guard.vks = vks;
+            guard.release_delay_ms = cfg.release_delay_ms.min(1000);
+        }
+        cvar.notify_all();
+        Ok(())
+    }
 }

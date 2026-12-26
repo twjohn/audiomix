@@ -23,7 +23,7 @@ use audio_engine::policy_config::{
 use audio_engine::protocol::{
     AppRouteEntry, AppTrimEntry, AutoRouteConfig, BusId, ChannelEnhancerConfig, ChannelId,
     CompressorConfig, DenoiseConfig, DuckingConfig, EngineCommand, EqBandConfig, GateConfig,
-    LimiterConfig, MeterFrame, MixerPreset, TestSignalType, NUM_CHANNELS,
+    LimiterConfig, MeterFrame, MixerPreset, PushToConfig, PushToMode, TestSignalType, NUM_CHANNELS,
 };
 use audio_engine::usbip_audio::{
     find_usbip_exe, is_process_elevated, launch_downloaded_usbip_installer,
@@ -50,7 +50,9 @@ use crate::audio_host::{enumerate_devices, AudioDeviceList, AudioSupervisor, Str
 use crate::autostart::{
     is_autostart_enabled, set_autostart_enabled, spawn_focus_listener, SingleInstanceGuard,
 };
-use crate::hotkey::{GlobalHotkeyManager, HotkeyAction};
+use crate::hotkey::{
+    parse_push_to_vks, GlobalHotkeyManager, HotkeyAction, PushToManager,
+};
 use crate::presets::{
     delete_user_preset, has_saved_session, list_all_presets, load_all_user_presets,
     load_last_session, load_preset_by_name, load_window_geometry, restore_user_presets,
@@ -237,6 +239,7 @@ struct AppState {
     tap_rx: Arc<Mutex<HeapCons<[f32; 5]>>>,
     native_host: Arc<NativeVirtualAudioHost>,
     hotkey_mgr: Mutex<Option<GlobalHotkeyManager>>,
+    push_to_mgr: Mutex<Option<PushToManager>>,
 }
 
 impl AppState {
@@ -1084,6 +1087,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         let existing_quick_b = rt.preset.quick_output_b.clone();
         let existing_auto_route = rt.preset.auto_route;
         let existing_auto_ignored = rt.preset.auto_route_ignored.clone();
+        let existing_push_to = rt.preset.push_to.clone();
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -1107,6 +1111,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         rt.preset.quick_output_b = existing_quick_b;
         rt.preset.auto_route = existing_auto_route;
         rt.preset.auto_route_ignored = existing_auto_ignored;
+        rt.preset.push_to = existing_push_to;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -1989,6 +1994,68 @@ fn set_extra_hotkey(
     Ok(copy)
 }
 
+fn apply_mic_hardware_mute_state(app: &AppHandle, state: &AppState, muted: bool) {
+    let mic_dev = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.preset.channels[ChannelId::Mic.index()].stream_mute = muted;
+        rt.handle.send(EngineCommand::SetBusMute {
+            ch: ChannelId::Mic,
+            bus: BusId::Stream,
+            muted,
+        });
+        rt.preset.channels[ChannelId::Mic.index()]
+            .input_device
+            .clone()
+    };
+    if let Ok(updated) = set_hardware_mic_mute(mic_dev.as_deref(), muted) {
+        let muted_flag = updated.muted;
+        let _ = app.emit("mixer://mic-hw-status", updated);
+        refresh_tray_ui(app, Some(muted_flag));
+    }
+}
+
+#[tauri::command]
+fn set_push_to(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: PushToConfig,
+) -> Result<MixerPreset, String> {
+    let normalized = PushToConfig {
+        mode: config.mode,
+        key: config.key.trim().to_string(),
+        release_delay_ms: config.release_delay_ms.min(1000),
+    };
+    let vks = parse_push_to_vks(&normalized.key)?;
+    {
+        let guard = state.push_to_mgr.lock().unwrap();
+        if let Some(mgr) = guard.as_ref() {
+            mgr.update(&normalized)?;
+        }
+    }
+    let (prev_armed_ptt, next_armed_ptt, copy) = {
+        let mut rt = state.runtime.lock().unwrap();
+        let prev_ptt = rt.preset.push_to.mode == PushToMode::PushToTalk
+            && !parse_push_to_vks(&rt.preset.push_to.key)
+                .unwrap_or_default()
+                .is_empty();
+        let next_ptt = normalized.mode == PushToMode::PushToTalk && !vks.is_empty();
+        rt.preset.push_to = normalized;
+        let copy = rt.preset.clone();
+        save_last_session(&copy);
+        (prev_ptt, next_ptt, copy)
+    };
+
+    if !prev_armed_ptt && next_armed_ptt {
+        // Arming Push-to-Talk starts with the mic muted until the user holds the talk key
+        apply_mic_hardware_mute_state(&app, &state, true);
+    } else if prev_armed_ptt && !next_armed_ptt {
+        // Leaving Push-to-Talk restores an open mic so the user isn't stranded muted
+        apply_mic_hardware_mute_state(&app, &state, false);
+    }
+
+    Ok(copy)
+}
+
 #[tauri::command]
 fn set_always_on_top(
     app: AppHandle,
@@ -2095,6 +2162,11 @@ fn import_full_backup(
             }
         }
     }
+    if let Ok(guard) = state.push_to_mgr.lock() {
+        if let Some(mgr) = guard.as_ref() {
+            let _ = mgr.update(&preset_copy.push_to);
+        }
+    }
 
     state.rebuild_audio();
     refresh_tray_ui(&app, None);
@@ -2139,6 +2211,7 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         let existing_quick_b = rt.preset.quick_output_b.clone();
         let existing_auto_route = rt.preset.auto_route;
         let existing_auto_ignored = rt.preset.auto_route_ignored.clone();
+        let existing_push_to = rt.preset.push_to.clone();
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -2168,6 +2241,7 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         rt.preset.quick_output_b = existing_quick_b;
         rt.preset.auto_route = existing_auto_route;
         rt.preset.auto_route_ignored = existing_auto_ignored;
+        rt.preset.push_to = existing_push_to;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -3676,6 +3750,7 @@ pub fn run() {
     }
     let auto_attach_native = initial_preset.native_virtual_speakers;
     let initial_hotkeys = collect_all_hotkeys(&initial_preset);
+    let initial_push_to = initial_preset.push_to.clone();
     let native_host = Arc::new(NativeVirtualAudioHost::new(USBIP_DEFAULT_PORT));
     let (supervisor, stream_meta, handle, meter_rx, tap_rx) =
         AudioSupervisor::spawn(&initial_preset, Arc::clone(&native_host));
@@ -3716,6 +3791,7 @@ pub fn run() {
             tap_rx,
             native_host,
             hotkey_mgr: Mutex::new(None),
+            push_to_mgr: Mutex::new(None),
         })
         .setup(move |app| {
             // Restore remembered window size & position before showing (or hide if `--minimized`)
@@ -4105,6 +4181,53 @@ pub fn run() {
             if let Some(state) = app.try_state::<AppState>() {
                 *state.hotkey_mgr.lock().unwrap() = Some(mgr);
             }
+
+            // Global Push-to-Mute / Push-to-Talk hold monitor (zero-hook, Condvar-idle when Off)
+            let ptt_app = app.handle().clone();
+            let pre_hold_mic_muted = Arc::new(AtomicBool::new(false));
+            if initial_push_to.mode == PushToMode::PushToTalk
+                && !parse_push_to_vks(&initial_push_to.key)
+                    .unwrap_or_default()
+                    .is_empty()
+            {
+                if let Some(state) = app.try_state::<AppState>() {
+                    apply_mic_hardware_mute_state(app.handle(), &state, true);
+                }
+            }
+            let ptt_mgr = PushToManager::spawn(&initial_push_to, move |mode, held| {
+                let Some(state) = ptt_app.try_state::<AppState>() else {
+                    return;
+                };
+                match mode {
+                    PushToMode::Off => {}
+                    PushToMode::PushToMute => {
+                        if held {
+                            let mic_dev = {
+                                let rt = state.runtime.lock().unwrap();
+                                rt.preset.channels[ChannelId::Mic.index()]
+                                    .input_device
+                                    .clone()
+                            };
+                            let was_muted = get_hardware_mic_status(mic_dev.as_deref()).muted;
+                            pre_hold_mic_muted.store(was_muted, Ordering::Relaxed);
+                            if !was_muted {
+                                apply_mic_hardware_mute_state(&ptt_app, &state, true);
+                            }
+                        } else {
+                            let was_muted = pre_hold_mic_muted.load(Ordering::Relaxed);
+                            if !was_muted {
+                                apply_mic_hardware_mute_state(&ptt_app, &state, false);
+                            }
+                        }
+                    }
+                    PushToMode::PushToTalk => {
+                        apply_mic_hardware_mute_state(&ptt_app, &state, !held);
+                    }
+                }
+            });
+            if let Some(state) = app.try_state::<AppState>() {
+                *state.push_to_mgr.lock().unwrap() = Some(ptt_mgr);
+            }
             let focus_handle = app.handle().clone();
             spawn_focus_listener(move || {
                 show_main_window(&focus_handle);
@@ -4207,6 +4330,7 @@ pub fn run() {
             start_overlay_drag,
             set_overlay_hotkey,
             set_extra_hotkey,
+            set_push_to,
             set_quick_outputs,
             toggle_quick_output,
             set_always_on_top,

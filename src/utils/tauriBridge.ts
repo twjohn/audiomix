@@ -19,6 +19,7 @@ import {
   MeterFrame,
   MixerPreset,
   PresetSummary,
+  PushToConfig,
   SonarConfigSummary,
   SonarImportOptions,
   SonarPreview,
@@ -139,6 +140,11 @@ export function fallbackPreset(): MixerPreset {
       auto_chat: true,
     },
     auto_route_ignored: [],
+    push_to: {
+      mode: "off",
+      key: "",
+      release_delay_ms: 150,
+    },
   };
 }
 
@@ -335,6 +341,11 @@ export const mixerApi = {
   ): Promise<MixerPreset> {
     if (!isTauriRuntime()) return fallbackPreset();
     return invoke<MixerPreset>("set_extra_hotkey", { action, hotkey });
+  },
+
+  async setPushTo(config: PushToConfig): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return { ...fallbackPreset(), push_to: config };
+    return invoke<MixerPreset>("set_push_to", { config });
   },
 
   async setQuickOutputs(

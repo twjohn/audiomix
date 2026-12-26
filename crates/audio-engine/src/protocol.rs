@@ -427,6 +427,41 @@ pub struct HotkeyBindings {
     pub output_switch: String,
 }
 
+fn default_ptt_release_ms() -> u32 {
+    150
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushToMode {
+    #[default]
+    Off,
+    PushToMute,
+    PushToTalk,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PushToConfig {
+    #[serde(default)]
+    pub mode: PushToMode,
+    /// Hold trigger key or mouse button (e.g. "Mouse4", "Mouse5", "CapsLock", "Pause", "V", "RightCtrl").
+    #[serde(default)]
+    pub key: String,
+    /// Extra hold tail in milliseconds after releasing the key (0..=1000 ms, default 150 ms).
+    #[serde(default = "default_ptt_release_ms")]
+    pub release_delay_ms: u32,
+}
+
+impl Default for PushToConfig {
+    fn default() -> Self {
+        Self {
+            mode: PushToMode::Off,
+            key: String::new(),
+            release_delay_ms: default_ptt_release_ms(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AutoRouteConfig {
     /// Master switch for automatic routing of newly launched unassigned playback apps.
@@ -515,6 +550,9 @@ pub struct MixerPreset {
     /// Process names manually unassigned by the user so Auto-Route won't re-assign them automatically.
     #[serde(default)]
     pub auto_route_ignored: Vec<String>,
+    /// Global Push-to-Mute / Push-to-Talk microphone hold key configuration.
+    #[serde(default)]
+    pub push_to: PushToConfig,
 }
 
 impl Default for MixerPreset {
@@ -577,6 +615,7 @@ impl Default for MixerPreset {
             extra_hotkeys: HotkeyBindings::default(),
             auto_route: AutoRouteConfig::default(),
             auto_route_ignored: Vec::new(),
+            push_to: PushToConfig::default(),
         }
     }
 }

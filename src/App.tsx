@@ -23,6 +23,7 @@ import {
   MeterFrame,
   MixerPreset,
   PresetSummary,
+  PushToConfig,
   TestSignalType,
 } from "./types/mixer";
 import { fallbackPreset, mixerApi } from "./utils/tauriBridge";
@@ -902,6 +903,15 @@ export default function App() {
     }
   };
 
+  const handleSetPushTo = async (cfg: PushToConfig) => {
+    try {
+      const updated = await mixerApi.setPushTo(cfg);
+      setPreset(updated);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
   const handleSetOverlayHotkey = async (hotkey: string) => {
     try {
       const updated = await mixerApi.setOverlayHotkey(hotkey);
@@ -1459,6 +1469,7 @@ export default function App() {
           }
           onSetOverlayHotkey={(hk) => void handleSetOverlayHotkey(hk)}
           onSetExtraHotkey={(act, hk) => void handleSetExtraHotkey(act, hk)}
+          onSetPushTo={(cfg) => void handleSetPushTo(cfg)}
           onOpenUsbipDownload={() => void handleOpenUsbipDownload()}
           onLaunchUsbipInstaller={() => void handleLaunchUsbipInstaller()}
           onChangeTheme={handleChangeTheme}
