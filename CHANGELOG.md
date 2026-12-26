@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.4] - 2026-12-26
+
 ### Changed
 - **1-Click Admin Boot Task Under `System & Import` (`autostart.rs`, `lib.rs`, `AppRouterModal.tsx`):** Removed the redundant `Copy Boot Task` PowerShell clipboard button from the `Virtual Speakers` status bar and replaced it with an optional 1-click **Install Admin Boot Task** button inside **Settings → System & Import → Launch AudioMix on Windows Boot** (registers the elevated Windows Scheduled Task directly via UAC when needed — zero manual PowerShell copy-pasting).
 
