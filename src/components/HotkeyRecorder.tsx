@@ -1,0 +1,238 @@
+import React, { useEffect, useRef, useState } from "react";
+import { Keyboard, X } from "lucide-react";
+
+interface HotkeyRecorderProps {
+  value: string;
+  onChange: (spec: string) => void;
+  placeholder?: string;
+}
+
+const STANDALONE_KEYS = new Set([
+  "Pause",
+  "ScrollLock",
+  "Insert",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  "Num0",
+  "Num1",
+  "Num2",
+  "Num3",
+  "Num4",
+  "Num5",
+  "Num6",
+  "Num7",
+  "Num8",
+  "Num9",
+  "Num*",
+  "Num+",
+  "Num-",
+  "Num.",
+  "Num/",
+]);
+
+function isStandaloneAllowed(keyToken: string): boolean {
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(keyToken)) return true;
+  return STANDALONE_KEYS.has(keyToken);
+}
+
+function eventToKeyToken(e: KeyboardEvent): string | null {
+  const code = e.code;
+  if (
+    code === "ControlLeft" ||
+    code === "ControlRight" ||
+    code === "AltLeft" ||
+    code === "AltRight" ||
+    code === "ShiftLeft" ||
+    code === "ShiftRight" ||
+    code === "MetaLeft" ||
+    code === "MetaRight"
+  ) {
+    return null;
+  }
+
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+  if (/^Numpad[0-9]$/.test(code)) return `Num${code.slice(6)}`;
+
+  const codeMap: Record<string, string> = {
+    NumpadMultiply: "Num*",
+    NumpadAdd: "Num+",
+    NumpadSubtract: "Num-",
+    NumpadDecimal: "Num.",
+    NumpadDivide: "Num/",
+    ArrowLeft: "Left",
+    ArrowRight: "Right",
+    ArrowUp: "Up",
+    ArrowDown: "Down",
+    Space: "Space",
+    Tab: "Tab",
+    Backspace: "Backspace",
+    Pause: "Pause",
+    ScrollLock: "ScrollLock",
+    Insert: "Insert",
+    Delete: "Delete",
+    Home: "Home",
+    End: "End",
+    PageUp: "PageUp",
+    PageDown: "PageDown",
+    Backquote: "`",
+    Minus: "-",
+    Equal: "=",
+    BracketLeft: "[",
+    BracketRight: "]",
+    Backslash: "\\",
+    Semicolon: ";",
+    Quote: "'",
+    Comma: ",",
+    Period: ".",
+    Slash: "/",
+  };
+  return codeMap[code] ?? null;
+}
+
+function isUnset(val: string): boolean {
+  const t = val.trim().toLowerCase();
+  return t === "" || t === "none" || t === "off" || t === "disabled";
+}
+
+export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
+  value,
+  onChange,
+  placeholder = "Click to record",
+}) => {
+  const [recording, setRecording] = useState(false);
+  const [heldMods, setHeldMods] = useState<string[]>([]);
+  const [hint, setHint] = useState<string | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!recording) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.code === "Escape") {
+        setRecording(false);
+        setHeldMods([]);
+        setHint(null);
+        return;
+      }
+
+      const mods: string[] = [];
+      if (e.ctrlKey) mods.push("Ctrl");
+      if (e.altKey) mods.push("Alt");
+      if (e.shiftKey) mods.push("Shift");
+      if (e.metaKey) mods.push("Win");
+      setHeldMods(mods);
+
+      const token = eventToKeyToken(e);
+      if (!token) {
+        setHint(null);
+        return;
+      }
+
+      if (mods.length === 0 && !isStandaloneAllowed(token)) {
+        setHint("Add Ctrl, Alt, or Shift");
+        return;
+      }
+
+      const spec = [...mods, token].join("+");
+      setRecording(false);
+      setHeldMods([]);
+      setHint(null);
+      onChange(spec);
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const mods: string[] = [];
+      if (e.ctrlKey) mods.push("Ctrl");
+      if (e.altKey) mods.push("Alt");
+      if (e.shiftKey) mods.push("Shift");
+      if (e.metaKey) mods.push("Win");
+      setHeldMods(mods);
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setRecording(false);
+        setHeldMods([]);
+        setHint(null);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("mousedown", onMouseDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("mousedown", onMouseDown, true);
+    };
+  }, [recording, onChange]);
+
+  const unset = isUnset(value);
+  const parts = unset
+    ? []
+    : value
+        .split("+")
+        .map((p) => p.trim())
+        .filter(Boolean);
+
+  return (
+    <div className="hotkey-recorder-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className={`hotkey-recorder-btn ${recording ? "recording" : ""} ${
+          unset ? "unset" : ""
+        }`}
+        onClick={() => {
+          setRecording((r) => !r);
+          setHeldMods([]);
+          setHint(null);
+        }}
+        title={
+          recording
+            ? "Press any key combo (or Esc to cancel)"
+            : "Click, then press any key combination (e.g. Ctrl+Alt+X, F10, Num5, Pause)"
+        }
+      >
+        {recording ? (
+          <span className="hotkey-recording-prompt">
+            <Keyboard size={11} />
+            {hint
+              ? hint
+              : heldMods.length > 0
+                ? `${heldMods.join(" + ")} + …`
+                : "Press keys…"}
+          </span>
+        ) : parts.length > 0 ? (
+          <span className="hotkey-keycaps">
+            {parts.map((part, idx) => (
+              <React.Fragment key={`${part}-${idx}`}>
+                {idx > 0 && <span className="hotkey-plus">+</span>}
+                <kbd className="hotkey-cap-pill">{part}</kbd>
+              </React.Fragment>
+            ))}
+          </span>
+        ) : (
+          <span className="hotkey-placeholder">{placeholder}</span>
+        )}
+      </button>
+
+      {!unset && !recording && (
+        <button
+          type="button"
+          className="hotkey-clear-btn"
+          onClick={() => onChange("None")}
+          title="Clear / disable this hotkey"
+        >
+          <X size={11} />
+        </button>
+      )}
+    </div>
+  );
+};

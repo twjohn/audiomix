@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{ChannelId, NUM_CHANNELS};
+use crate::protocol::{AutoRouteConfig, ChannelId, NUM_CHANNELS};
 
 fn default_trim_volume() -> f32 {
     1.0
@@ -33,6 +33,9 @@ pub struct AppAudioSession {
     /// Friendly names of Windows render endpoints where this session is currently `AudioSessionStateActive`.
     #[serde(default)]
     pub active_endpoints: Vec<String>,
+    /// Full executable image path (used for smart game-folder auto-routing).
+    #[serde(default)]
+    pub exe_path: String,
     pub process_name: String,
     pub display_name: String,
     pub kind: SessionKind,
@@ -251,13 +254,13 @@ mod imp {
         }
     }
 
-    fn process_name_from_pid(pid: u32) -> String {
+    fn process_info_from_pid(pid: u32) -> (String, String) {
         if pid == 0 {
-            return "System Sounds".to_string();
+            return ("System Sounds".to_string(), String::new());
         }
         unsafe {
             let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                return format!("PID {pid}");
+                return (format!("PID {pid}"), String::new());
             };
             let mut buf = [0u16; 512];
             let mut size = buf.len() as u32;
@@ -270,15 +273,20 @@ mod imp {
             let _ = CloseHandle(handle);
             if ok.is_ok() && size > 0 {
                 let full = String::from_utf16_lossy(&buf[..size as usize]);
-                Path::new(&full)
+                let name = Path::new(&full)
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or(&full)
-                    .to_string()
+                    .to_string();
+                (name, full)
             } else {
-                format!("PID {pid}")
+                (format!("PID {pid}"), String::new())
             }
         }
+    }
+
+    fn process_name_from_pid(pid: u32) -> String {
+        process_info_from_pid(pid).0
     }
 
     fn pretty_name(process_name: &str, raw_display: &str) -> String {
@@ -387,20 +395,28 @@ mod imp {
                     continue;
                 }
 
-                let (process_name, display_name) = if is_system_sounds {
-                    ("System Sounds".to_string(), "System Sounds".to_string())
+                let (process_name, display_name, exe_path) = if is_system_sounds {
+                    (
+                        "System Sounds".to_string(),
+                        "System Sounds".to_string(),
+                        String::new(),
+                    )
                 } else {
-                    let pname = process_name_from_pid(pid);
+                    let (pname, full_path) = process_info_from_pid(pid);
                     let pname_lower = pname.to_ascii_lowercase();
                     if is_windows_toast_host(&pname_lower) && kind == SessionKind::Playback {
-                        ("System Sounds".to_string(), "System Sounds".to_string())
+                        (
+                            "System Sounds".to_string(),
+                            "System Sounds".to_string(),
+                            full_path,
+                        )
                     } else if kind == SessionKind::Playback
                         && is_discord_binary(&pname_lower)
                     {
                         let (role_proc, role_disp) =
                             classify_discord_playback_role(pid, &pname_lower)
                                 .unwrap_or(("Discord (Voice)", "Discord (Voice)"));
-                        (role_proc.to_string(), role_disp.to_string())
+                        (role_proc.to_string(), role_disp.to_string(), full_path)
                     } else {
                         if is_excluded(&pname) {
                             continue;
@@ -411,7 +427,7 @@ mod imp {
                             .map(|p| pwstr_to_string_and_free(p))
                             .unwrap_or_default();
                         let dname = pretty_name(&pname, &raw_display);
-                        (pname, dname)
+                        (pname, dname, full_path)
                     }
                 };
 
@@ -479,6 +495,7 @@ mod imp {
                     } else {
                         Vec::new()
                     },
+                    exe_path,
                     process_name,
                     display_name,
                     kind,
@@ -547,6 +564,9 @@ mod imp {
                         {
                             existing.active_endpoints.push(ep);
                         }
+                    }
+                    if existing.exe_path.is_empty() && !s.exe_path.is_empty() {
+                        existing.exe_path = s.exe_path;
                     }
                     if s.is_active {
                         existing.is_active = true;
@@ -949,10 +969,254 @@ mod imp {
 
 pub use imp::{enumerate_and_sync, WindowsMeterSampler};
 
+/// Pure heuristic classifier for **Smart Auto-Route** rules.
+/// Inspects a newly discovered unassigned playback session's `process_name` and full `exe_path`
+/// and maps known voice/comms apps to `Chat`, browsers/music players to `Media`, and games
+/// (installed under Steam/Epic/Riot/Battle.net/XboxGames/GOG/EA/Ubisoft/Rockstar or matching
+/// common game binaries) to `Game`.
+pub fn classify_smart_auto_route(
+    process_name: &str,
+    exe_path: &str,
+    cfg: &AutoRouteConfig,
+) -> Option<ChannelId> {
+    if !cfg.enabled {
+        return None;
+    }
+    let proc_l = process_name.trim().to_ascii_lowercase();
+    let path_l = exe_path.trim().to_ascii_lowercase().replace('/', "\\");
+
+    if proc_l.is_empty() || proc_l == "system sounds" {
+        return None;
+    }
+
+    // 1. Voice & Comms -> CHAT
+    if cfg.auto_chat {
+        const CHAT_EXACT: &[&str] = &[
+            "discord (voice)",
+            "ts3client_win64.exe",
+            "ts3client_win32.exe",
+            "teamspeak.exe",
+            "mumble.exe",
+            "zoom.exe",
+            "ms-teams.exe",
+            "teams.exe",
+            "slack.exe",
+            "skype.exe",
+            "guilded.exe",
+            "ventrilo.exe",
+            "element.exe",
+            "telegram.exe",
+            "whatsapp.exe",
+            "signal.exe",
+            "ciscocollabhost.exe",
+            "webexmta.exe",
+        ];
+        if CHAT_EXACT.contains(&proc_l.as_str()) {
+            return Some(ChannelId::Chat);
+        }
+    }
+
+    // 2. Browsers & Media/Music Players -> MEDIA
+    if cfg.auto_media {
+        const MEDIA_EXACT: &[&str] = &[
+            "discord (media)",
+            "chrome.exe",
+            "firefox.exe",
+            "msedge.exe",
+            "brave.exe",
+            "opera.exe",
+            "opera_gx.exe",
+            "vivaldi.exe",
+            "waterfox.exe",
+            "librewolf.exe",
+            "zen.exe",
+            "arc.exe",
+            "spotify.exe",
+            "youtube-music-desktop-app.exe",
+            "applemusic.exe",
+            "itunes.exe",
+            "tidal.exe",
+            "vlc.exe",
+            "mpv.exe",
+            "mpc-hc64.exe",
+            "mpc-hc.exe",
+            "mpc-be64.exe",
+            "foobar2000.exe",
+            "musicbee.exe",
+            "winamp.exe",
+            "plex.exe",
+            "plexamp.exe",
+            "cider.exe",
+            "amazon music.exe",
+            "deezer.exe",
+            "qobuz.exe",
+        ];
+        if MEDIA_EXACT.contains(&proc_l.as_str()) {
+            return Some(ChannelId::Media);
+        }
+    }
+
+    // 3. Games -> GAME (game library install paths + Unreal/known game binaries)
+    if cfg.auto_games {
+        const NON_GAME_STEAM_UTILS: &[&str] = &[
+            "steamwebhelper.exe",
+            "wallpaper32.exe",
+            "wallpaper64.exe",
+            "losslessscaling.exe",
+            "soundpad.exe",
+            "obs64.exe",
+            "obs32.exe",
+            "blender.exe",
+            "aseprite.exe",
+        ];
+        if NON_GAME_STEAM_UTILS.contains(&proc_l.as_str()) {
+            return None;
+        }
+
+        const GAME_PATH_MARKERS: &[&str] = &[
+            "\\steamapps\\common\\",
+            "\\epic games\\",
+            "\\riot games\\",
+            "\\battle.net\\",
+            "\\xboxgames\\",
+            "\\gog galaxy\\games\\",
+            "\\gog games\\",
+            "\\ea games\\",
+            "\\origin games\\",
+            "\\ubisoft game launcher\\games\\",
+            "\\rockstar games\\",
+            "\\blizzard\\",
+            "\\hoyogame\\",
+            "\\mihoyo\\",
+            "\\curseforge\\minecraft\\",
+            "\\prismlauncher\\",
+            "\\modrinthapp\\",
+        ];
+        if !path_l.is_empty() && GAME_PATH_MARKERS.iter().any(|m| path_l.contains(m)) {
+            return Some(ChannelId::Game);
+        }
+
+        if proc_l.ends_with("-win64-shipping.exe")
+            || proc_l.ends_with("-win32-shipping.exe")
+            || matches!(
+                proc_l.as_str(),
+                "robloxplayerbeta.exe"
+                    | "minecraft.windows.exe"
+                    | "valorant-win64-shipping.exe"
+                    | "league of legends.exe"
+                    | "overwatch.exe"
+                    | "cs2.exe"
+                    | "dota2.exe"
+                    | "fortniteclient-win64-shipping.exe"
+                    | "r5apex.exe"
+                    | "r5apex_dx12.exe"
+                    | "eldenring.exe"
+                    | "genshinimpact.exe"
+                    | "starrail.exe"
+                    | "helldivers2.exe"
+                    | "destiny2.exe"
+                    | "cod.exe"
+                    | "wow.exe"
+                    | "wowclassic.exe"
+                    | "ffxiv_dx11.exe"
+                    | "pathofexilesteam.exe"
+                    | "pathofexile.exe"
+                    | "escapefromtarkov.exe"
+                    | "baldursgate3.exe"
+                    | "bg3_dx11.exe"
+                    | "cyberpunk2077.exe"
+                    | "gta5.exe"
+            )
+        {
+            return Some(ChannelId::Game);
+        }
+    }
+
+    None
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn test_classify_smart_auto_route_games_media_chat_and_exclusions() {
+        let cfg = AutoRouteConfig::default();
+
+        // Steam / Epic / Unreal Shipping games -> GAME
+        assert_eq!(
+            classify_smart_auto_route(
+                "CoreKeeper.exe",
+                r"D:\SteamLibrary\steamapps\common\Core Keeper\CoreKeeper.exe",
+                &cfg
+            ),
+            Some(ChannelId::Game)
+        );
+        assert_eq!(
+            classify_smart_auto_route(
+                "MyGame-Win64-Shipping.exe",
+                r"C:\Games\MyGame\Binaries\Win64\MyGame-Win64-Shipping.exe",
+                &cfg
+            ),
+            Some(ChannelId::Game)
+        );
+        // Steam utility (Wallpaper Engine) must NOT auto-route to GAME
+        assert_eq!(
+            classify_smart_auto_route(
+                "wallpaper64.exe",
+                r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe",
+                &cfg
+            ),
+            None
+        );
+
+        // Browsers & Music -> MEDIA
+        assert_eq!(
+            classify_smart_auto_route(
+                "firefox.exe",
+                r"C:\Program Files\Mozilla Firefox\firefox.exe",
+                &cfg
+            ),
+            Some(ChannelId::Media)
+        );
+        assert_eq!(
+            classify_smart_auto_route("Spotify.exe", "", &cfg),
+            Some(ChannelId::Media)
+        );
+
+        // Voice apps -> CHAT
+        assert_eq!(
+            classify_smart_auto_route("Zoom.exe", "", &cfg),
+            Some(ChannelId::Chat)
+        );
+        assert_eq!(
+            classify_smart_auto_route("ts3client_win64.exe", "", &cfg),
+            Some(ChannelId::Chat)
+        );
+
+        // Respect individual category toggles & master disable
+        let no_games = AutoRouteConfig {
+            auto_games: false,
+            ..cfg
+        };
+        assert_eq!(
+            classify_smart_auto_route(
+                "CoreKeeper.exe",
+                r"D:\SteamLibrary\steamapps\common\Core Keeper\CoreKeeper.exe",
+                &no_games
+            ),
+            None
+        );
+        let disabled = AutoRouteConfig {
+            enabled: false,
+            ..cfg
+        };
+        assert_eq!(
+            classify_smart_auto_route("Spotify.exe", "", &disabled),
+            None
+        );
+    }
 
     #[test]
     fn test_windows_meter_sampler_filters_loopback_mirrors() {

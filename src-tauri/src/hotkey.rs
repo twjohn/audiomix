@@ -291,9 +291,11 @@ pub fn parse_hotkey_spec(spec: &str) -> Result<Option<(HOT_KEY_MODIFIERS, u32)>,
             "win" | "super" | "meta" => mods |= MOD_WIN,
             "space" => vk = Some(0x20),
             "tab" => vk = Some(0x09),
+            "backspace" | "bksp" => vk = Some(0x08),
             "pause" | "break" => vk = Some(0x13),
             "scrolllock" | "scroll" => vk = Some(0x91),
             "insert" | "ins" => vk = Some(0x2D),
+            "delete" | "del" => vk = Some(0x2E),
             "home" => vk = Some(0x24),
             "end" => vk = Some(0x23),
             "pageup" | "pgup" => vk = Some(0x21),
@@ -307,6 +309,31 @@ pub fn parse_hotkey_spec(spec: &str) -> Result<Option<(HOT_KEY_MODIFIERS, u32)>,
             "=" | "equal" | "plus" => vk = Some(0xBB),
             "[" | "bracketleft" => vk = Some(0xDB),
             "]" | "bracketright" => vk = Some(0xDD),
+            "\\" | "backslash" => vk = Some(0xDC),
+            ";" | "semicolon" => vk = Some(0xBA),
+            "'" | "quote" => vk = Some(0xDE),
+            "," | "comma" => vk = Some(0xBC),
+            "." | "period" => vk = Some(0xBE),
+            "/" | "slash" => vk = Some(0xBF),
+            "num*" | "numpadmultiply" => vk = Some(0x6A),
+            "num+" | "numpadadd" => vk = Some(0x6B),
+            "num-" | "numpadsubtract" => vk = Some(0x6D),
+            "num." | "numpaddecimal" => vk = Some(0x6E),
+            "num/" | "numpaddivide" => vk = Some(0x6F),
+            s if (s.starts_with("num") || s.starts_with("numpad"))
+                && s.trim_start_matches("numpad").trim_start_matches("num").len() == 1 =>
+            {
+                let digit = s.trim_start_matches("numpad").trim_start_matches("num");
+                if let Ok(n) = digit.parse::<u32>() {
+                    if n <= 9 {
+                        vk = Some(0x60 + n);
+                    } else {
+                        return Err(format!("Unsupported numpad key: '{part}'"));
+                    }
+                } else {
+                    return Err(format!("Unsupported numpad key: '{part}'"));
+                }
+            }
             s if s.len() == 1 => {
                 let b = s.as_bytes()[0].to_ascii_uppercase();
                 if b.is_ascii_uppercase() || b.is_ascii_digit() {
@@ -317,7 +344,7 @@ pub fn parse_hotkey_spec(spec: &str) -> Result<Option<(HOT_KEY_MODIFIERS, u32)>,
             }
             s if s.starts_with('f') && s.len() <= 3 => {
                 if let Ok(n) = s[1..].parse::<u32>() {
-                    if (1..=12).contains(&n) {
+                    if (1..=24).contains(&n) {
                         vk = Some(0x70 + (n - 1));
                     } else {
                         return Err(format!("Unsupported function key: '{part}'"));
@@ -331,7 +358,9 @@ pub fn parse_hotkey_spec(spec: &str) -> Result<Option<(HOT_KEY_MODIFIERS, u32)>,
     }
 
     let key = vk.ok_or_else(|| format!("Shortcut '{spec}' is missing a main key (e.g. M or Left)."))?;
-    let is_standalone_ok = (0x70..=0x7B).contains(&key) || key == 0x13 || key == 0x91;
+    let is_standalone_ok = (0x70..=0x87).contains(&key) // F1..F24
+        || (0x60..=0x6F).contains(&key) // Numpad keys
+        || matches!(key, 0x13 | 0x91 | 0x21 | 0x22 | 0x23 | 0x24 | 0x2D); // Pause, ScrollLock, PgUp/Dn, Home/End, Ins
     if mods.0 == 0 && !is_standalone_ok {
         return Err("Shortcut must include a modifier key (Ctrl, Alt, Shift, or Win).".to_string());
     }

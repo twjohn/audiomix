@@ -3,6 +3,7 @@ import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import {
   AppAudioSession,
   AudioDeviceList,
+  AutoRouteConfig,
   BusId,
   ChannelEnhancerConfig,
   ChannelId,
@@ -131,6 +132,13 @@ export function fallbackPreset(): MixerPreset {
       chatmix_chat: "",
       output_switch: "",
     },
+    auto_route: {
+      enabled: true,
+      auto_games: true,
+      auto_media: true,
+      auto_chat: true,
+    },
+    auto_route_ignored: [],
   };
 }
 
@@ -181,6 +189,16 @@ export const mixerApi = {
       processName,
       channel,
     });
+  },
+
+  async setAutoRoute(config: AutoRouteConfig): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return { ...fallbackPreset(), auto_route: config };
+    return invoke<MixerPreset>("set_auto_route", { config });
+  },
+
+  async clearAutoRouteIgnored(): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("clear_auto_route_ignored");
   },
 
   setAppTrim(processName: string, volume: number, muted: boolean) {
@@ -649,5 +667,10 @@ export const mixerApi = {
   async subscribeChatMixSync(cb: (value: number) => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return listen<number>("mixer://chatmix-sync", (e) => cb(e.payload));
+  },
+
+  async subscribeAutoRouted(cb: (summary: string[]) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<string[]>("mixer://auto-routed", (e) => cb(e.payload));
   },
 };

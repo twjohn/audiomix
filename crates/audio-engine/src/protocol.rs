@@ -427,6 +427,33 @@ pub struct HotkeyBindings {
     pub output_switch: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutoRouteConfig {
+    /// Master switch for automatic routing of newly launched unassigned playback apps.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Auto-route games (Steam, Epic, Battle.net, Riot, XboxGames, GOG, EA, Ubisoft, etc.) -> GAME.
+    #[serde(default = "default_true")]
+    pub auto_games: bool,
+    /// Auto-route browsers & music/media players -> MEDIA.
+    #[serde(default = "default_true")]
+    pub auto_media: bool,
+    /// Auto-route voice & comms apps (TeamSpeak, Zoom, Teams, Slack, Mumble, etc.) -> CHAT.
+    #[serde(default = "default_true")]
+    pub auto_chat: bool,
+}
+
+impl Default for AutoRouteConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_games: true,
+            auto_media: true,
+            auto_chat: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MixerPreset {
     pub schema_version: u32,
@@ -482,6 +509,12 @@ pub struct MixerPreset {
     /// Extra global system-wide hotkeys for in-game control (Mic Mute, Master Mute, ChatMix, Output A/B).
     #[serde(default)]
     pub extra_hotkeys: HotkeyBindings,
+    /// Smart auto-routing rules for newly detected unassigned playback apps.
+    #[serde(default)]
+    pub auto_route: AutoRouteConfig,
+    /// Process names manually unassigned by the user so Auto-Route won't re-assign them automatically.
+    #[serde(default)]
+    pub auto_route_ignored: Vec<String>,
 }
 
 impl Default for MixerPreset {
@@ -542,6 +575,8 @@ impl Default for MixerPreset {
             quick_output_a: None,
             quick_output_b: None,
             extra_hotkeys: HotkeyBindings::default(),
+            auto_route: AutoRouteConfig::default(),
+            auto_route_ignored: Vec::new(),
         }
     }
 }

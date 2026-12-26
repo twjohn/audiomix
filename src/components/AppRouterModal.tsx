@@ -41,6 +41,7 @@ import {
 import {
   AppAudioSession,
   AudioDeviceList,
+  AutoRouteConfig,
   BusId,
   CHANNEL_META,
   CHANNEL_ORDER,
@@ -57,6 +58,7 @@ import {
   ThemeId,
 } from "../themes";
 import { isTauriRuntime, mixerApi } from "../utils/tauriBridge";
+import { HotkeyRecorder } from "./HotkeyRecorder";
 
 export type SettingsTab =
   | "apps"
@@ -88,6 +90,8 @@ interface AppRouterModalProps {
   onToggleQuickOutput: () => void;
   onSetChannelInputDevice: (channel: ChannelId, device: string | null) => void;
   onSetAppHidden: (processName: string, hidden: boolean) => void;
+  onSetAutoRoute: (cfg: AutoRouteConfig) => void;
+  onClearAutoRouteIgnored: () => void;
   onToggleShowTestGen: () => void;
   onSetDucking: (cfg: DuckingConfig) => void;
   onToggleVirtualDspMode: () => void;
@@ -113,46 +117,37 @@ const HOTKEY_CHOICES: { value: string; label: string; hint?: string }[] = [
   { value: "F9", label: "F9", hint: "Single key" },
   { value: "Win+Alt+A", label: "Win + Alt + A" },
   { value: "Alt+Shift+M", label: "Alt + Shift + M" },
-  { value: "Ctrl+Shift+A", label: "Ctrl + Shift + A" },
-  { value: "Ctrl+Alt+A", label: "Ctrl + Alt + A" },
-  { value: "None", label: "Disabled" },
 ];
 
 const EXTRA_HOTKEY_ROWS: {
   action: ExtraHotkeyAction;
   label: string;
   desc: string;
-  choices: string[];
 }[] = [
   {
     action: "mic_mute",
     label: "Mic Mute Toggle",
     desc: "Toggles hardware mic mute + Alias LED + tray badge",
-    choices: ["None", "Pause", "ScrollLock", "F10", "Ctrl+Alt+X", "Ctrl+Shift+M", "Alt+Shift+X"],
   },
   {
     action: "master_mute",
     label: "Master Mute Toggle",
     desc: "Mutes Personal Master Bus + Windows system volume",
-    choices: ["None", "F11", "Ctrl+Alt+S", "Alt+Shift+S", "Ctrl+Shift+S"],
   },
   {
     action: "chatmix_game",
     label: "ChatMix → More Game",
     desc: "Nudges ChatMix 15% toward Game audio",
-    choices: ["None", "Ctrl+Alt+Left", "Ctrl+Alt+[", "Ctrl+Alt+-", "Alt+Shift+Left"],
   },
   {
     action: "chatmix_chat",
     label: "ChatMix → More Chat",
     desc: "Nudges ChatMix 15% toward Voice Chat",
-    choices: ["None", "Ctrl+Alt+Right", "Ctrl+Alt+]", "Ctrl+Alt+=", "Alt+Shift+Right"],
   },
   {
     action: "output_switch",
     label: "Output Switch (A ↔ B)",
     desc: "Instantly flips between pinned Output A and Output B",
-    choices: ["None", "F12", "Ctrl+Alt+O", "Alt+Shift+O", "Ctrl+Shift+O"],
   },
 ];
 
@@ -233,6 +228,8 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onToggleQuickOutput,
   onSetChannelInputDevice,
   onSetAppHidden,
+  onSetAutoRoute,
+  onClearAutoRouteIgnored,
   onToggleShowTestGen,
   onSetDucking,
   onToggleVirtualDspMode,
@@ -361,6 +358,14 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
     release_ms: 650,
     min_trigger_ms: 150,
   };
+
+  const autoRoute: AutoRouteConfig = preset.auto_route ?? {
+    enabled: true,
+    auto_games: true,
+    auto_media: true,
+    auto_chat: true,
+  };
+  const ignoredAutoCount = preset.auto_route_ignored?.length ?? 0;
 
   const unroutedCount = useMemo(
     () =>
@@ -599,6 +604,110 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                     <div className="settings-pane-sub">
                       Click a channel to route an app into its dedicated fader, 10-band EQ &amp; DSP. Use the inline trim slider &amp; mute button to balance individual apps inside the same channel (double-click slider to reset to 100%).
                     </div>
+                  </div>
+                </div>
+
+                {/* Smart Auto-Routing Rules */}
+                <div
+                  className="settings-card compact"
+                  style={{
+                    borderColor: autoRoute.enabled
+                      ? "var(--accent-personal-border)"
+                      : "var(--border-subtle)",
+                  }}
+                >
+                  <div className="dsp-module-header" style={{ flexWrap: "wrap", gap: 6 }}>
+                    <span className="settings-card-label">
+                      <Sparkles size={12} color="var(--accent-personal)" />
+                      SMART AUTO-ROUTING (NEW APPS &amp; GAMES)
+                    </span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      {ignoredAutoCount > 0 && (
+                        <button
+                          className="btn small"
+                          onClick={onClearAutoRouteIgnored}
+                          title="Allow Smart Auto-Route to re-assign apps you previously unassigned"
+                        >
+                          <RotateCcw size={10} /> Reset {ignoredAutoCount} manual
+                        </button>
+                      )}
+                      <button
+                        className={`btn small ${autoRoute.enabled ? "active" : ""}`}
+                        onClick={() =>
+                          onSetAutoRoute({ ...autoRoute, enabled: !autoRoute.enabled })
+                        }
+                      >
+                        <Power size={10} /> {autoRoute.enabled ? "Auto: ON" : "Auto: OFF"}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="autoroute-chips-row">
+                    <button
+                      className={`toggle-chip ${autoRoute.auto_games ? "active" : ""}`}
+                      disabled={!autoRoute.enabled}
+                      style={
+                        autoRoute.enabled && autoRoute.auto_games
+                          ? {
+                              borderColor: channelColor("game"),
+                              color: channelColor("game"),
+                              background: `${channelColor("game")}20`,
+                            }
+                          : undefined
+                      }
+                      onClick={() =>
+                        onSetAutoRoute({
+                          ...autoRoute,
+                          auto_games: !autoRoute.auto_games,
+                        })
+                      }
+                      title="Steam, Epic, Riot, Battle.net, XboxGames, GOG, EA, Ubisoft & Unreal games -> GAME"
+                    >
+                      {autoRoute.auto_games && <Check size={10} />} Games → GAME
+                    </button>
+                    <button
+                      className={`toggle-chip ${autoRoute.auto_media ? "active" : ""}`}
+                      disabled={!autoRoute.enabled}
+                      style={
+                        autoRoute.enabled && autoRoute.auto_media
+                          ? {
+                              borderColor: channelColor("media"),
+                              color: channelColor("media"),
+                              background: `${channelColor("media")}20`,
+                            }
+                          : undefined
+                      }
+                      onClick={() =>
+                        onSetAutoRoute({
+                          ...autoRoute,
+                          auto_media: !autoRoute.auto_media,
+                        })
+                      }
+                      title="Browsers (Firefox, Chrome, Edge, Brave) & music players (Spotify, YouTube Music, VLC) -> MEDIA"
+                    >
+                      {autoRoute.auto_media && <Check size={10} />} Browsers &amp; Music → MEDIA
+                    </button>
+                    <button
+                      className={`toggle-chip ${autoRoute.auto_chat ? "active" : ""}`}
+                      disabled={!autoRoute.enabled}
+                      style={
+                        autoRoute.enabled && autoRoute.auto_chat
+                          ? {
+                              borderColor: channelColor("chat"),
+                              color: channelColor("chat"),
+                              background: `${channelColor("chat")}20`,
+                            }
+                          : undefined
+                      }
+                      onClick={() =>
+                        onSetAutoRoute({
+                          ...autoRoute,
+                          auto_chat: !autoRoute.auto_chat,
+                        })
+                      }
+                      title="Voice & comms apps (TeamSpeak, Mumble, Zoom, Teams, Slack) -> CHAT"
+                    >
+                      {autoRoute.auto_chat && <Check size={10} />} Voice Apps → CHAT
+                    </button>
                   </div>
                 </div>
 
@@ -1412,17 +1521,21 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                   </div>
                 </div>
 
-                {/* Global HUD Hotkey Keycap Selector */}
+                {/* Global HUD Hotkey Recorder + Quick Presets */}
                 <div className="settings-card">
-                  <div className="dsp-module-header">
+                  <div className="dsp-module-header" style={{ flexWrap: "wrap", gap: 8 }}>
                     <span className="settings-card-label">
                       <Keyboard size={13} color="var(--accent-personal)" />
                       GAME BAR HUD SHORTCUT (GLOBAL WINDOWS HOTKEY)
                     </span>
-                    <span className="status-badge ok">{currentHotkey}</span>
+                    <HotkeyRecorder
+                      value={currentHotkey}
+                      onChange={onSetOverlayHotkey}
+                      placeholder="Click to record"
+                    />
                   </div>
                   <div className="settings-card-hint">
-                    Press from any app or borderless game — even while minimized in the tray — to summon the frosted-glass Audio Mixer HUD. Press again, hit <b>Esc</b>, or click outside to dismiss.
+                    Click the recorder above and press any key combo (including <code>F1–F24</code>, Numpad, or modifiers), or pick a quick preset below. Press from any game or the tray to summon AudioMix HUD.
                   </div>
                   <div className="hotkey-grid">
                     {HOTKEY_CHOICES.map((opt) => {
@@ -1444,7 +1557,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                   </div>
                 </div>
 
-                {/* Extra Global In-Game Hotkeys */}
+                {/* Extra Global In-Game Hotkeys (Custom Key-Capture Recorders) */}
                 <div className="settings-card">
                   <div className="dsp-module-header">
                     <span className="settings-card-label">
@@ -1452,35 +1565,24 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                       IN-GAME GLOBAL HOTKEYS (ZERO-CPU WIN32)
                     </span>
                     <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                      Works in games &amp; tray
+                      Click any slot &amp; press keys · Esc cancels
                     </span>
                   </div>
                   <div className="extra-hotkeys-list">
                     {EXTRA_HOTKEY_ROWS.map((row) => {
                       const rawVal = preset.extra_hotkeys?.[row.action] ?? "";
                       const curVal = rawVal.trim() === "" ? "None" : rawVal;
-                      const options = row.choices.includes(curVal)
-                        ? row.choices
-                        : [curVal, ...row.choices];
                       return (
                         <div key={row.action} className="extra-hotkey-row">
                           <div className="extra-hotkey-info">
                             <span className="extra-hotkey-name">{row.label}</span>
                             <span className="extra-hotkey-desc">{row.desc}</span>
                           </div>
-                          <select
-                            className="extra-hotkey-select"
+                          <HotkeyRecorder
                             value={curVal}
-                            onChange={(e) =>
-                              onSetExtraHotkey(row.action, e.target.value)
-                            }
-                          >
-                            {options.map((opt) => (
-                              <option key={opt} value={opt}>
-                                {opt === "None" ? "Disabled" : opt}
-                              </option>
-                            ))}
-                          </select>
+                            onChange={(spec) => onSetExtraHotkey(row.action, spec)}
+                            placeholder="Click to record"
+                          />
                         </div>
                       );
                     })}

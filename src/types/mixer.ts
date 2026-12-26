@@ -123,6 +123,13 @@ export interface HotkeyBindings {
   output_switch: string;
 }
 
+export interface AutoRouteConfig {
+  enabled: boolean;
+  auto_games: boolean;
+  auto_media: boolean;
+  auto_chat: boolean;
+}
+
 export interface UpdateCheckResult {
   status: "up_to_date" | "update_available" | "private_or_unavailable";
   current_version: string;
@@ -159,6 +166,8 @@ export interface MixerPreset {
   quick_output_a: string | null;
   quick_output_b: string | null;
   extra_hotkeys: HotkeyBindings;
+  auto_route: AutoRouteConfig;
+  auto_route_ignored: string[];
 }
 
 export interface ChannelMeter {

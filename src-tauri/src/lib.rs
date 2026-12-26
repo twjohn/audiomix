@@ -21,9 +21,9 @@ use audio_engine::policy_config::{
     set_process_render_device, set_system_default_capture_device, set_system_default_render_device,
 };
 use audio_engine::protocol::{
-    AppRouteEntry, AppTrimEntry, BusId, ChannelEnhancerConfig, ChannelId, CompressorConfig,
-    DenoiseConfig, DuckingConfig, EngineCommand, EqBandConfig, GateConfig, LimiterConfig,
-    MeterFrame, MixerPreset, TestSignalType, NUM_CHANNELS,
+    AppRouteEntry, AppTrimEntry, AutoRouteConfig, BusId, ChannelEnhancerConfig, ChannelId,
+    CompressorConfig, DenoiseConfig, DuckingConfig, EngineCommand, EqBandConfig, GateConfig,
+    LimiterConfig, MeterFrame, MixerPreset, TestSignalType, NUM_CHANNELS,
 };
 use audio_engine::usbip_audio::{
     find_usbip_exe, is_process_elevated, launch_downloaded_usbip_installer,
@@ -32,8 +32,8 @@ use audio_engine::usbip_audio::{
 };
 use audio_engine::wasapi_loopback::spawn_wasapi_loopback_analyzer;
 use audio_engine::wasapi_sessions::{
-    enumerate_and_sync, AppAudioSession, ChannelSessionTargets, SessionKind, WindowsMeterSampler,
-    WindowsPeakSnapshot,
+    classify_smart_auto_route, enumerate_and_sync, AppAudioSession, ChannelSessionTargets,
+    SessionKind, WindowsMeterSampler, WindowsPeakSnapshot,
 };
 use audio_engine::{would_create_feedback_loop, EngineHandle};
 use ringbuf::traits::Consumer;
@@ -376,6 +376,83 @@ fn sync_windows_app_endpoints(
     }
 }
 
+/// Automatically assign newly detected unassigned playback apps based on the user's
+/// `AutoRouteConfig` (Steam/Epic/Riot/Battle.net/Xbox games -> GAME, browsers & music -> MEDIA,
+/// voice apps -> CHAT), skipping hidden or manually unassigned apps.
+fn apply_smart_auto_routes(
+    rt: &mut MixerRuntime,
+    sessions: &mut [AppAudioSession],
+) -> Vec<(String, ChannelId)> {
+    let cfg = rt.preset.auto_route;
+    if !cfg.enabled {
+        return Vec::new();
+    }
+    let mut newly_routed = Vec::new();
+    for s in sessions.iter_mut() {
+        if s.kind != SessionKind::Playback || s.assigned_channel.is_some() {
+            continue;
+        }
+        let is_hidden = rt
+            .preset
+            .hidden_apps
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(&s.process_name));
+        let is_ignored = rt
+            .preset
+            .auto_route_ignored
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(&s.process_name));
+        if is_hidden || is_ignored {
+            continue;
+        }
+        if let Some(ch) = classify_smart_auto_route(&s.process_name, &s.exe_path, &cfg) {
+            if !rt
+                .preset
+                .app_routes
+                .iter()
+                .any(|r| r.process_name.eq_ignore_ascii_case(&s.process_name))
+            {
+                rt.preset.app_routes.push(AppRouteEntry {
+                    process_name: s.process_name.clone(),
+                    channel: ch,
+                });
+            }
+            rt.routes
+                .insert(s.process_name.to_ascii_lowercase(), ch);
+            s.assigned_channel = Some(ch);
+            newly_routed.push((s.display_name.clone(), ch));
+        }
+    }
+    if !newly_routed.is_empty() {
+        rt.mark_preset_dirty();
+    }
+    newly_routed
+}
+
+#[tauri::command]
+fn set_auto_route(state: State<'_, AppState>, config: AutoRouteConfig) -> MixerPreset {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset.auto_route = config;
+    if config.enabled {
+        rt.sessions_dirty = true;
+    }
+    let copy = rt.preset.clone();
+    save_last_session(&copy);
+    copy
+}
+
+#[tauri::command]
+fn clear_auto_route_ignored(state: State<'_, AppState>) -> MixerPreset {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset.auto_route_ignored.clear();
+    if rt.preset.auto_route.enabled {
+        rt.sessions_dirty = true;
+    }
+    let copy = rt.preset.clone();
+    save_last_session(&copy);
+    copy
+}
+
 #[tauri::command]
 fn set_app_route(
     state: State<'_, AppState>,
@@ -387,11 +464,17 @@ fn set_app_route(
         rt.preset
             .app_routes
             .retain(|r| !r.process_name.eq_ignore_ascii_case(&process_name));
+        rt.preset
+            .auto_route_ignored
+            .retain(|p| !p.eq_ignore_ascii_case(&process_name));
         if let Some(ch) = channel {
             rt.preset.app_routes.push(AppRouteEntry {
                 process_name: process_name.clone(),
                 channel: ch,
             });
+        } else {
+            // Remember manual unassignment so Smart Auto-Route won't fight the user
+            rt.preset.auto_route_ignored.push(process_name.clone());
         }
         rt.rebuild_routes_map();
         save_last_session(&rt.preset);
@@ -999,6 +1082,8 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         let existing_extra_hotkeys = rt.preset.extra_hotkeys.clone();
         let existing_quick_a = rt.preset.quick_output_a.clone();
         let existing_quick_b = rt.preset.quick_output_b.clone();
+        let existing_auto_route = rt.preset.auto_route;
+        let existing_auto_ignored = rt.preset.auto_route_ignored.clone();
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -1020,6 +1105,8 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         rt.preset.extra_hotkeys = existing_extra_hotkeys;
         rt.preset.quick_output_a = existing_quick_a;
         rt.preset.quick_output_b = existing_quick_b;
+        rt.preset.auto_route = existing_auto_route;
+        rt.preset.auto_route_ignored = existing_auto_ignored;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -2050,6 +2137,8 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         let existing_extra_hotkeys = rt.preset.extra_hotkeys.clone();
         let existing_quick_a = rt.preset.quick_output_a.clone();
         let existing_quick_b = rt.preset.quick_output_b.clone();
+        let existing_auto_route = rt.preset.auto_route;
+        let existing_auto_ignored = rt.preset.auto_route_ignored.clone();
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -2077,6 +2166,8 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         rt.preset.extra_hotkeys = existing_extra_hotkeys;
         rt.preset.quick_output_a = existing_quick_a;
         rt.preset.quick_output_b = existing_quick_b;
+        rt.preset.auto_route = existing_auto_route;
+        rt.preset.auto_route_ignored = existing_auto_ignored;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -3122,9 +3213,10 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 }
             };
             if let Some((routes, targets, ch_outputs)) = sync_payload {
-                let sessions = enumerate_and_sync(&routes, Some(&targets));
-                {
+                let mut sessions = enumerate_and_sync(&routes, Some(&targets));
+                let newly_routed = {
                     let mut rt = state.runtime.lock().unwrap();
+                    let auto = apply_smart_auto_routes(&mut rt, &mut sessions);
                     let rt_ref = &mut *rt;
                     sync_windows_app_endpoints(
                         &sessions,
@@ -3133,6 +3225,18 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                         &mut rt_ref.pid_heal_times,
                         false,
                     );
+                    auto
+                };
+                if !newly_routed.is_empty() {
+                    if main_vis {
+                        if let Some(ref w) = main_win {
+                            let summary: Vec<String> = newly_routed
+                                .iter()
+                                .map(|(name, ch)| format!("{name} → {}", ch.label().to_uppercase()))
+                                .collect();
+                            let _ = w.emit("mixer://auto-routed", summary);
+                        }
+                    }
                 }
                 if main_vis {
                     if let Some(ref w) = main_win {
@@ -4068,6 +4172,8 @@ pub fn run() {
             list_audio_devices,
             list_app_sessions,
             set_app_route,
+            set_auto_route,
+            clear_auto_route_ignored,
             set_app_trim,
             set_app_hidden,
             set_show_test_gen,

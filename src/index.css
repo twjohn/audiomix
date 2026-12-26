@@ -4075,3 +4075,116 @@ html[data-overlay="true"] #root {
   line-height: 1.5;
   color: var(--text-secondary);
 }
+
+/* Smart Auto-Routing Chips */
+.autoroute-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.autoroute-chips-row .toggle-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Interactive Key-Capture Hotkey Recorder */
+.hotkey-recorder-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.hotkey-recorder-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 152px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.hotkey-recorder-btn:hover {
+  border-color: var(--accent-personal);
+  background: var(--bg-elevated);
+}
+
+.hotkey-recorder-btn.unset {
+  border-style: dashed;
+  border-color: var(--border-subtle);
+}
+
+.hotkey-recorder-btn.recording {
+  border-color: var(--accent-personal);
+  background: var(--accent-personal-soft);
+  box-shadow: 0 0 0 2px var(--accent-personal-soft);
+}
+
+.hotkey-recording-prompt {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent-personal-text);
+  font-weight: 600;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.hotkey-placeholder {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.hotkey-keycaps {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.hotkey-cap-pill {
+  font-family: "Consolas", monospace;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.hotkey-plus {
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.hotkey-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.hotkey-clear-btn:hover {
+  border-color: rgba(244, 63, 94, 0.5);
+  background: rgba(244, 63, 94, 0.14);
+  color: #fda4af;
+}

@@ -3,6 +3,7 @@ import { FolderOpen, Headphones, Radio, VolumeX, X } from "lucide-react";
 import {
   AppAudioSession,
   AudioDeviceList,
+  AutoRouteConfig,
   BusId,
   CHANNEL_ORDER,
   ChannelEnhancerConfig,
@@ -219,6 +220,7 @@ export default function App() {
     let unlistenMini: (() => void) | null = null;
     let unlistenMaster: (() => void) | null = null;
     let unlistenChatMix: (() => void) | null = null;
+    let unlistenAutoRouted: (() => void) | null = null;
 
     (async () => {
       const [initialState, presetList, bootEnabled, versionStr] = await Promise.all([
@@ -275,6 +277,12 @@ export default function App() {
           chatmix: value,
         }));
       });
+      unlistenAutoRouted = await mixerApi.subscribeAutoRouted((summary) => {
+        void mixerApi.getMixerState().then(setPreset);
+        if (summary.length > 0) {
+          showToast(`Auto-routed ${summary.join(", ")}`);
+        }
+      });
     })();
 
     const onWindowFocus = () => {
@@ -304,6 +312,7 @@ export default function App() {
       unlistenMini?.();
       unlistenMaster?.();
       unlistenChatMix?.();
+      unlistenAutoRouted?.();
     };
   }, [applyTrimOverrides, isOverlayWindow, refreshDevicesAndSessions, showToast]);
 
@@ -741,6 +750,25 @@ export default function App() {
           ? `Hid ${processName} from Apps to be routed (restore in Apps & Devices)`
           : `Restored ${processName} to Apps to be routed`
       );
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleSetAutoRoute = async (cfg: AutoRouteConfig) => {
+    try {
+      const updated = await mixerApi.setAutoRoute(cfg);
+      setPreset(updated);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleClearAutoRouteIgnored = async () => {
+    try {
+      const updated = await mixerApi.clearAutoRouteIgnored();
+      setPreset(updated);
+      showToast("Reset manually unassigned apps for Smart Auto-Route");
     } catch (err) {
       showToast(String(err), true);
     }
@@ -1421,6 +1449,8 @@ export default function App() {
             void handleSetChannelInputDevice(ch, d)
           }
           onSetAppHidden={(p, h) => void handleSetAppHidden(p, h)}
+          onSetAutoRoute={(cfg) => void handleSetAutoRoute(cfg)}
+          onClearAutoRouteIgnored={() => void handleClearAutoRouteIgnored()}
           onToggleShowTestGen={() => void handleToggleShowTestGen()}
           onSetDucking={(cfg) => void handleSetDucking(cfg)}
           onToggleVirtualDspMode={() => void handleToggleVirtualDspMode()}
