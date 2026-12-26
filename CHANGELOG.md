@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-26
+
 ### Added
 - **Pro Game & Voice EQ Preset Library (`eqPresets.ts`, `DspPanel.tsx`):** Added a searchable 1-click **Presets ▾** popover right on the 10-Band EQ toolbar with 12 studio-tuned EQ curves across **Gaming** (*FPS Footsteps*, *CS2 Competitive*, *Valorant Tactical*, *Warzone / BR*, *RPG / Open World*), **Voice & Mic** (*Broadcast / Podcast Mic*, *Warm Radio Voice*, *Crisp Discord Comms*, *Headset Mic Fix*), and **Media & Reference** (*Cinema Bass*, *Music V-Shape*, *Flat Reference*), complete with mini SVG curve sparklines and full A/B compare support.
 - **Click-Through Hotkey OSD Toasts (`lib.rs`, `OsdToastView.tsx`, `AppRouterModal.tsx`):** Added a dedicated transparent, click-through, non-focus-stealing (`WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`) corner toast overlay that pops up over full-screen games when global hotkeys, Push-to-Mute/Talk, SteelSeries Alias mute, output switches, or profile loads fire, with corner placement, duration, and live **Test Toast** controls in **Settings → HUD & Ducking**.
