@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   AudioLines,
   Bell,
+  BookOpen,
   Cable,
   Check,
   ChevronDown,
@@ -66,6 +67,7 @@ import {
   ThemeId,
 } from "../themes";
 import { isTauriRuntime, mixerApi } from "../utils/tauriBridge";
+import { DOC_CATEGORIES, DocCategory, USER_DOCS } from "../data/userDocs";
 import { HotkeyRecorder } from "./HotkeyRecorder";
 
 export type SettingsTab =
@@ -166,49 +168,6 @@ const EXTRA_HOTKEY_ROWS: {
 
 const PUSH_TO_QUICK_KEYS = ["Mouse4", "Mouse5", "CapsLock", "RightCtrl", "Pause"];
 
-const FAQ_ITEMS: { id: string; q: string; a: string }[] = [
-  {
-    id: "virtual-speakers",
-    q: "How do AudioMix Native Virtual Speakers work?",
-    a: "AudioMix spawns 4 playback-only virtual USB speakers (GAME, CHAT, MEDIA, AUX) directly inside the app using Microsoft's built-in usbaudio.sys and the signed usbip-win2 bus driver. Because they are playback-only, Windows creates zero fake microphones, latency stays around ~10 ms, and every channel gets its own real-time 10-band EQ, Bass Boost, Stereo Width, Compressor, and Lookahead Limiter. Quitting AudioMix cleanly detaches them and restores your physical speakers automatically.",
-  },
-  {
-    id: "app-routing",
-    q: "How do I route apps to Game, Chat, Media, or Aux?",
-    a: "Drag any app pill on the main console into GAME, CHAT, MEDIA, or AUX — or click the channel buttons under Settings → App Routing. Discord is automatically split into Discord (Voice) on CHAT and Discord (Videos & Pings) on MEDIA so embedded clips and pings never bleed into voice chat. Windows System Sounds and toast notification chimes route to AUX by default.",
-  },
-  {
-    id: "per-app-trim",
-    q: "What is Per-App Trim vs. the Channel Fader?",
-    a: "Channel faders scale the entire group and feed its live DSP chain. The inline 0–100% trim slider and mute button in Settings → App Routing let you balance individual apps sharing the same channel (for example, turning down a browser tab to 60% while keeping Spotify at 100% on MEDIA). Scroll over a trim slider to fine-tune in 2% steps, or double-click it to snap back to 100%.",
-  },
-  {
-    id: "hud-hotkeys",
-    q: "How do the Game Bar HUD and Global Hotkeys work?",
-    a: "AudioMix uses zero-CPU Windows system-wide hotkeys that work over borderless games and even while minimized in the system tray. Press your Game Bar HUD shortcut (configured in Settings → HUD & Ducking) to summon the frosted-glass mixer overlay; press Esc, click outside, or press the shortcut again to dismiss, or click Pin to keep a compact widget floating over your game. You can also bind global hotkeys for Mic Mute, Master Mute, ChatMix nudges, and Output A ↔ B switching.",
-  },
-  {
-    id: "output-switch",
-    q: "How do 1-Click Output Switching (A ↔ B) and Keyboard Volume Sync work?",
-    a: "Pin your two favorite physical playback devices (such as Headphones and Monitor Speakers) under Settings → Audio Devices, then click the A ↔ B button in the Top Bar or tap your Output Switch hotkey to flip instantaneously. Your keyboard's Vol+, Vol−, and Mute media keys stay two-way synced with AudioMix's Master Bus across all channels without double-attenuating audio.",
-  },
-  {
-    id: "auto-ducking",
-    q: "How does Auto-Ducking avoid false triggers from notification pings?",
-    a: "Auto-Ducking smoothly lowers MEDIA (and optionally GAME) whenever voice activity on CHAT or MIC rises above your threshold. Two safeguards keep chimes from tripping it: Discord UI pings are automatically routed to MEDIA instead of CHAT, and the built-in Ping Filter (Min Duration) ignores short audio spikes below your chosen millisecond threshold.",
-  },
-  {
-    id: "mic-mute",
-    q: "How does Mic Mute stay in sync with my hardware microphone?",
-    a: "Muting your microphone in AudioMix, the Game Bar HUD, the system tray, or via global hotkey toggles Windows' hardware microphone mute directly — and on SteelSeries Alias mics, syncs the physical touch-mute red-X LED over USB HID in both directions. The system tray icon also shows a crimson mute badge whenever your mic is muted.",
-  },
-  {
-    id: "presets-backups",
-    q: "Where are my presets, backups, and exports stored?",
-    a: "Your live session and saved user presets are stored automatically in %APPDATA%\\AudioMix\\ and are always preserved when installing newer AudioMix versions. Exporting a preset (.audiomix.json) or full backup saves directly to your Windows Downloads folder with a 1-click Show in File Explorer popup.",
-  },
-];
-
 function buildAdminBootTaskCmd(exePath: string | null): string {
   const safePath = (
     exePath ?? "C:\\Program Files\\AudioMix\\audiomix.exe"
@@ -276,14 +235,34 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
-  const [openFaqIds, setOpenFaqIds] = useState<Record<string, boolean>>({
-    "virtual-speakers": true,
+  const [docSearch, setDocSearch] = useState("");
+  const [docCategory, setDocCategory] = useState<"all" | DocCategory>("all");
+  const [openDocIds, setOpenDocIds] = useState<Record<string, boolean>>({
+    "quick-start": true,
   });
   const backupInputRef = useRef<HTMLInputElement | null>(null);
 
-  const toggleFaq = (id: string) => {
-    setOpenFaqIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  const toggleDoc = (id: string) => {
+    setOpenDocIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
+
+  const filteredDocs = useMemo(() => {
+    const q = docSearch.trim().toLowerCase();
+    return USER_DOCS.filter((sec) => {
+      if (docCategory !== "all" && sec.category !== docCategory) return false;
+      if (!q) return true;
+      return (
+        sec.title.toLowerCase().includes(q) ||
+        sec.summary.toLowerCase().includes(q) ||
+        sec.points.some(
+          (p) =>
+            p.label.toLowerCase().includes(q) ||
+            p.detail.toLowerCase().includes(q)
+        ) ||
+        (sec.tip?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [docSearch, docCategory]);
 
   const handleCheckForUpdates = async () => {
     setCheckingUpdate(true);
@@ -609,8 +588,8 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
               className={`settings-nav-btn ${activeTab === "about" ? "active" : ""}`}
               onClick={() => setActiveTab("about")}
             >
-              <Info size={14} />
-              <span className="settings-nav-label">About &amp; FAQ</span>
+              <BookOpen size={14} />
+              <span className="settings-nav-label">About &amp; Docs</span>
               <span className="settings-nav-badge">v{appVersion}</span>
             </button>
 
@@ -2345,14 +2324,14 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
               </div>
             )}
 
-            {/* ==================== TAB 7: ABOUT & FAQ ==================== */}
+            {/* ==================== TAB 7: ABOUT & DOCS ==================== */}
             {activeTab === "about" && (
               <div className="settings-pane">
                 <div className="settings-pane-head">
                   <div>
-                    <div className="settings-pane-title">About AudioMix &amp; FAQ</div>
+                    <div className="settings-pane-title">About AudioMix &amp; Documentation</div>
                     <div className="settings-pane-sub">
-                      Check for updates, install new releases in one click, and learn how AudioMix&apos;s routing, DSP, HUD, and hotkeys work.
+                      Check for updates in one click and browse the complete AudioMix User Guide right inside the app.
                     </div>
                   </div>
                 </div>
@@ -2445,51 +2424,115 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                   </div>
                 </div>
 
-                {/* Interactive FAQ Accordion */}
+                {/* Interactive In-App User Guide / Documentation */}
                 <div className="settings-card">
-                  <div className="dsp-module-header">
+                  <div className="dsp-module-header" style={{ flexWrap: "wrap", gap: 8 }}>
                     <span className="settings-card-label">
-                      <HelpCircle size={13} color="var(--accent-personal)" />
-                      FREQUENTLY ASKED QUESTIONS (HOW IT WORKS)
+                      <BookOpen size={13} color="var(--accent-personal)" />
+                      AUDIOMIX USER GUIDE &amp; DOCUMENTATION
                     </span>
                     <button
                       className="btn small"
                       onClick={() => {
-                        const allOpen = FAQ_ITEMS.every((item) => openFaqIds[item.id]);
-                        const next: Record<string, boolean> = {};
-                        for (const item of FAQ_ITEMS) next[item.id] = !allOpen;
-                        setOpenFaqIds(next);
+                        const allOpen =
+                          filteredDocs.length > 0 &&
+                          filteredDocs.every((sec) => openDocIds[sec.id]);
+                        const next: Record<string, boolean> = { ...openDocIds };
+                        for (const sec of filteredDocs) next[sec.id] = !allOpen;
+                        setOpenDocIds(next);
                       }}
                     >
-                      {FAQ_ITEMS.every((item) => openFaqIds[item.id])
+                      {filteredDocs.length > 0 &&
+                      filteredDocs.every((sec) => openDocIds[sec.id])
                         ? "Collapse All"
                         : "Expand All"}
                     </button>
                   </div>
 
-                  <div className="faq-list">
-                    {FAQ_ITEMS.map((item) => {
-                      const isOpen = Boolean(openFaqIds[item.id]);
-                      return (
-                        <div
-                          key={item.id}
-                          className={`faq-item ${isOpen ? "open" : ""}`}
+                  {/* Search + Topic Filter Bar */}
+                  <div className="docs-toolbar">
+                    <div className="app-search-box" style={{ flex: 1, minWidth: 180 }}>
+                      <Search size={12} color="var(--text-muted)" />
+                      <input
+                        type="text"
+                        value={docSearch}
+                        onChange={(e) => setDocSearch(e.target.value)}
+                        placeholder="Search documentation (EQ, Spatial, Mic Test, Hotkeys, Discord...)"
+                      />
+                      {docSearch && (
+                        <button
+                          className="app-search-clear"
+                          onClick={() => setDocSearch("")}
+                          title="Clear search"
                         >
-                          <button
-                            className="faq-question-btn"
-                            onClick={() => toggleFaq(item.id)}
+                          <X size={11} />
+                        </button>
+                      )}
+                    </div>
+                    <div className="filter-pill-row">
+                      {DOC_CATEGORIES.map((cat) => (
+                        <button
+                          key={cat.id}
+                          className={`filter-pill ${docCategory === cat.id ? "active" : ""}`}
+                          onClick={() => setDocCategory(cat.id)}
+                        >
+                          {cat.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="faq-list">
+                    {filteredDocs.length === 0 ? (
+                      <div className="eq-preset-empty">
+                        No documentation sections match &ldquo;{docSearch}&rdquo;.
+                      </div>
+                    ) : (
+                      filteredDocs.map((sec) => {
+                        const isOpen =
+                          docSearch.trim().length > 0 || Boolean(openDocIds[sec.id]);
+                        return (
+                          <div
+                            key={sec.id}
+                            className={`faq-item ${isOpen ? "open" : ""}`}
                           >
-                            <span className="faq-question-text">{item.q}</span>
-                            {isOpen ? (
-                              <ChevronDown size={13} style={{ flexShrink: 0 }} />
-                            ) : (
-                              <ChevronRight size={13} style={{ flexShrink: 0 }} />
+                            <button
+                              className="faq-question-btn"
+                              onClick={() => toggleDoc(sec.id)}
+                            >
+                              <div className="doc-section-head">
+                                <span className="faq-question-text">{sec.title}</span>
+                                {!isOpen && (
+                                  <span className="doc-section-preview">{sec.summary}</span>
+                                )}
+                              </div>
+                              {isOpen ? (
+                                <ChevronDown size={13} style={{ flexShrink: 0 }} />
+                              ) : (
+                                <ChevronRight size={13} style={{ flexShrink: 0 }} />
+                              )}
+                            </button>
+                            {isOpen && (
+                              <div className="doc-section-body">
+                                <p className="doc-summary">{sec.summary}</p>
+                                <ul className="doc-points">
+                                  {sec.points.map((pt) => (
+                                    <li key={pt.label}>
+                                      <strong>{pt.label}:</strong> {pt.detail}
+                                    </li>
+                                  ))}
+                                </ul>
+                                {sec.tip && (
+                                  <div className="doc-tip-box">
+                                    <strong>Tip:</strong> {sec.tip}
+                                  </div>
+                                )}
+                              </div>
                             )}
-                          </button>
-                          {isOpen && <div className="faq-answer">{item.a}</div>}
-                        </div>
-                      );
-                    })}
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
               </div>

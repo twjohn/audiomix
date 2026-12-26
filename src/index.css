@@ -4552,3 +4552,77 @@ html[data-osd="true"] #root {
   border-color: var(--accent-personal-border);
   color: var(--accent-personal-text);
 }
+
+/* ==========================================================================
+   In-App User Guide / Documentation (Settings -> About & Docs)
+   ========================================================================== */
+.docs-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.doc-section-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+}
+
+.doc-section-preview {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.doc-section-body {
+  padding: 2px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.doc-summary {
+  margin: 0;
+  color: var(--text-primary);
+  opacity: 0.92;
+}
+
+.doc-points {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.doc-points li {
+  line-height: 1.48;
+}
+
+.doc-points strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.doc-tip-box {
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--accent-personal-soft);
+  border: 1px solid var(--accent-personal-border);
+  color: var(--text-primary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.doc-tip-box strong {
+  color: var(--accent-personal-text);
+}

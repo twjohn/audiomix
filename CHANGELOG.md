@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **In-App Documentation (`About & Docs`) & Plain-English `README.md` (`userDocs.ts`, `AppRouterModal.tsx`, `README.md`, `index.css`):** Replaced the old FAQ accordion with a searchable, topic-filtered **AudioMix User Guide & Documentation** inside **Settings → About & Docs**, and rewrote `README.md` in clear, approachable plain English covering every feature through `v1.5.0` (Pro EQ Presets, Spatial Audio, Auto-Leveler, Mic 5s Loopback & Sidetone, Click-Through OSD Toasts, Audio Chimes, Push-to-Mute/Talk, Smart Auto-Routing, and shortcuts).
+
 ## [1.5.0] - 2026-12-26
 
 ### Added

@@ -1,180 +1,166 @@
-# AudioMix — Low-Latency Desktop Digital Audio Mixer
+# AudioMix — Low-Latency Desktop Audio Mixer for Windows
 
-A Sonar-style desktop digital audio mixer built with a **lock-free, zero-allocation Rust real-time audio engine** (`crates/audio-engine`) and a **Tauri v2 + React/TypeScript** hardware-style console UI (`src/`, `src-tauri/`).
+**AudioMix** is a lightweight, real-time digital audio mixer for Windows inspired by SteelSeries GG Sonar. Split your games, voice chat, music/browsers, system sounds, and microphone into independent channels — each with its own volume fader, 10-band EQ, spatial audio, auto-leveling, and noise cancellation — without the bloat.
+
+---
 
 ## Contents
 
-1. [Top Control Bar](#1-top-control-bar)
-2. [Five Channel Strips (`GAME`, `CHAT`, `MEDIA`, `AUX`, `MIC`)](#2-five-channel-strips-game-chat-media-aux-mic)
-3. [Master Bus & ChatMix](#3-master-bus--chatmix)
-4. [Bottom DSP Rack (Per-Channel Processing Chain)](#4-bottom-dsp-rack-per-channel-processing-chain)
-5. [`Apps & Devices` Modal](#5-apps--devices-modal)
-6. [`Import GG` Modal (SteelSeries GG Sonar Importer)](#6-import-gg-modal-steelseries-gg-sonar-importer)
-7. [System Tray, Persistence & Background Engine](#7-system-tray-persistence--background-engine)
-8. [Real-Time Audio Architecture, Glitch-Free Hardening & Low-CPU Design](#8-real-time-audio-architecture-glitch-free-hardening--low-cpu-design)
-9. [Quick Tips & Controls](#9-quick-tips--controls)
+1. [Quick Start (2-Minute Setup)](#1-quick-start-2-minute-setup)
+2. [Main Mixer Console & Channel Strips](#2-main-mixer-console--channel-strips)
+3. [Routing Apps & Smart Auto-Routing](#3-routing-apps--smart-auto-routing)
+4. [Per-Channel Sound Effects & 10-Band EQ](#4-per-channel-sound-effects--10-band-eq)
+5. [Microphone Tools, AI Noise Removal & Loopback Test](#5-microphone-tools-ai-noise-removal--loopback-test)
+6. [Master Bus, ChatMix & Streamer Mode](#6-master-bus-chatmix--streamer-mode)
+7. [Game Bar HUD, Mini Widget, Hotkeys & OSD Toasts](#7-game-bar-hud-mini-widget-hotkeys--osd-toasts)
+8. [Auto-Ducking, Output Switching & Audio Chimes](#8-auto-ducking-output-switching--audio-chimes)
+9. [Settings, Themes, Backups & SteelSeries GG Import](#9-settings-themes-backups--steelseries-gg-import)
+10. [System Tray, Updates & Shortcuts Cheat Sheet](#10-system-tray-updates--shortcuts-cheat-sheet)
 
 ---
 
-## 1. Top Control Bar
+## 1. Quick Start (2-Minute Setup)
 
-A streamlined, clutter-free studio header keeping everyday mixing controls front-and-center while moving setup and customization into the unified **AudioMix Control Center**:
-
-- **Preset Switcher (`Prof 1 ▾`, `Save`, `⋯` Menu):**
-  - Switch between built-in factory presets (`Studio Default`, `FPS Footsteps`, `Broadcast Voice`, `Late Night Mode`) and custom user presets saved in `%APPDATA%\AudioMix\presets\` (`_last_session.json` is automatically excluded from user preset listings).
-  - Applying or importing a preset updates channel DSP, faders, and mutes while **preserving your custom app routes, selected audio devices, Native Virtual Speakers setup, Auto-Ducking rules, HUD shortcut, hidden apps, and preferences**.
-  - Click **`⋯`** beside `Save` to **Export Preset (`.json`)**, **Import Preset (`.json`)**, or **Delete** the active custom preset.
-- **Live Mode Toggles (`Streamer`, `Ducking`):**
-  - **Streamer:** Toggles Dual-Mix Streamer Mode (splits every channel and the Master Bus into independent **Personal (`PERS`)** and **Stream (`STRM`)** mixes).
-  - **Ducking:** Voice-priority toggle that smoothly attenuates `MEDIA` (and optionally `GAME`) whenever `CHAT` or `MIC` exceeds your configured threshold (pulses amber with live `-XdB` reduction while actively ducking).
-- **Quick Actions (`A ↔ B`, `Mini`, `Settings`):**
-  - **`A ↔ B` (1-Click Output Switcher):** Instantly toggles your physical listening output between two pinned devices (e.g. Headphones ↔ Monitor Speakers, configured in **Settings → Audio Devices**, or auto-seeded on first click).
-  - **`Mini`:** Switches AudioMix into its compact, per-pixel transparent **Pinned HUD Widget** (`500 × 480` frosted-glass floating mixer with all 5 channels, active app pills, live VU meters, Master Volume, ChatMix, Output Switcher, Master LUFS, `20%–88%` background opacity slider, drag-anywhere header, Unpin to full-screen Game Bar HUD, and 1-click return to the full console).
-  - **`Settings`:** Opens the unified 6-tab **AudioMix Control Center** (**App Routing**, **Audio Devices**, **Virtual Speakers**, **HUD & Ducking**, **Appearance**, and **System & Import**).
-- **Live Telemetry Pill (`48.0kHz · DSP X.X% · XRUN 0`):**
-  - Displays the engine sample rate, percentage of the real-time audio callback deadline consumed by DSP (~2.67 ms budget per 128-sample block at 48 kHz), and `XRUN` (buffer dropout counter). The status dot turns amber if stream health degrades or DSP load exceeds 50%.
+1. **Install AudioMix:** Download and run the latest `AudioMix_x.x.x_x64-setup.exe` from **GitHub Releases**. The installer sets up AudioMix, the lightweight virtual speaker driver, and optional auto-start on Windows login — and automatically preserves all existing settings on upgrades.
+2. **Pick your listening device:** At the top of any playback strip (`GAME`, `CHAT`, `MEDIA`, `AUX`) — or in **Settings → Audio Devices** — pick your headphones or speakers.
+3. **Turn on Native Virtual Speakers (Recommended):** Open **Settings → Virtual Speakers** and click **Enable Native Virtual Speakers**. AudioMix creates four playback-only virtual speakers (`AudioMix - Game`, `Chat`, `Media`, `Aux`) so every channel gets live real-time EQ, Bass Boost, Spatial Audio, Auto-Leveler, and Compression.
+4. **Route your apps:** AudioMix automatically routes most games (`GAME`), browsers & music players (`MEDIA`), and voice apps (`CHAT`). To move any app manually, just **drag its pill** onto the channel you want.
 
 ---
 
-## 2. Five Channel Strips (`GAME`, `CHAT`, `MEDIA`, `AUX`, `MIC`)
+## 2. Main Mixer Console & Channel Strips
 
-Click any strip to select it and edit its dedicated DSP chain in the bottom rack.
+AudioMix gives you **five independent channels** plus a **Master Bus**:
 
-- **Per-Channel Device Selector & Link-All (`🔗`):**
-  - **`GAME`, `CHAT`, `MEDIA`, `AUX`:** Select the physical playback endpoint for each channel. When **Linked (`🔗`)** is enabled, changing any playback channel updates all four playback channels and switches Windows' active default playback endpoint via typed `IPolicyConfig` (or switches AudioMix's physical monitor output in Native Virtual Speakers mode, with automatic `#1` / `#2` disambiguation for identical monitors and automatic filtering of `[V]` virtual speakers to prevent feedback loops). Unlink to target outputs independently.
-  - **`MIC`:** Independent selector choosing your physical microphone (also sets the target for hardware mute & volume sync).
-- **DSP Status Chips (`RNNOISE`, `GATE`, `EQ`, `DE-ESS`, `BASS`, `WIDE`, `COMP`, `LIM`):** Micro-indicators showing at a glance which DSP modules are active on that channel.
-- **Adaptive Faders (`MIX` / `PERS` & `STRM`):**
-  - Logarithmic/dB console taper from `-60 dB` to `+12 dB`, with `0.0 dB` unity detent at 75% and `-∞` hard mute at `0.0`.
-  - Automatically switches between **classic vertical console faders** on full-height windows and **sleek horizontal faders + horizontal stereo VU meters** on compact windows (`<= 800px` height) so controls never crowd or overlap.
-  - **Scroll wheel** over any fader to fine-tune; **double-click** to snap back to `0.0 dB`.
-  - In Native Virtual Speakers mode, faders run directly inside AudioMix's RT Rust DSP engine (keeping Windows sessions at full-scale 100% for maximum dynamic range). In standard App-Mix mode, faders scale Windows per-app session volume (`ISimpleAudioVolume`). On `MIC`, the fader also syncs with your Windows hardware microphone level (`IAudioEndpointVolume`).
-- **Live Low-CPU Stereo VU Meter:**
-  - HTML5 `<canvas>` stereo peak/RMS meter with ballistic decay, peak-hold ticks, and clip LED (`~30 FPS` active with idle-silence repaint skipping; pauses to `0%` CPU when hidden in the tray).
-  - Uses true post-DSP / post-fader RT peaks on active Native Virtual Speaker & Mic DSP channels, and merges with a visibility-gated Windows WASAPI stereo peak sampler (`IAudioMeterInformation::GetChannelsPeakValues`) in App-Mix mode (filtering out Windows WASAPI loopback mirror sessions such as Discord Echo Cancellation / screen-share loopback so channels never bleed into each other).
-- **Stereo Pan Slider (`L — R`):**
-  - Adjusts left/right balance live on routed Windows playback apps via `IChannelAudioVolume`. Supports **scroll wheel** nudging and **double-click** to re-center.
-- **Mute, Solo & Mic Monitoring Controls:**
-  - **Playback channels (`GAME`–`AUX`):** `MUTE` (or `P-MUTE` / `S-MUTE` in Streamer Mode) silences the channel; **`SOLO`** isolates one or more channels by temporarily muting all non-soloed playback channels.
-  - **`MIC` channel:**
-    - **`MIC` / `MUTED` (or `MIC MUTE`):** Two-way hardware mute control. Toggles Windows' `IAudioEndpointVolume` mute *and* directly toggles the physical red **"X"** LED + capsule mute on the **SteelSeries Alias** (`VID 0x1038 / PID 0x1B04`) over USB HID. Tapping the physical touch-mute button on the Alias updates Windows mute, AudioMix's UI, and the system tray icon immediately.
-    - **`MON` (or `MON-M`):** Enables or disables real-time headphone self-monitoring of your processed mic signal (RNNoise, Gate, EQ, Compressor). Whenever `MON` and Streamer Mode are both off, AudioMix releases the WASAPI mic capture stream so Discord/OBS never contend with an idle handle.
-- **Inline Drag-and-Drop `Apps` Tray:**
-  - Displays every running Windows app routed to that channel (plus active capture apps like Discord under `MIC`).
-  - Drag app pills between channels or click `×` to return an app to `Apps to be routed`.
-  - **Discord Voice vs. Videos & Pings Split:** Automatically separates Discord's native voice engine (`Discord (Voice)` → `CHAT`) from Chromium's `audio.mojom.AudioService` (`Discord (Videos & Pings)` → `MEDIA`) via `NtQueryInformationProcess`, so embedded chat videos and UI chimes follow `MEDIA` and never trigger Voice Auto-Ducking.
-  - **Windows System Sounds & Toast Notifications:** Exposed as `System Sounds` and routed to `AUX` by default (including Windows 11 cross-process toast notification audio sessions and `ShellExperienceHost.exe`) so OS chimes and desktop banner alerts follow `AUX` and Master Bus levels.
-- **Optional `Gen:` Test Signal Dropdown:**
-  - Hidden from channel headers by default unless a signal is active (toggle via **Apps & Devices → Test Gen: ON/OFF**). Generates `440Hz` sine, `Pink` noise, or `Chord` into a channel's DSP chain to audition EQ, Noise Gate, Compressor, and Limiter behavior.
+| Channel | Best Used For |
+| :--- | :--- |
+| **GAME** | PC games, Steam, Epic, Riot, Battle.net, Xbox apps |
+| **CHAT** | Discord voice calls, TeamSpeak, Zoom, Teams |
+| **MEDIA** | Firefox, Chrome, Spotify, YouTube Music, VLC |
+| **AUX** | Windows System Sounds, notification chimes, alerts |
+| **MIC** | Your physical microphone (with AI noise removal & voice EQ) |
+
+### Controls on Every Strip
+- **Device Dropdown & Link Toggle (`🔗`):** Pick where that channel plays. When **Linked (`🔗`)**, changing any playback channel updates `GAME`, `CHAT`, `MEDIA`, and `AUX` together. Unlink to send individual channels to different speakers/headphones.
+- **DSP Status Chips:** Small lit badges (`RNNOISE`, `GATE`, `EQ`, `DE-ESS`, `BASS`, `WIDE`, `SPATIAL`, `AGC`, `COMP`, `LIM`) show at a glance which effects are active.
+- **Volume Fader (`-60 dB` to `+12 dB`):** Smooth volume slider with a `0.0 dB` neutral detent at 75%. **Scroll wheel** to fine-tune; **double-click** to reset to `0.0 dB`. Automatically switches to compact horizontal sliders on smaller windows.
+- **Live Stereo VU Meter:** Real-time left/right level meter with peak-hold ticks and clip indicator.
+- **Stereo Pan (`L — R`):** Shift audio left or right (double-click to re-center).
+- **Mute & Solo:** Silence a channel (`MUTE`), or press **`SOLO`** to temporarily listen to only the soloed channel(s).
 
 ---
 
-## 3. Master Bus & ChatMix
+## 3. Routing Apps & Smart Auto-Routing
 
-- **ChatMix Crossfader (`GAME 0 dB ← 50/50 → 0 dB CHAT`):**
-  - Smoothly attenuates `CHAT` (moving left) or `GAME` (moving right) without altering either channel's individual fader position.
-  - Supports **scroll wheel** nudging and **double-click** to reset to `50/50`.
-- **Master Bus Fader(s) (`PERSONAL`, plus `STREAM` in Streamer Mode), `VU-P` / `VU-S`, & Live `LUFS` Badge:**
-  - Global volume control scaling all channels (including unassigned playback apps in `Apps to be routed`). Supports **scroll wheel** fine-tuning, **double-click** to reset to `0.0 dB`, and **two-way Windows System Volume sync** — rolling your **keyboard volume wheel / media `Vol+` / `Vol-` / `Mute` keys** or dragging the Windows taskbar volume slider directly adjusts AudioMix's Master Bus across all channels (`GAME`, `CHAT`, `MEDIA`, `AUX`) with zero double-attenuation (while preserving manual `+0.1..+12 dB` DSP boosts above unity), and dragging AudioMix's Master Bus mirrors back to the Windows taskbar slider. When Windows switches default playback devices, AudioMix automatically pushes its Master Bus level onto the newly active endpoint rather than letting an old endpoint volume overwrite your mix.
-  - Live **ITU-R BS.1770-4 Short-Term LUFS (3s)** loudness readout right in the Master Bus header (color-coded around the `-14 LUFS` streaming/broadcast target), driven by both the RT DSP master bus and passive Windows WASAPI render loopback.
-- **`P-MUTE` / `S-MUTE`:** Mutes the entire Personal Mix or Stream Mix bus.
-- **`Apps to be routed` Tray:**
-  - Lists running Windows playback apps not yet assigned to a channel.
-  - Drag any pill onto `GAME`, `CHAT`, `MEDIA`, or `AUX` to route it, or click the **`EyeOff`** button on a pill to hide noisy background apps from the tray (restorable in **Apps & Devices**).
+- **Drag & Drop:** Any running app playing audio appears in **`Apps to be routed`** (bottom right) or inside its assigned channel's **Apps** tray. Drag pills between channels or click **`×`** to unassign an app.
+- **Smart Auto-Routing:** Under **Settings → App Routing**, AudioMix automatically assigns newly launched apps by category — **Games → `GAME`**, **Browsers & Music → `MEDIA`**, **Voice Apps → `CHAT`**. Toggle any category on/off, and if you manually unassign an app, AudioMix remembers and won't move it back.
+- **Automatic Discord Split:** AudioMix automatically separates Discord into two pills:
+  - **`Discord (Voice)` → `CHAT`** (your friends' voices)
+  - **`Discord (Videos & Pings)` → `MEDIA`** (embedded clips, soundboard, and UI notification pings — so Discord pings never trigger Voice Auto-Ducking!)
+- **Per-App Volume Trim & Mute:** Open **Settings → App Routing** to fine-tune individual apps sharing the same channel (for example, turn Firefox down to `60%` while keeping Spotify at `100%` on `MEDIA`) without changing the whole channel fader.
+- **Hide Noisy Background Apps:** Click the eye icon on any unassigned app pill to hide it from the console tray (restore anytime in **Settings → App Routing**).
+- **Self-Healing Routing:** If Windows reconnects a speaker or restarts an app on the wrong virtual device, AudioMix detects the drift and moves it back onto its assigned channel automatically.
 
 ---
 
-## 4. Bottom DSP Rack (Per-Channel Processing Chain)
+## 4. Per-Channel Sound Effects & 10-Band EQ
 
-Each channel processes audio in a fixed, deterministic order:
+Click any channel strip to edit its real-time effects in the bottom rack. Audio flows cleanly in this order:
 
-`Input Gain → AI RNNoise (Mic only) → Noise Gate → 10-Band Parametric EQ → De-Esser / Bass Boost / Stereo Width → Compressor → Brickwall Limiter → Pan → Dual-Bus Faders`
+`Input Gain → AI RNNoise (Mic) → Noise Gate → 10-Band EQ → De-Esser / Tone & Space → Spatial Audio → Auto-Leveler (AGC) → Compressor → Brickwall Limiter`
 
-### Left Card — Input Stage, AI RNNoise & Noise Gate
-- **Input Gain (`-24.0 dB` to `+24.0 dB`):** Pre-DSP gain stage (also wired into Windows per-app session gain on playback channels and hardware mic level on `MIC`). Scroll wheel nudges `±0.5 dB`; double-click resets to `0.0 dB`.
-- **AI RNNoise (`MIC` only):** Real-time neural noise suppression (`nnnoiseless`) to remove keyboard clicks, fans, and ambient room noise, with a wet/dry **Suppression Mix (`0–100%`)** slider.
-- **Mic Calibration Check & Live Mic LUFS (`MIC` only):** Displays live Short-Term **Mic LUFS** alongside a 5-second **`Run Mic Check (5s)`** calibration test that measures active speech peak, noise floor, loudness, and clipping — returning an instant **Optimal / Too Quiet / Too Hot / Clipping / Noisy Background** verdict with 1-click **Auto-Fix Input Gain** or **Enable AI RNNoise** actions.
-- **Noise Gate (`OPEN` / `GATED` live indicator):** Attenuates the signal when input falls below **Threshold (`-72` to `-6 dB`)**, shaped by **Release (`20–500 ms`)** and **Attenuation Range (`-90` to `-6 dB`)**.
+### Interactive 10-Band Parametric EQ
+- **Drag nodes** on the graph left/right to change frequency and up/down to boost or cut gain; **scroll wheel** over a node to widen or tighten its curve (`Q`).
+- **Pro EQ Preset Library (`Presets ▾`):** Click **Presets** in the EQ bar to search and load **12 tuned curves** onto just the selected channel — including *FPS Footsteps*, *CS2 Competitive*, *Valorant Tactical*, *Warzone / BR*, *RPG / Open World*, *Broadcast / Podcast Mic*, *Warm Radio Voice*, *Crisp Discord Comms*, *Headset Mic Fix*, *Cinema Bass*, *Music V-Shape*, and *Flat Reference*.
+- **`A / B` Compare:** Flip between your current EQ and a second curve (or flat `0 dB`) with one click to hear the exact difference.
+- **`RTA` Spectrum Overlay:** Displays a live real-time frequency graph behind your EQ curve so you can see where footsteps, bass rumble, or harsh highs sit.
 
-### Center Card — Interactive 10-Band Parametric EQ
-- **Header Controls:**
-  - **`ACTIVE / BYPASS`:** Toggles the entire 10-band EQ without losing band settings.
-  - **`A / B` Compare:** Maintains two independent 10-band EQ snapshots per channel (first toggle compares your active EQ curve against a flat `0.0 dB` curve so you can immediately audition your edits).
-  - **`Reset`:** Flattens all 10 bands back to `0.0 dB`.
-  - **`RTA` (Real-Time FFT Spectrum Overlay):** Toggles a smooth 64-bin (`20 Hz – 20 kHz`) Hann-windowed FFT spectrum analyzer directly behind the 10-band EQ curve (`~24 FPS` active with idle-silence skipping, paused completely when hidden in the tray), driven by the lock-free RT DSP tap (for Native Virtual Speakers / Mic / virtual inputs / `Gen:`) and visibility-gated Windows WASAPI render loopback (in App-Mix mode).
-  - **`● LIVE DSP` / `○ VOL ONLY` Status Pill:** Indicates whether real audio is currently flowing through that channel's live Rust EQ/DSP chain (clicking `○ VOL ONLY` opens **Apps & Devices → Native Virtual Speakers**).
-- **Interactive Frequency-Response Canvas (`20 Hz – 20 kHz` logarithmic):**
-  - Renders the combined magnitude response curve across all active biquad bands (`HPF`, `Low Shelf`, `Peak`, `High Shelf`, `LPF`).
-  - **Drag** any band node horizontally for Frequency and vertically for Gain; **scroll wheel** over a node to adjust its **Q (bandwidth)**.
-  - Click any band pill (`B1`–`B10`) along the bottom or toggle the band checkbox in the header to enable/disable individual bands.
-
-### Right Card — Compressor & Brickwall Limiter
-- **Soft-Knee Compressor:** Controls dynamic range with a live **Gain Reduction (`dB`)** bar and adjustable **Threshold (`-48` to `0 dB`)**, **Ratio (`1:1`–`12:1`)**, **Makeup Gain (`0`–`+18 dB`)**, **Attack (`1–60 ms`)**, and **Release (`20–500 ms`)**.
-- **1.5 ms Lookahead Brickwall Limiter:** Zero-allocation fixed lookahead ring buffer with smooth 0.5 ms attack envelope and adjustable ceiling (`-12.0` to `0.0 dBFS`, default `-0.5 dBFS`) that glides EQ-boosted peaks (such as `+6 dB` bass curves) cleanly under the ceiling without harsh clipping fuzz.
-- **Extra Real-Time DSP Enhancers:**
-  - **`MIC` — Split-Band De-Esser (`6.5 kHz`):** Dynamically tames harsh "S/T" vocal sibilance (`0–100%`) without dulling the rest of your voice.
-  - **`GAME` / `CHAT` / `MEDIA` / `AUX` — Tone & Space DSP:** Smooth `85 Hz` **Bass Boost** (`0.0` to `+12.0 dB`) and Mid/Side **Stereo Width** (`0%` Mono · `100%` Natural · `200%` Wide).
+### Per-Channel Enhancements & Dynamics
+- **Noise Gate:** Automatically quiets background noise (like keyboard typing or fans) when you stop talking.
+- **Tone & Space (`GAME` / `CHAT` / `MEDIA` / `AUX`):** Clean **Bass Boost** (`+0` to `+12 dB`) and **Stereo Width** (`0%` mono to `200%` wide).
+- **Headphone Spatial Audio (`GAME` / `CHAT` / `MEDIA` / `AUX`, OFF by default):** Optional per-channel virtual headphone stage with 3 modes — **FPS Wide** (keeps sub-bass tight while expanding out-of-head directional cues), **Crossfeed** (natural nearfield speaker blend that reduces headphone fatigue), and **Cinema** (spacious virtual room stage) — plus **Immersion** and **Distance** sliders. Bit-exact zero-cost bypass when OFF.
+- **Auto-Leveler / AGC (OFF by default):** Smoothly keeps quiet and loud voices on `CHAT` (or inconsistent YouTube videos on `MEDIA`) at an even target volume while automatically freezing during silence so background room noise is never boosted.
+- **Compressor & Lookahead Brickwall Limiter:** Keeps sudden loud spikes controlled and stops EQ boosts from ever clipping or distorting.
 
 ---
 
-## 5. `Apps & Devices` Modal (AudioMix Control Center)
+## 5. Microphone Tools, AI Noise Removal & Loopback Test
 
-Organized into a clean **6-tab two-pane Control Center** (press **`Esc`** to close) with live status badges:
+Select the **`MIC`** strip for dedicated voice tools:
 
-- **Tab 1 — `App Routing`:** **Smart Auto-Routing** bar (toggleable per category: Games → `GAME`, Browsers & Music → `MEDIA`, Voice Apps → `CHAT`, automatically respecting manually unassigned apps), searchable list of running Windows audio apps (`IAudioSessionManager2`) with channel filter pills (`All`, `Unrouted`, `GAME`, `CHAT`, `MEDIA`, `AUX`, `MIC`, `Hidden`), live mini horizontal signal level bars, inline **Per-App Volume Trim (`0–100%`) & App Mute** controls (works in both Native Virtual Speakers and App-Mix modes; double-click slider to reset), segmented channel route buttons, and a Hidden Apps restore strip.
-- **Tab 2 — `Audio Devices`:** Hero cards for **Personal Mix Output**, optional **Stream Mix Output (OBS / Capture)**, **1-Click Output Switcher (A ↔ B)** (pin Headphones + Speakers with instant Swap), **Playback Channel Outputs** (`Linked All` toggle — expands 4 independent channel overrides only when unlinked), **Microphone Input**, and a collapsible **Advanced External Channel Inputs** drawer (`Adaptive ASRC`).
-- **Tab 3 — `Virtual Speakers` (AudioMix Native Virtual Speakers — Built-In 4-Channel Live DSP):** Spawns 4 **playback-only** virtual USB speakers directly inside AudioMix (`AudioMix - Game`, `AudioMix - Chat`, `AudioMix - Media`, `AudioMix - Aux`) over a pure-Rust USB/IP v0x0111 + UAC1 server using Microsoft's built-in `usbaudio.sys` and the official EV-signed `usbip-win2` kernel bus driver — displayed as 4 live channel status tiles with driver/admin readiness badges, 3-step onboarding (if needed), 1-click **Enable / Disable**, **Copy Boot Task**, and optional **External Virtual Cable Fallback**.
-- **Tab 4 — `HUD & Ducking`:**
-  - **Game Bar HUD & In-Game Global Hotkeys (Custom Key-Capture Recorder):** Click any hotkey slot and press any key combo (`Ctrl`/`Alt`/`Shift`/`Win` + key, standalone `F1–F24`, Numpad `Num0–Num9`/`Num+`/`Num-`, `Pause`, `ScrollLock`, `Insert`/`Home`/`End`/`PgUp`/`PgDn`, with `Esc` to cancel and automatic rollback on conflicts) for **Game Bar HUD**, **Mic Mute Toggle**, **Master Mute Toggle**, **ChatMix → More Game (`-15%`)**, **ChatMix → More Chat (`+15%`)**, and **Output Switch (A ↔ B)**.
-  - **Push-to-Mute / Push-to-Talk (Mic Hold Key):** Hold any keyboard key (`CapsLock`, `RightCtrl`, `V`, `Pause`, etc.) or side mouse button (`Mouse4` / `Mouse5` / `Mouse3`) to temporarily mute or unmute your hardware mic + SteelSeries Alias LED with a configurable `0–800 ms` release delay — uses zero game input hooks and sleeps at 0% CPU when Off.
-  - **Auto-Ducking (Voice Priority):** Toggle chips for voice triggers (`CHAT`, `MIC`) and duck targets (`MEDIA`, `GAME`) plus 2×2 sliders for **Voice Threshold**, **Duck Reduction (`-24` to `-3 dB`)**, **Ping Filter (`0–500 ms`)**, and **Hold / Release Tail**.
-- **Tab 5 — `Appearance`:** 3-column visual swatch grid for all **18 curated console themes** (**Midnight Studio**, **Pitch Black OLED**, **Synthwave Neon**, **Vintage Analog**, **Broadcast Emerald**, **Crimson Tactical**, **Arctic Nord**, **Velvet Dracula**, **Sakura Dusk**, **Abyssal Deep**, **Matte Titanium**, **Phosphor Matrix**, **Tokyo Night**, **Solar Flare**, **Cobalt Pro**, **Moss & Copper**, **Mocha Pastel**, **Studio Light**) plus **Custom UI Accent & Per-Channel Color** tiles with 1-click Reset.
-- **Tab 6 — `System & Import`:** **Boot on Windows Login** toggle (unified `AudioMixAutostart` Scheduled Task + Run registry), 1-click **SteelSeries GG Sonar Importer** launcher, **Full Settings Backup & Restore** (`.json` bundle), and **Channel Test Signal Generator (`Test Gen`)** toggle.
-- **Tab 7 — `About & FAQ`:** Version badge, live **Check for Updates** + 1-click **Install** (backed by GitHub Actions CI in `.github/workflows/release.yml`), **GitHub Releases** link, and a collapsible 8-topic FAQ explaining how AudioMix's virtual speakers, app routing, per-app trim, HUD/hotkeys, output switcher, ducking, mic mute sync, and backups work.
+- **AI RNNoise:** Real-time neural noise suppression that filters out fans, AC hum, and mechanical keyboards, with a `0–100%` **Suppression Mix** slider.
+- **Split-Band De-Esser:** Smooths harsh "S" and "T" sounds without making your voice sound muffled.
+- **Live 5-Second Mic Loopback Test (`TEST MIC (5s)`):** Available on both the **Mic strip** and the **Mic DSP panel**. Click it, talk for up to 5 seconds, and AudioMix loops your **exact processed voice** (`RNNoise + Gate + EQ + De-Esser + AGC + Compressor`) into your headphones so you can dial in your mic before joining Discord or going live.
+- **Mic Calibration Check (`Run Mic Check (5s)`):** Measures your speech volume, loudness (`LUFS`), noise floor, and clipping over 5 seconds, then gives a plain-English verdict (*Optimal*, *Too Quiet*, *Too Hot*, *Noisy Background*) with 1-click **Auto-Fix** buttons.
+- **Headphone Sidetone (`MON`) & Dedicated Sidetone Slider:** Toggle **`MON`** to hear yourself live in your headphones, and adjust your headphone monitoring loudness with the **Sidetone (`MON`) Level** slider without changing how loud you sound to Discord or OBS.
+- **Hardware Mic Mute & SteelSeries Alias LED Sync:** Muting `MIC` in AudioMix, the HUD, the tray, or via hotkey mutes Windows' hardware microphone directly — and on **SteelSeries Alias** mics, syncs the physical touch-mute red **"X"** LED in both directions.
 
 ---
 
-## 6. `Import GG` Modal (SteelSeries GG Sonar Importer)
+## 6. Master Bus, ChatMix & Streamer Mode
 
-- **Read-Only SQLite Scanner:** Reads `C:\ProgramData\SteelSeries\GG\apps\sonar\db\database.db` (or a custom database path) strictly read-only without altering GG.
-- **Active Setup Tab:** Previews Sonar's active mode, master level, devices, and all 5 channel profiles. Selectively import 10-band EQs/DSP/ClearCast AI, channel volumes/mutes, and hardware devices, with an option to save directly as an AudioMix preset.
-- **Sonar Library Tab:** Browse, filter, and search 400+ built-in Sonar game/voice presets by channel (`GAME`, `CHAT`, `MEDIA`, `AUX`, `MIC`) and apply any single preset straight to that channel.
-
----
-
-## 7. System Tray, Persistence & Background Engine
-
-- **Minimize-to-Tray & Single-Instance Guard:** Closing the window keeps AudioMix running silently in the Windows system tray. Interactive relaunches (e.g., Desktop shortcut) signal a Win32 named event (`Local\AudioMixDesktopMixerShowWindow`) to restore and focus the running window, while secondary `--minimized` / `--background` startup triggers exit silently so they never steal focus from games or apps.
-- **Right-Click System Tray Menu:**
-  - **Open AudioMix** — Restores and focuses the console window.
-  - **Mute / Unmute Microphone** — Toggles hardware mic mute + SteelSeries Alias LED. Whenever the mic is muted, the tray icon displays a high-contrast **crimson badge with a white mute slash** and updates the tooltip (`AudioMix — MIC MUTED`).
-  - **Output Device ▸** — Submenu listing active physical Windows playback endpoints (`✓` on the active device) for instant switching without opening the app.
-  - **Presets ▸** — Submenu listing all presets (`✓` on the active preset) with live UI sync.
-  - **Quit AudioMix** — Saves session and window state, detaches Native Virtual Speakers cleanly, and restores your physical speaker as Windows' default playback device before exiting.
-- **Automatic Persistence & Hot-Plug Sync:**
-  - Debounced auto-save (800 ms) to `%APPDATA%\AudioMix\presets\_last_session.json`.
-  - Window size and position saved to `%APPDATA%\AudioMix\window_state.json` (with off-screen monitor clamping on restore).
-  - 3-second endpoint watcher auto-refreshes device dropdowns on USB hot-plug, auto-reconnects virtual speakers on boot, and mirrors external Windows taskbar default-device switches when `Link All` is enabled.
+- **ChatMix Crossfader (`GAME ← 50/50 → CHAT`):** Slide left to focus on game audio (quieting voice chat), or slide right to focus on friends (quieting the game) without moving either channel's fader.
+- **Master Volume & Keyboard Volume Sync:** Your keyboard's **`Vol+` / `Vol-` / `Mute`** keys and volume wheel stay synced in both directions with AudioMix's Master Bus across all channels — plus a live **`LUFS`** loudness meter right in the Master header.
+- **Dual-Mix Streamer Mode (`Streamer` button in Top Bar):** Splits every channel and the Master Bus into **Personal (`PERS`)** for your headphones and **Stream (`STRM`)** for OBS/capture, so you can mute music for stream or turn your game louder in your headset without messing up your viewers' mix.
 
 ---
 
-## 8. Real-Time Audio Architecture, Glitch-Free Hardening & Low-CPU Design
+## 7. Game Bar HUD, Mini Widget, Hotkeys & OSD Toasts
 
-- **Zero-Allocation, Lock-Free Audio Callback:** `MixerGraph::process_block` / `process_block_routed` perform zero heap allocations and acquire zero blocking locks (verified by an automated `CountingAllocator` unit test; ~180–195 µs / 2666.7 µs budget at 48 kHz / 128 samples).
-- **Windows 11 EcoQoS Opt-Out & Targeted MMCSS `"Pro Audio"`:** Opts the process out of Windows 11 Efficiency Mode & background timer throttling (`SetProcessInformation(ProcessPowerThrottling)`) while keeping normal process priority, and registers **only** the 5 real-time audio threads (WASAPI output callback + 4 USB/IP audio receivers) with Windows MMCSS `"Pro Audio"` (`AVRT_PRIORITY_CRITICAL`) plus a 30 ms jitter buffer so launching heavy games or browsers never glitches audio.
-- **Bit-Exact 1:1 Pass-Through & 4-Point Catmull-Rom Cubic ASRC:** Matched 48 kHz USB/IP streams copy bit-for-bit (`step == 1.0`, `±512`-frame deadband) with zero FM pitch modulation or resampling artifacts, smoothly engaging 4-point Catmull-Rom cubic interpolation only when real clock drift or sample-rate mismatch occurs. USB/IP pacing uses Windows kernel high-resolution waitable timers (`CreateWaitableTimerExW`) with `0.0%` spin-wait CPU.
-- **Visibility-Gated Low-CPU Runtime (~1.4% Total CPU in Tray):**
-  - Emits `mixer://meters`, `mixer://spectrum`, and `mixer://sessions` **only** to currently visible windows (`"main"` or `"overlay"`), skips 1024-pt FFT and BS.1770-4 LUFS math while hidden, and adapts telemetry wakeups to 40 Hz (visible) / 20 Hz (hidden) while keeping Auto-Ducking and keyboard volume sync active.
-  - Automatically pauses WASAPI loopback capture, COM render-endpoint meter polling, and all WebView2 `requestAnimationFrame` / `setInterval` loops when hidden (`document.hidden`), caps active VU/RTA repaints (`~30 FPS` / `~24 FPS`) with idle-silence skipping, and reuses a persistent cached COM `SystemMasterMonitor` handle (`IAudioEndpointVolume`) for near-zero background overhead.
-- **Lock-Free SPSC Messaging (`ringbuf`), Zipper-Free Smoothing & Safety:** Decouples UI control updates (`UI → Audio`), 60 Hz meter frames (`Audio → UI`), and analysis taps from the RT thread; applies ~10 ms one-pole parameter smoothing, x86/x86_64 FTZ/DAZ denormal protection, and automatic virtual-device feedback loop blocking.
+- **Game Bar HUD (`Ctrl+Alt+M` default):** Press your HUD hotkey from any full-screen/borderless game or app to pop open a translucent frosted-glass mixer overlay with all 5 channels, active app pills, VU meters, ChatMix, Master Volume, and 1-click Output Switch. Press **`Esc`**, click outside, or press the hotkey again to dismiss.
+- **Pinned Mini Widget (`Mini` button or `Pin` inside HUD):** Floats a compact, draggable, semi-transparent mixer right over your game with an adjustable opacity slider (`20%–88%`).
+- **Custom In-Game Global Hotkeys (**Settings → HUD & Ducking**):** Click any slot and press any key combo (`F1–F24`, `Ctrl`/`Alt`/`Shift`/`Win` combos, Numpad keys, navigation keys) to bind:
+  - **Game Bar HUD**
+  - **Mic Mute Toggle**
+  - **Master Mute Toggle**
+  - **ChatMix → More Game** / **More Chat**
+  - **Output Switch (`A ↔ B`)**
+- **Push-to-Mute / Push-to-Talk (**Settings → HUD & Ducking**):** Hold any keyboard key (`CapsLock`, `RightCtrl`, `V`, `Pause`, etc.) or mouse side button (`Mouse4`, `Mouse5`, `Mouse3`) to temporarily mute or unmute your mic, with an adjustable `0–800 ms` release tail so your last syllable never cuts off.
+- **Click-Through Hotkey OSD Toasts:** A tiny, non-intrusive corner pill flashes over games whenever a hotkey, Push-to-Talk, output switch, or profile fires — click-through so it **never blocks mouse clicks or steals game focus**. Pick any corner, adjust duration, or turn it off in **Settings → HUD & Ducking**.
 
 ---
 
-## 9. Quick Tips & Controls
+## 8. Auto-Ducking, Output Switching & Audio Chimes
 
-- **Global Game Bar HUD Shortcut:** Press your configured hotkey (`Ctrl+Alt+M` default, or `F9` / custom in **Apps & Devices**) from any game or app to toggle the translucent overlay; press **`Esc`**, click outside, or press the hotkey again to dismiss, or click **Pin** to float it over your game.
-- **Keyboard Volume Keys:** Your keyboard's **`Vol+` / `Vol-` / `Mute`** keys and volume wheel directly control AudioMix's **Master Bus** across all 4 playback channels (`GAME`, `CHAT`, `MEDIA`, `AUX`).
-- **Scroll wheel** over any channel fader, master fader, pan slider, ChatMix crossfader, or Input Gain slider to fine-tune; **double-click** to snap back to unity (`0.0 dB` / center).
-- **Drag any app pill** between `Apps to be routed` and `GAME`, `CHAT`, `MEDIA`, or `AUX` to route its live EQ/DSP, volume, Input Gain, Pan, Mute, Solo, and ChatMix immediately, or click the eye icon on an unassigned pill to hide background apps.
-- Use **A / B** in the 10-band EQ header to compare your custom EQ curve against flat `0.0 dB` (or a second custom curve) in one click.
-- Toggle **Test Gen: ON/OFF** inside **Apps & Devices** to reveal the per-channel `Gen:` dropdown (`440Hz`, `Pink`, `Chord`) for auditioning RNNoise, Noise Gate, EQ, and compression.
+- **1-Click Output Switcher (`A ↔ B`):** Pin two favorite playback devices (like Headphones and Monitor Speakers) in **Settings → Audio Devices**. Click the device pill in the Top Bar, HUD, Mini Widget, or tap your hotkey to flip between them instantly.
+- **Auto-Ducking (Voice Priority):** Toggle **Ducking** in the Top Bar to gently lower `MEDIA` (and optionally `GAME`) whenever someone speaks on `CHAT` or `MIC`. Configure threshold, reduction depth, release tail, and a built-in **Ping Filter** (ignores brief notification blips) in **Settings → HUD & Ducking**.
+- **Synthesized Audio Chimes:** Optional soft audio blips played **only in your headphones** (never heard on Stream Mix / OBS) when toggling Mic Mute, Push-to-Talk, Output Switch, ChatMix, or Profiles. Adjust volume, choose which events chime, or toggle off in **Settings → HUD & Ducking**.
+
+---
+
+## 9. Settings, Themes, Backups & SteelSeries GG Import
+
+Click **`Settings`** in the Top Bar to open the **AudioMix Control Center** (7 tabs):
+
+1. **App Routing** — Smart Auto-Routing rules, search/filter running apps, Per-App Trim & Mute sliders, and Hidden Apps restore.
+2. **Audio Devices** — Personal & Stream outputs, 1-click `A ↔ B` switcher pins, channel output linking, and microphone selection.
+3. **Virtual Speakers** — Enable/disable the 4 built-in Native Virtual Speakers (or use external virtual cables).
+4. **HUD & Ducking** — Interactive Hotkey Recorder, Push-to-Mute/Talk, Click-Through OSD Toasts, Audio Chimes, and Auto-Ducking.
+5. **Appearance** — **18 built-in themes** (*Midnight Studio*, *Pitch Black OLED*, *Synthwave Neon*, *Vintage Analog*, *Broadcast Emerald*, *Crimson Tactical*, *Arctic Nord*, *Velvet Dracula*, *Sakura Dusk*, *Abyssal Deep*, *Matte Titanium*, *Phosphor Matrix*, *Tokyo Night*, *Solar Flare*, *Cobalt Pro*, *Moss & Copper*, *Mocha Pastel*, *Studio Light*) plus **custom UI accent and per-channel colors**.
+6. **System & Import** — Launch on Windows boot, **SteelSeries GG Sonar Importer** (read-only import of your active Sonar setup or 400+ built-in Sonar game/voice presets), **Full Settings Backup & Restore** (`.json`), and optional **Test Signal Generator** (`440 Hz`, `Pink Noise`, `Chord`).
+7. **About & Docs** — Live **Check for Updates** with 1-click in-app upgrading, GitHub Releases link, and the full searchable **AudioMix Documentation** built right into the app.
+
+### Where Your Files Are Saved
+- Your live session and custom presets are stored automatically in `%APPDATA%\AudioMix\` and are always kept safe across updates.
+- Exported presets and full backups save to your **Downloads** folder with a 1-click **Show in File Explorer** button.
+
+---
+
+## 10. System Tray, Updates & Shortcuts Cheat Sheet
+
+- **Runs Silently in the Tray:** Closing AudioMix minimizes it to the Windows system tray (using minimal background CPU so games stay smooth). Right-click the tray icon to **Open AudioMix**, **Mute/Unmute Mic** (the tray icon shows a crimson mute badge whenever muted), **Switch Output Device**, **Switch Preset**, or **Quit AudioMix** (cleanly restores your physical speakers and open mic).
+- **1-Click In-App Updates:** Open **Settings → About & Docs → Check for Updates** to download and install new releases in place with a single progress bar and automatic relaunch.
+
+### Handy Controls Cheat Sheet
+| Action | Control |
+| :--- | :--- |
+| Toggle Game Bar HUD from any game | `Ctrl + Alt + M` (customizable) |
+| Fine-tune any fader, pan, trim, ChatMix, or gain | **Scroll wheel** over slider |
+| Reset any fader, pan, trim, ChatMix, or gain to default | **Double-click** slider |
+| Adjust EQ band width (`Q`) | **Scroll wheel** over EQ node |
+| Route an app to a channel | **Drag app pill** into channel |
+| Close Settings or Game Bar HUD | **`Esc`** |
+| Adjust Master Volume from anywhere | Keyboard **`Vol+` / `Vol-` / `Mute`** |
+
+### Under the Hood
+AudioMix separates its **real-time Rust audio engine** from the desktop UI so window rendering never causes clicks or dropouts. The real-time audio path uses zero heap allocations, zero blocking locks, high-priority Windows Pro Audio scheduling, bit-exact 48 kHz pass-through with smooth cubic resampling for mismatched devices, and automatic UI sleep when minimized to the tray.
