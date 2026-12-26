@@ -18,6 +18,12 @@ export type ThemeId =
   | "cobalt"
   | "forest"
   | "catppuccin"
+  | "obsidian_gold"
+  | "stealth_carbon"
+  | "hyper_violet"
+  | "rose_quartz"
+  | "arctic_mint"
+  | "bronze_espresso"
   | "daylight";
 
 export interface ThemeOption {
@@ -139,6 +145,42 @@ export const THEMES: ThemeOption[] = [
     name: "Mocha Pastel",
     description: "Cozy Catppuccin Mocha slate with mauve & peach",
     swatches: ["#181825", "#262638", "#cba6f7"],
+  },
+  {
+    id: "obsidian_gold",
+    name: "Obsidian & Gold",
+    description: "Matte jet-black chassis with brushed champagne gold",
+    swatches: ["#08080a", "#17161c", "#eab308"],
+  },
+  {
+    id: "stealth_carbon",
+    name: "Stealth Carbon",
+    description: "Minimalist smoked gunmetal with crisp ice-teal & silver",
+    swatches: ["#0b0d10", "#171b21", "#2dd4bf"],
+  },
+  {
+    id: "hyper_violet",
+    name: "Hyper Violet",
+    description: "Nocturnal obsidian with electric violet & cyan glow",
+    swatches: ["#090712", "#161229", "#8b5cf6"],
+  },
+  {
+    id: "rose_quartz",
+    name: "Rose Gold Noir",
+    description: "Sleek dark velvet charcoal & satin rose-gold trim",
+    swatches: ["#110d10", "#211920", "#f472b6"],
+  },
+  {
+    id: "arctic_mint",
+    name: "Arctic Mint",
+    description: "Deep carbon-teal console with cool glacial mint",
+    swatches: ["#091013", "#122126", "#34d399"],
+  },
+  {
+    id: "bronze_espresso",
+    name: "Espresso Bronze",
+    description: "Dark roasted studio chassis with satin copper-bronze",
+    swatches: ["#0e0b0a", "#1f1815", "#f97316"],
   },
   {
     id: "daylight",
