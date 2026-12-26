@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-25
+
 ### Added
 - **Smart Auto-Routing Rules (`protocol.rs`, `wasapi_sessions.rs`, `lib.rs`, `AppRouterModal.tsx`, `App.tsx`):** Automatically routes newly launched unassigned playback apps based on executable path and process heuristics — games (Steam, Epic, Riot, Battle.net, XboxGames, GOG, EA, Ubisoft, Rockstar, Unreal Shipping binaries, excluding utilities like Wallpaper Engine) → **`GAME`**, browsers & music players → **`MEDIA`**, and voice/comms apps → **`CHAT`**. Respects manual unassignments (`auto_route_ignored` with a 1-click Reset chip) and includes per-category toggle chips inside **Settings → App Routing**. Verified with new unit test `test_classify_smart_auto_route_games_media_chat_and_exclusions`.
 - **Interactive Custom Key-Capture Hotkey Recorder (`HotkeyRecorder.tsx`, `hotkey.rs`, `AppRouterModal.tsx`, `index.css`):** Replaced fixed hotkey dropdowns in **Settings → HUD & Ducking** with an interactive **"Click & press any key combo..."** recorder (showing live held modifiers, styled keycaps, `×` clear button, and `Esc` cancel without closing the modal) and expanded Win32 `RegisterHotKey` parsing to support `F1–F24`, Numpad keys (`Num0–Num9`, `Num+`, `Num-`, `Num*`, `Num/`, `Num.`), navigation keys (`Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`), `Backspace`, and punctuation keys.
