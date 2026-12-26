@@ -2518,7 +2518,8 @@ async fn check_for_updates() -> UpdateCheckResult {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
             let ps_script = format!(
-                "$ProgressPreference='SilentlyContinue'; \
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+                 $ProgressPreference='SilentlyContinue'; \
                  try {{ \
                    $r = Invoke-RestMethod -Uri '{API_URL}' -Headers @{{'User-Agent'='AudioMix/{current}'}} -TimeoutSec 8; \
                    $r | ConvertTo-Json -Depth 6 -Compress \
@@ -2546,7 +2547,12 @@ async fn check_for_updates() -> UpdateCheckResult {
                 };
             };
 
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let stdout: String = String::from_utf8_lossy(&output.stdout)
+                .trim_start_matches('\u{FEFF}')
+                .trim()
+                .chars()
+                .filter(|&c| c >= ' ' || c == '\n' || c == '\r' || c == '\t')
+                .collect();
             if stdout.is_empty() || stdout.starts_with("__HTTP_ERR__:") {
                 let is_404 = stdout.ends_with(":404");
                 return UpdateCheckResult {

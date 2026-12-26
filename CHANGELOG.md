@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **UTF-8 Hardening for In-App Update Checker (`lib.rs`):** Forced `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8` and stripped stray BOM/control bytes in `check_for_updates` so Unicode characters (such as arrows or symbols) in GitHub Release notes can never get transcoded into CP437 control bytes (`0x1A`/`0x1D`) and break JSON parsing.
+
 ## [1.4.1] - 2026-12-26
 
 ### Fixed
