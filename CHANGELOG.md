@@ -4,6 +4,15 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Edge-Case Audit Fixes (6 Bugs Resolved) (`lib.rs`, `hotkey.rs`, `HotkeyRecorder.tsx`):**
+  - **Restore Open Mic on Quit From Push-to-Talk:** Unmutes hardware mic + Alias LED in `tray_quit` when Push-to-Talk was armed so exiting AudioMix never strands your microphone muted.
+  - **Live Tray & Multi-Window Sync on Output Device Changes:** Added `mixer://devices-changed` emit and `refresh_tray_ui` to `set_output_device` so switching outputs from Settings or the Game Bar HUD / Mini dropdown updates both the system tray `✓` checkmark and the Top Bar `A ↔ B` label immediately.
+  - **Complete Key-Parser Parity:** Added `CapsLock` to `parse_hotkey_spec` and `Win` (`VK_LWIN` / `VK_RWIN`) to `parse_push_to_vks` so every key combo captured by `HotkeyRecorder` parses cleanly on the backend.
+  - **Live PID Pruning in Endpoint Routing Caches:** Prunes closed PIDs from `applied_pid_devices` and `pid_heal_times` on every sync pass so Windows PID recycling over multi-day uptimes never matches a stale routing entry.
+  - **Push-to-Talk Mute Alignment on Full Backup Restore:** Automatically mutes or unmutes the hardware mic in `import_full_backup` when restoring a backup that arms or disarms Push-to-Talk.
+  - **Prevent Space/Enter Double-Trigger in `HotkeyRecorder`:** Blurs the recorder button and suppresses `Space`/`Enter` `keyup` on finish so recording combos with `Space` never immediately re-arms recording.
+
 ## [1.4.0] - 2026-12-25
 
 ### Added

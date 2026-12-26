@@ -111,18 +111,27 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
   const [heldMods, setHeldMods] = useState<string[]>([]);
   const [hint, setHint] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!recording) return;
+
+    const finishRecording = (nextSpec?: string) => {
+      setRecording(false);
+      setHeldMods([]);
+      setHint(null);
+      btnRef.current?.blur();
+      if (nextSpec !== undefined) {
+        onChange(nextSpec);
+      }
+    };
 
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
 
       if (e.code === "Escape") {
-        setRecording(false);
-        setHeldMods([]);
-        setHint(null);
+        finishRecording();
         return;
       }
 
@@ -133,10 +142,7 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
           ShiftRight: "RightShift",
         };
         if (singleModMap[e.code] && !e.metaKey) {
-          setRecording(false);
-          setHeldMods([]);
-          setHint(null);
-          onChange(singleModMap[e.code]);
+          finishRecording(singleModMap[e.code]);
           return;
         }
       }
@@ -159,14 +165,14 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
         return;
       }
 
-      const spec = [...mods, token].join("+");
-      setRecording(false);
-      setHeldMods([]);
-      setHint(null);
-      onChange(spec);
+      finishRecording([...mods, token].join("+"));
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space" || e.code === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+      }
       const mods: string[] = [];
       if (e.ctrlKey) mods.push("Ctrl");
       if (e.altKey) mods.push("Alt");
@@ -186,17 +192,12 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
         if (mapped) {
           e.preventDefault();
           e.stopPropagation();
-          setRecording(false);
-          setHeldMods([]);
-          setHint(null);
-          onChange(mapped);
+          finishRecording(mapped);
           return;
         }
       }
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setRecording(false);
-        setHeldMods([]);
-        setHint(null);
+        finishRecording();
       }
     };
 
@@ -230,6 +231,7 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
   return (
     <div className="hotkey-recorder-wrap" ref={wrapRef}>
       <button
+        ref={btnRef}
         type="button"
         className={`hotkey-recorder-btn ${recording ? "recording" : ""} ${
           unset ? "unset" : ""

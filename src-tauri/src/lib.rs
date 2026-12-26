@@ -335,6 +335,16 @@ fn sync_windows_app_endpoints(
     heal_times: &mut HashMap<u32, Instant>,
     force_all_assigned: bool,
 ) {
+    // Prune closed PIDs so Windows PID recycling never hits a stale route cache entry
+    let live_pids: std::collections::HashSet<u32> = sessions
+        .iter()
+        .filter(|s| s.kind == SessionKind::Playback)
+        .flat_map(|s| s.all_pids.iter().copied())
+        .filter(|&pid| pid != 0)
+        .collect();
+    cache.retain(|pid, _| live_pids.contains(pid));
+    heal_times.retain(|pid, _| live_pids.contains(pid));
+
     let now = Instant::now();
     for s in sessions {
         if s.kind != SessionKind::Playback {
@@ -823,6 +833,7 @@ fn set_test_signal(state: State<'_, AppState>, channel: ChannelId, signal: TestS
 
 #[tauri::command]
 fn set_channel_input_device(
+    app: AppHandle,
     state: State<'_, AppState>,
     channel: ChannelId,
     device: Option<String>,
@@ -845,6 +856,8 @@ fn set_channel_input_device(
         save_last_session(&rt.preset);
     }
     state.rebuild_audio();
+    let _ = app.emit("mixer://devices-changed", ());
+    refresh_tray_ui(&app, None);
     Ok(list_audio_devices(state))
 }
 
@@ -925,6 +938,7 @@ fn set_channel_output_device(
     }
 
     state.rebuild_audio();
+    let _ = app.emit("mixer://devices-changed", ());
     refresh_tray_ui(&app, None);
     Ok(updated)
 }
@@ -990,6 +1004,7 @@ fn set_link_output_devices(
 
 #[tauri::command]
 fn set_output_device(
+    app: AppHandle,
     state: State<'_, AppState>,
     bus: BusId,
     device: Option<String>,
@@ -1055,6 +1070,8 @@ fn set_output_device(
     }
 
     state.rebuild_audio();
+    let _ = app.emit("mixer://devices-changed", ());
+    refresh_tray_ui(&app, None);
     Ok(list_audio_devices(state))
 }
 
@@ -2110,8 +2127,12 @@ fn import_full_backup(
     let has_out = |name: &str| avail_out.iter().any(|d| d.name.eq_ignore_ascii_case(name));
     let has_in = |name: &str| avail_in.iter().any(|d| d.name.eq_ignore_ascii_case(name));
 
-    let preset_copy = {
+    let (preset_copy, prev_armed_ptt, next_armed_ptt) = {
         let mut rt = state.runtime.lock().unwrap();
+        let prev_ptt = rt.preset.push_to.mode == PushToMode::PushToTalk
+            && !parse_push_to_vks(&rt.preset.push_to.key)
+                .unwrap_or_default()
+                .is_empty();
         let prev_personal = rt.preset.personal_output_device.clone();
         let prev_stream = rt.preset.stream_output_device.clone();
         let prev_in: [Option<String>; NUM_CHANNELS] =
@@ -2150,9 +2171,13 @@ fn import_full_backup(
         rt.mic_vol_dirty = true;
         rt.master_sync_dirty = true;
         let copy = rt.preset.clone();
+        let next_ptt = copy.push_to.mode == PushToMode::PushToTalk
+            && !parse_push_to_vks(&copy.push_to.key)
+                .unwrap_or_default()
+                .is_empty();
         rt.handle.push_preset(&copy);
         save_last_session(&copy);
-        copy
+        (copy, prev_ptt, next_ptt)
     };
 
     if let Ok(guard) = state.hotkey_mgr.lock() {
@@ -2166,6 +2191,11 @@ fn import_full_backup(
         if let Some(mgr) = guard.as_ref() {
             let _ = mgr.update(&preset_copy.push_to);
         }
+    }
+    if !prev_armed_ptt && next_armed_ptt {
+        apply_mic_hardware_mute_state(&app, &state, true);
+    } else if prev_armed_ptt && !next_armed_ptt {
+        apply_mic_hardware_mute_state(&app, &state, false);
     }
 
     state.rebuild_audio();
@@ -3964,6 +3994,17 @@ pub fn run() {
                         if let Some(state) = app.try_state::<AppState>() {
                             let p = state.runtime.lock().unwrap().preset.clone();
                             save_last_session(&p);
+                            // If Push-to-Talk was armed, unmute hardware mic on quit so the user isn't left muted
+                            if p.push_to.mode == PushToMode::PushToTalk
+                                && !parse_push_to_vks(&p.push_to.key)
+                                    .unwrap_or_default()
+                                    .is_empty()
+                            {
+                                let mic_dev = p.channels[ChannelId::Mic.index()]
+                                    .input_device
+                                    .as_deref();
+                                let _ = set_hardware_mic_mute(mic_dev, false);
+                            }
                             // Restore physical speakers as Windows default so audio never goes silent after exiting AudioMix
                             if p.virtual_dsp_mode || p.native_virtual_speakers {
                                 if let Some(phys) = p
