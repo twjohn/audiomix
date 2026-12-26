@@ -2010,9 +2010,36 @@ fn ensure_osd_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     Ok(osd)
 }
 
+fn foreground_or_cursor_monitor_rect() -> Option<(i32, i32, u32, u32)> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        unsafe {
+            let fg = GetForegroundWindow();
+            if !fg.0.is_null() {
+                let hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+                let mut info = MONITORINFO {
+                    cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(hmon, &mut info).as_bool() {
+                    let r = info.rcMonitor;
+                    let w = (r.right - r.left).max(640) as u32;
+                    let h = (r.bottom - r.top).max(480) as u32;
+                    return Some((r.left, r.top, w, h));
+                }
+            }
+        }
+    }
+    active_monitor_rect()
+}
+
 fn layout_osd_bounds(win: &tauri::WebviewWindow, pos: OsdPosition) {
     let _ = win.set_size(tauri::LogicalSize::new(OSD_W, OSD_H));
-    if let Some((mx, my, mw, mh)) = active_monitor_rect() {
+    if let Some((mx, my, mw, mh)) = foreground_or_cursor_monitor_rect() {
         let scale = win.scale_factor().unwrap_or(1.0);
         let pw = (OSD_W * scale).round() as i32;
         let ph = (OSD_H * scale).round() as i32;
@@ -2071,12 +2098,13 @@ fn show_osd_toast(
         let Ok(win) = ensure_osd_window(&app_h) else {
             return;
         };
+        // Apply WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW + click-through BEFORE win.show()
+        // so WebView2 marks its compositor visible (`put_IsVisible(TRUE)`) without stealing game focus.
+        apply_osd_native_style(&win, false);
         layout_osd_bounds(&win, pos);
-        let _ = win.emit("mixer://osd-toast", payload);
-        #[cfg(windows)]
-        apply_osd_native_style(&win, true);
-        #[cfg(not(windows))]
         let _ = win.show();
+        apply_osd_native_style(&win, true);
+        let _ = win.emit("mixer://osd-toast", payload);
 
         let hide_app = app_h.clone();
         std::thread::spawn(move || {
