@@ -50,7 +50,8 @@ use tauri::{
 
 use crate::audio_host::{enumerate_devices, AudioDeviceList, AudioSupervisor, StreamMeta};
 use crate::autostart::{
-    is_autostart_enabled, set_autostart_enabled, spawn_focus_listener, SingleInstanceGuard,
+    install_elevated_boot_task, is_autostart_enabled, set_autostart_enabled, spawn_focus_listener,
+    SingleInstanceGuard,
 };
 use crate::hotkey::{
     parse_push_to_vks, GlobalHotkeyManager, HotkeyAction, PushToManager,
@@ -3161,6 +3162,13 @@ fn set_autostart(enabled: bool) -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn install_boot_task() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(install_elevated_boot_task)
+        .await
+        .map_err(|e| format!("Boot task setup failed: {e}"))?
+}
+
+#[tauri::command]
 fn apply_sonar_channel_preset(
     state: State<'_, AppState>,
     channel: ChannelId,
@@ -4898,6 +4906,7 @@ pub fn run() {
             reveal_in_explorer,
             get_autostart_enabled,
             set_autostart,
+            install_boot_task,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AudioMix");

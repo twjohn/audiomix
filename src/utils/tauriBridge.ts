@@ -689,6 +689,11 @@ export const mixerApi = {
     return invoke<boolean>("set_autostart", { enabled });
   },
 
+  async installBootTask(): Promise<boolean> {
+    if (!isTauriRuntime()) return true;
+    return invoke<boolean>("install_boot_task");
+  },
+
   async subscribeMeters(cb: (frame: MeterFrame) => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return listen<MeterFrame>("mixer://meters", (e) => cb(e.payload));

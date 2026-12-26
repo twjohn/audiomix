@@ -163,6 +163,70 @@ mod imp {
         Ok(is_autostart_enabled())
     }
 
+    /// Registers (or updates) the elevated `AudioMixAutostart` Windows Scheduled Task so AudioMix
+    /// starts minimized with admin rights on login (zero UAC prompts, auto-attaches Virtual Speakers).
+    /// If AudioMix is not currently elevated, triggers a standard Windows UAC prompt cleanly.
+    pub fn install_elevated_boot_task() -> Result<bool, String> {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to resolve executable path: {e}"))?;
+        let exe_escaped = exe.display().to_string().replace('\'', "''");
+        let ps_body = format!(
+            "$ErrorActionPreference = 'Stop'\r\n\
+             $exe = '{exe_escaped}'\r\n\
+             $act = New-ScheduledTaskAction -Execute $exe -Argument '--minimized'\r\n\
+             $trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME\r\n\
+             $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)\r\n\
+             Register-ScheduledTask -TaskName '{BOOT_TASK_NAME}' -Action $act -Trigger $trg -Settings $set -RunLevel Highest -Force | Out-Null\r\n"
+        );
+
+        let script_path = std::env::temp_dir().join(format!(
+            "audiomix-boot-task-{}.ps1",
+            std::process::id()
+        ));
+        std::fs::write(&script_path, ps_body)
+            .map_err(|e| format!("Failed to prepare boot task script: {e}"))?;
+
+        let run_res = if audio_engine::usbip_audio::is_process_elevated() {
+            Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    &script_path.to_string_lossy(),
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|e| format!("Failed to launch PowerShell: {e}"))
+        } else {
+            let escaped_script = script_path.to_string_lossy().replace('\'', "''");
+            let elevate_cmd = format!(
+                "$p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -PassThru -Wait \
+                 -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','{escaped_script}'); \
+                 exit $p.ExitCode"
+            );
+            Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &elevate_cmd])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|e| format!("Failed to prompt for administrator permission: {e}"))
+        };
+
+        let _ = std::fs::remove_file(&script_path);
+        let status = run_res?;
+        if !status.success() {
+            return Err(
+                "Could not register the elevated Boot Task (UAC prompt was canceled or blocked)."
+                    .to_string(),
+            );
+        }
+
+        // Remove legacy HKCU\...\Run entry so AudioMix never double-launches alongside Task Scheduler
+        let _ = set_run_registry_entry(false);
+        Ok(is_autostart_enabled())
+    }
+
     /// Signal an already-running background/tray instance of AudioMix to show and focus its window.
     fn signal_existing_instance() {
         let ev_name = to_wide(SHOW_EVENT_NAME);
@@ -271,6 +335,10 @@ mod imp {
         Ok(false)
     }
 
+    pub fn install_elevated_boot_task() -> Result<bool, String> {
+        Err("Elevated boot task is only available on Windows.".to_string())
+    }
+
     pub fn spawn_focus_listener(_on_focus: impl Fn() + Send + 'static) {}
 
     pub struct SingleInstanceGuard;
@@ -283,5 +351,6 @@ mod imp {
 }
 
 pub use imp::{
-    is_autostart_enabled, set_autostart_enabled, spawn_focus_listener, SingleInstanceGuard,
+    install_elevated_boot_task, is_autostart_enabled, set_autostart_enabled, spawn_focus_listener,
+    SingleInstanceGuard,
 };

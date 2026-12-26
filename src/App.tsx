@@ -554,6 +554,18 @@ export default function App() {
     }
   };
 
+  const handleInstallBootTask = async () => {
+    try {
+      const enabled = await mixerApi.installBootTask();
+      setAutostartEnabled(enabled);
+      showToast(
+        "Installed elevated Windows Boot Task — AudioMix will auto-start cleanly with zero UAC prompts"
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
   const handleInputGain = (db: number) => {
     mixerApi.setChannelInputGain(selectedChannel, db);
     updateChannelLocal(selectedChannel, (c) => ({ ...c, input_gain_db: db }));
@@ -1543,6 +1555,7 @@ export default function App() {
           onChangeTheme={handleChangeTheme}
           onChangeCustomColors={handleChangeCustomColors}
           onToggleAutostart={() => void handleToggleAutostart()}
+          onInstallBootTask={() => void handleInstallBootTask()}
           onOpenSonarImport={() => setSonarImportOpen(true)}
           onExportFullBackup={() => void handleExportFullBackup()}
           onImportFullBackup={(json) => void handleImportFullBackup(json)}

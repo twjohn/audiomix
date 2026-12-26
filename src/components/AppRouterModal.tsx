@@ -8,14 +8,11 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Copy,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   Headphones,
-  HelpCircle,
-  Info,
   Keyboard,
   Layers,
   Link2,
@@ -118,6 +115,7 @@ interface AppRouterModalProps {
   onChangeTheme: (theme: ThemeId) => void;
   onChangeCustomColors: (colors: CustomColorConfig) => void;
   onToggleAutostart: () => void;
+  onInstallBootTask: () => Promise<void> | void;
   onOpenSonarImport: () => void;
   onExportFullBackup: () => void;
   onImportFullBackup: (json: string) => void;
@@ -168,19 +166,6 @@ const EXTRA_HOTKEY_ROWS: {
 
 const PUSH_TO_QUICK_KEYS = ["Mouse4", "Mouse5", "CapsLock", "RightCtrl", "Pause"];
 
-function buildAdminBootTaskCmd(exePath: string | null): string {
-  const safePath = (
-    exePath ?? "C:\\Program Files\\AudioMix\\audiomix.exe"
-  ).replace(/"/g, '`"');
-  return (
-    `$exe = "${safePath}"; ` +
-    '$act = New-ScheduledTaskAction -Execute $exe -Argument "--minimized"; ' +
-    '$trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; ' +
-    '$set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); ' +
-    'Register-ScheduledTask -TaskName "AudioMixAutostart" -Action $act -Trigger $trg -Settings $set -RunLevel Highest -Force'
-  );
-}
-
 export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   initialTab = "apps",
   preset,
@@ -220,6 +205,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onChangeTheme,
   onChangeCustomColors,
   onToggleAutostart,
+  onInstallBootTask,
   onOpenSonarImport,
   onExportFullBackup,
   onImportFullBackup,
@@ -230,7 +216,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   const [showAdvancedInputs, setShowAdvancedInputs] = useState(
     () => !(preset.native_virtual_speakers || preset.virtual_dsp_mode)
   );
-  const [copiedTask, setCopiedTask] = useState(false);
+  const [installingBootTask, setInstallingBootTask] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -344,7 +330,6 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   const installerFileName = native.downloaded_installer_path
     ? native.downloaded_installer_path.split(/[\\/]/).pop() ?? "USBip installer"
     : null;
-  const adminBootTaskCmd = buildAdminBootTaskCmd(native.audiomix_exe_path);
 
   const duck: DuckingConfig = preset.ducking ?? {
     enabled: false,
@@ -422,10 +407,13 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
       });
   }, [sessions, appFilter, appSearch, hiddenSet]);
 
-  const handleCopyBootTask = () => {
-    void navigator.clipboard?.writeText(adminBootTaskCmd);
-    setCopiedTask(true);
-    window.setTimeout(() => setCopiedTask(false), 2400);
+  const handleRunInstallBootTask = async () => {
+    setInstallingBootTask(true);
+    try {
+      await onInstallBootTask();
+    } finally {
+      setInstallingBootTask(false);
+    }
   };
 
   const handleBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1427,15 +1415,14 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                       </div>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                         <span>
-                          <b>3.</b> Run AudioMix as Administrator once or register the elevated Boot Task for zero-UAC auto-attach on login.
+                          <b>3.</b> Run AudioMix as Administrator once, or optionally install the elevated Boot Task under <b>System &amp; Import</b> for automatic zero-UAC startup.
                         </span>
                         <button
                           className="btn small"
-                          onClick={handleCopyBootTask}
+                          onClick={() => setActiveTab("system")}
                           style={{ flexShrink: 0 }}
                         >
-                          {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
-                          {copiedTask ? "Copied!" : "Copy Boot Task"}
+                          System &amp; Import
                         </button>
                       </div>
                     </div>
@@ -1446,15 +1433,20 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                       </div>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                         <span>
-                          Register the elevated Boot Task once in <b>PowerShell (Admin)</b> (recommended, zero UAC prompts), or relaunch AudioMix as Administrator.
+                          Relaunch AudioMix as Administrator, or install the optional elevated Boot Task in <b>System &amp; Import</b> for zero-UAC auto-start on login.
                         </span>
                         <button
                           className="btn small active"
-                          onClick={handleCopyBootTask}
+                          onClick={() => void handleRunInstallBootTask()}
+                          disabled={installingBootTask}
                           style={{ flexShrink: 0 }}
                         >
-                          {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
-                          {copiedTask ? "Copied!" : "Copy Boot Task"}
+                          {installingBootTask ? (
+                            <Loader2 size={11} className="spin-icon" />
+                          ) : (
+                            <ShieldCheck size={11} />
+                          )}
+                          {installingBootTask ? "Installing..." : "Install Boot Task"}
                         </button>
                       </div>
                     </div>
@@ -1471,15 +1463,6 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                           </>
                         )}
                       </span>
-                      <button
-                        className="btn small"
-                        onClick={handleCopyBootTask}
-                        title="Copy PowerShell command to register an elevated AudioMix boot task"
-                        style={{ flexShrink: 0 }}
-                      >
-                        {copiedTask ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
-                        {copiedTask ? "Copied!" : "Copy Boot Task"}
-                      </button>
                     </div>
                   )}
                 </div>
@@ -2226,12 +2209,27 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                         Starts silently minimized in the system tray on login so your 4 virtual speakers, routing, EQ, and keyboard volume sync are ready automatically.
                       </div>
                     </div>
-                    <button
-                      className={`btn small ${autostartEnabled ? "active" : ""}`}
-                      onClick={onToggleAutostart}
-                    >
-                      <Power size={11} /> Boot: {autostartEnabled ? "ON" : "OFF"}
-                    </button>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      <button
+                        className="btn small"
+                        onClick={() => void handleRunInstallBootTask()}
+                        disabled={installingBootTask}
+                        title="Optional: registers an elevated Windows Scheduled Task so AudioMix starts on login with zero UAC prompts and auto-attaches Native Virtual Speakers"
+                      >
+                        {installingBootTask ? (
+                          <Loader2 size={11} className="spin-icon" />
+                        ) : (
+                          <ShieldCheck size={11} />
+                        )}
+                        {installingBootTask ? "Installing..." : "Install Admin Boot Task"}
+                      </button>
+                      <button
+                        className={`btn small ${autostartEnabled ? "active" : ""}`}
+                        onClick={onToggleAutostart}
+                      >
+                        <Power size={11} /> Boot: {autostartEnabled ? "ON" : "OFF"}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
