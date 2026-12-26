@@ -185,6 +185,122 @@ impl Default for ChannelEnhancerConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct AutoLevelerConfig {
+    pub enabled: bool,
+    /// Target RMS loudness in dBFS (e.g. -18.0 dBFS)
+    pub target_db: f32,
+    /// Maximum upward boost ceiling in dB (0.0..=18.0 dB)
+    pub max_boost_db: f32,
+}
+
+impl Default for AutoLevelerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            target_db: -18.0,
+            max_boost_db: 12.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChimeKind {
+    MuteOn,
+    MuteOff,
+    Switch,
+    Profile,
+    Tick,
+}
+
+fn default_chime_volume() -> f32 {
+    0.35
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ChimeConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 0.0..=1.0 cue volume multiplier
+    #[serde(default = "default_chime_volume")]
+    pub volume: f32,
+    #[serde(default = "default_true")]
+    pub on_mic_mute: bool,
+    #[serde(default = "default_true")]
+    pub on_output_switch: bool,
+    #[serde(default = "default_true")]
+    pub on_profile_change: bool,
+}
+
+impl Default for ChimeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            volume: default_chime_volume(),
+            on_mic_mute: true,
+            on_output_switch: true,
+            on_profile_change: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsdPosition {
+    #[default]
+    TopRight,
+    TopLeft,
+    TopCenter,
+    BottomRight,
+    BottomLeft,
+}
+
+fn default_osd_duration_ms() -> u32 {
+    1800
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct OsdConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub position: OsdPosition,
+    #[serde(default = "default_osd_duration_ms")]
+    pub duration_ms: u32,
+}
+
+impl Default for OsdConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            position: OsdPosition::TopRight,
+            duration_ms: default_osd_duration_ms(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicTestAction {
+    StartRecord,
+    PlayLoop,
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicTestStatus {
+    #[default]
+    Idle,
+    Recording,
+    Playing,
+}
+
+fn default_sidetone_gain() -> f32 {
+    0.75
+}
+
 fn default_min_trigger_ms() -> f32 {
     150.0
 }
@@ -331,6 +447,8 @@ pub struct ChannelState {
     pub eq_bands: [EqBandConfig; NUM_EQ_BANDS],
     #[serde(default)]
     pub enhancer: ChannelEnhancerConfig,
+    #[serde(default)]
+    pub leveler: AutoLevelerConfig,
     pub compressor: CompressorConfig,
     pub limiter: LimiterConfig,
     /// Fader position 0.0..=1.0 (0.0 = -inf mute, 0.75 = 0 dB, 1.0 = +12 dB)
@@ -368,6 +486,7 @@ impl ChannelState {
             eq_enabled: true,
             eq_bands: default_eq_bands(is_mic),
             enhancer: ChannelEnhancerConfig::default(),
+            leveler: AutoLevelerConfig::default(),
             compressor: CompressorConfig {
                 enabled: is_mic,
                 threshold_db: -18.0,
@@ -553,6 +672,15 @@ pub struct MixerPreset {
     /// Global Push-to-Mute / Push-to-Talk microphone hold key configuration.
     #[serde(default)]
     pub push_to: PushToConfig,
+    /// Click-through corner OSD toast notification settings for global hotkeys.
+    #[serde(default)]
+    pub osd: OsdConfig,
+    /// Synthesized RT audio cues for mute/switch/profile feedback.
+    #[serde(default)]
+    pub chimes: ChimeConfig,
+    /// Dedicated headphone sidetone (MON) volume slider for Mic (0.0..=1.0 fader scale, 0.75 = 0 dB).
+    #[serde(default = "default_sidetone_gain")]
+    pub mic_sidetone_gain: f32,
 }
 
 impl Default for MixerPreset {
@@ -616,6 +744,9 @@ impl Default for MixerPreset {
             auto_route: AutoRouteConfig::default(),
             auto_route_ignored: Vec::new(),
             push_to: PushToConfig::default(),
+            osd: OsdConfig::default(),
+            chimes: ChimeConfig::default(),
+            mic_sidetone_gain: default_sidetone_gain(),
         }
     }
 }
@@ -697,9 +828,21 @@ pub enum EngineCommand {
         ch: ChannelId,
         config: ChannelEnhancerConfig,
     },
+    SetLeveler {
+        ch: ChannelId,
+        config: AutoLevelerConfig,
+    },
     SetDuckingGain {
         media_gain: f32,
         game_gain: f32,
+    },
+    PlayChime {
+        kind: ChimeKind,
+        volume: f32,
+    },
+    MicTest(MicTestAction),
+    SetMicSidetoneGain {
+        gain: f32,
     },
 }
 
@@ -710,6 +853,8 @@ pub struct ChannelMeter {
     pub rms_l_db: f32,
     pub rms_r_db: f32,
     pub gain_reduction_db: f32,
+    #[serde(default)]
+    pub leveler_gain_db: f32,
     pub gate_open: bool,
     pub clipping: bool,
 }
@@ -722,6 +867,7 @@ impl Default for ChannelMeter {
             rms_l_db: -96.0,
             rms_r_db: -96.0,
             gain_reduction_db: 0.0,
+            leveler_gain_db: 0.0,
             gate_open: true,
             clipping: false,
         }
@@ -737,6 +883,10 @@ pub struct MeterFrame {
     pub mic_lufs: f32,
     pub ducking_active: bool,
     pub ducking_db: f32,
+    #[serde(default)]
+    pub mic_test_status: MicTestStatus,
+    #[serde(default)]
+    pub mic_test_progress: f32,
     pub callback_load_pct: f32,
     pub xrun_count: u64,
     pub sample_rate: u32,
@@ -753,6 +903,8 @@ impl Default for MeterFrame {
             mic_lufs: -96.0,
             ducking_active: false,
             ducking_db: 0.0,
+            mic_test_status: MicTestStatus::Idle,
+            mic_test_progress: 0.0,
             callback_load_pct: 0.0,
             xrun_count: 0,
             sample_rate: 48_000,

@@ -1,17 +1,25 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowLeftRight,
   CheckCircle2,
+  ChevronDown,
+  Headphones,
   Mic,
+  Play,
   Power,
+  Radio,
   RotateCcw,
+  Search,
   Shield,
   Sliders,
   Sparkles,
+  Square,
   AlertTriangle,
+  Gauge,
 } from "lucide-react";
 import {
+  AutoLevelerConfig,
   CHANNEL_META,
   ChannelEnhancerConfig,
   ChannelId,
@@ -19,12 +27,22 @@ import {
   CompressorConfig,
   DenoiseConfig,
   EqBandConfig,
+  faderToDb,
   FilterType,
+  formatDb,
   formatLufs,
   GateConfig,
   LimiterConfig,
   MeterFrame,
+  MicTestAction,
+  MicTestStatus,
 } from "../types/mixer";
+import {
+  EQ_PRESET_CATEGORIES,
+  EqPresetDefinition,
+  orderedCategoriesForChannel,
+  PRO_EQ_PRESETS,
+} from "../data/eqPresets";
 import { EqCanvas } from "./EqCanvas";
 
 interface MicCheckResult {
@@ -42,6 +60,7 @@ interface DspPanelProps {
   streamerMode: boolean;
   nativeVirtualSpeakers: boolean;
   sampleRate: number;
+  micSidetoneGain: number;
   meterRef: React.MutableRefObject<MeterFrame>;
   spectrumRef: React.MutableRefObject<number[]>;
   onOpenRouter: () => void;
@@ -52,8 +71,11 @@ interface DspPanelProps {
   onEqBandChange: (bandIdx: number, cfg: EqBandConfig) => void;
   onApplyEqBands: (bands: EqBandConfig[]) => void;
   onEnhancerChange: (cfg: ChannelEnhancerConfig) => void;
+  onLevelerChange: (cfg: AutoLevelerConfig) => void;
   onCompressorChange: (cfg: CompressorConfig) => void;
   onLimiterChange: (cfg: LimiterConfig) => void;
+  onMicSidetoneGainChange: (gain: number) => void;
+  onMicTestAction: (action: MicTestAction) => void;
 }
 
 const FILTER_LABELS: Record<FilterType, string> = {
@@ -71,6 +93,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   streamerMode,
   nativeVirtualSpeakers,
   sampleRate,
+  micSidetoneGain,
   meterRef,
   spectrumRef,
   onOpenRouter,
@@ -81,14 +104,23 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   onEqBandChange,
   onApplyEqBands,
   onEnhancerChange,
+  onLevelerChange,
   onCompressorChange,
   onLimiterChange,
+  onMicSidetoneGainChange,
+  onMicTestAction,
 }) => {
   const [selectedBand, setSelectedBand] = useState(2);
   const [grDb, setGrDb] = useState(0);
+  const [levelerGainDb, setLevelerGainDb] = useState(0);
   const [gateOpen, setGateOpen] = useState(true);
   const [micLufs, setMicLufs] = useState(-96);
+  const [micTestStatus, setMicTestStatus] = useState<MicTestStatus>("idle");
+  const [micTestProgress, setMicTestProgress] = useState(0);
   const [showSpectrum, setShowSpectrum] = useState(true);
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [presetSearch, setPresetSearch] = useState("");
+  const presetWrapRef = useRef<HTMLDivElement | null>(null);
   const [micCheckProgress, setMicCheckProgress] = useState<number | null>(null);
   const [micCheckResult, setMicCheckResult] = useState<MicCheckResult | null>(null);
   const micCheckTimerRef = useRef<number | null>(null);
@@ -117,8 +149,116 @@ export const DspPanel: React.FC<DspPanelProps> = ({
     bass_boost_db: 0,
     stereo_width: 1.0,
   };
+  const leveler: AutoLevelerConfig = channel.leveler ?? {
+    enabled: false,
+    target_db: -18,
+    max_boost_db: 12,
+  };
   const activeBand = channel.eq_bands[selectedBand] ?? channel.eq_bands[0];
   const abSlot: "A" | "B" = eqAbRef.current[channel.id]?.active ?? "A";
+
+  const filteredEqPresetGroups = useMemo(() => {
+    const q = presetSearch.trim().toLowerCase();
+    const order = orderedCategoriesForChannel(channel.id);
+    return order
+      .map((catId) => {
+        const metaCat = EQ_PRESET_CATEGORIES.find((c) => c.id === catId)!;
+        const items = PRO_EQ_PRESETS.filter(
+          (p) =>
+            p.category === catId &&
+            (!q ||
+              p.name.toLowerCase().includes(q) ||
+              p.description.toLowerCase().includes(q) ||
+              metaCat.label.toLowerCase().includes(q))
+        );
+        return { ...metaCat, items };
+      })
+      .filter((g) => g.items.length > 0);
+  }, [channel.id, presetSearch]);
+
+  useEffect(() => {
+    if (!presetMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (
+        presetWrapRef.current &&
+        !presetWrapRef.current.contains(e.target as Node)
+      ) {
+        setPresetMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPresetMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [presetMenuOpen]);
+
+  const handleApplyEqPreset = (presetDef: EqPresetDefinition) => {
+    const cloned = presetDef.bands.map((b) => ({ ...b }));
+    if (channel.id === "mic" && presetDef.id === "flat_reference") {
+      cloned[0] = { ...cloned[0], enabled: true, freq_hz: 80 };
+    }
+    const existing = eqAbRef.current[channel.id];
+    if (!existing) {
+      eqAbRef.current[channel.id] = {
+        active: "B",
+        slotA: cloneBands(channel.eq_bands),
+        slotB: cloneBands(cloned),
+      };
+    } else if (existing.active === "A") {
+      existing.slotA = cloneBands(cloned);
+    } else {
+      existing.slotB = cloneBands(cloned);
+    }
+    if (!channel.eq_enabled) {
+      onEqEnabledChange(true);
+    }
+    onApplyEqBands(cloned);
+    setAbVersion((v) => v + 1);
+    setPresetMenuOpen(false);
+    setPresetSearch("");
+  };
+
+  const renderEqSparkline = (bands: EqBandConfig[]) => {
+    const pts = bands.map((b, i) => {
+      const x = 3 + (i / (bands.length - 1)) * 46;
+      const g =
+        b.filter_type === "high_pass"
+          ? b.enabled
+            ? -4
+            : 0
+          : b.enabled
+            ? b.gain_db
+            : 0;
+      const y = 11 - Math.max(-7, Math.min(7, g)) * 1.25;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    return (
+      <svg className="eq-preset-spark" viewBox="0 0 52 22" aria-hidden="true">
+        <line
+          x1="2"
+          y1="11"
+          x2="50"
+          y2="11"
+          stroke="currentColor"
+          strokeOpacity="0.18"
+          strokeWidth="1"
+        />
+        <polyline
+          fill="none"
+          stroke={accentColor}
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={pts.join(" ")}
+        />
+      </svg>
+    );
+  };
 
   const cloneBands = (bands: EqBandConfig[]): EqBandConfig[] =>
     bands.map((b) => ({ ...b }));
@@ -178,12 +318,18 @@ export const DspPanel: React.FC<DspPanelProps> = ({
       const m = f.channels[channelIndex];
       if (m) {
         const nextGr = Math.round(m.gain_reduction_db * 10) / 10;
+        const nextAgc = Math.round((m.leveler_gain_db ?? 0) * 10) / 10;
         setGrDb((prev) => (prev === nextGr ? prev : nextGr));
+        setLevelerGainDb((prev) => (prev === nextAgc ? prev : nextAgc));
         setGateOpen((prev) => (prev === m.gate_open ? prev : m.gate_open));
       }
       if (channel.id === "mic") {
         const nextLufs = Math.round(f.mic_lufs * 10) / 10;
         setMicLufs((prev) => (prev === nextLufs ? prev : nextLufs));
+        const nextSt = f.mic_test_status ?? "idle";
+        const nextProg = Math.round((f.mic_test_progress ?? 0) * 100);
+        setMicTestStatus((prev) => (prev === nextSt ? prev : nextSt));
+        setMicTestProgress((prev) => (prev === nextProg ? prev : nextProg));
       }
     }, 100);
     return () => window.clearInterval(id);
@@ -448,6 +594,76 @@ export const DspPanel: React.FC<DspPanelProps> = ({
                 >
                   <Activity size={10} /> {micCheckResult ? "Re-Run Mic Check (5s)" : "Run Mic Check (5s)"}
                 </button>
+                {/* Live 5-second Processed Mic Loopback Recorder */}
+                {micTestStatus === "idle" ? (
+                  <button
+                    className="btn small"
+                    style={{ justifyContent: "center" }}
+                    onClick={() => onMicTestAction("start_record")}
+                    title="Record 5 seconds of your fully processed Mic chain (RNNoise + Gate + EQ + De-Esser + Comp) and loop it in your headphones"
+                  >
+                    <Radio size={10} color="#fb7185" /> Test Mic Loopback (5s)
+                  </button>
+                ) : (
+                  <div className="mic-test-box">
+                    <div className="param-label">
+                      <span style={{ color: micTestStatus === "recording" ? "#fb7185" : "#34d399", fontWeight: 700 }}>
+                        {micTestStatus === "recording"
+                          ? `● Recording ${(micTestProgress * 0.05).toFixed(1)}s / 5.0s`
+                          : "▶ Playing Processed Mic Loop"}
+                      </span>
+                      <div style={{ display: "flex", gap: 4 }}>
+                        {micTestStatus === "recording" && micTestProgress >= 12 && (
+                          <button
+                            className="btn small active"
+                            style={{ padding: "1px 6px", fontSize: 9 }}
+                            onClick={() => onMicTestAction("play_loop")}
+                            title="Play recorded clip now"
+                          >
+                            <Play size={8} /> Play
+                          </button>
+                        )}
+                        <button
+                          className="btn small"
+                          style={{ padding: "1px 6px", fontSize: 9 }}
+                          onClick={() => onMicTestAction("stop")}
+                          title="Stop mic loopback test"
+                        >
+                          <Square size={8} /> Stop
+                        </button>
+                      </div>
+                    </div>
+                    <div className="mic-test-bar-bg">
+                      <div
+                        className="mic-test-bar-fill"
+                        style={{
+                          width: `${micTestProgress}%`,
+                          background: micTestStatus === "recording" ? "#fb7185" : "#34d399",
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Dedicated Headphone Sidetone (MON) Volume Slider */}
+                <div className="param-row" style={{ marginTop: 2 }}>
+                  <div className="param-label">
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <Headphones size={10} color={accentColor} /> Sidetone (MON) Level
+                    </span>
+                    <span>{formatDb(faderToDb(micSidetoneGain))}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={micSidetoneGain}
+                    onChange={(e) => onMicSidetoneGainChange(parseFloat(e.target.value))}
+                    onDoubleClick={() => onMicSidetoneGainChange(0.75)}
+                    title="Dedicated headphone monitoring volume when MON is enabled (independent of Discord/OBS mic level · double-click to reset 0 dB)"
+                  />
+                </div>
                 {micCheckResult && (
                   <div
                     style={{
@@ -620,6 +836,54 @@ export const DspPanel: React.FC<DspPanelProps> = ({
             >
               <ArrowLeftRight size={10} /> {abSlot === "A" ? "A / B · A" : "A / B · B"}
             </button>
+            <div className="eq-preset-wrap" ref={presetWrapRef}>
+              <button
+                className={`btn small ${presetMenuOpen ? "active" : ""}`}
+                onClick={() => setPresetMenuOpen((v) => !v)}
+                title={`Load a curated Pro EQ curve onto ${meta.label} without changing other channels`}
+              >
+                <Sparkles size={10} /> Presets <ChevronDown size={10} />
+              </button>
+              {presetMenuOpen && (
+                <div className="eq-preset-popover">
+                  <div className="eq-preset-search-row">
+                    <Search size={11} color="var(--text-muted)" />
+                    <input
+                      type="text"
+                      value={presetSearch}
+                      onChange={(e) => setPresetSearch(e.target.value)}
+                      placeholder={`Search EQ presets for ${meta.label}…`}
+                      autoFocus
+                    />
+                  </div>
+                  <div className="eq-preset-list">
+                    {filteredEqPresetGroups.length === 0 ? (
+                      <div className="eq-preset-empty">No matching EQ presets</div>
+                    ) : (
+                      filteredEqPresetGroups.map((group) => (
+                        <div key={group.id} className="eq-preset-group">
+                          <div className="eq-preset-group-label">{group.label}</div>
+                          {group.items.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className="eq-preset-item"
+                              onClick={() => handleApplyEqPreset(item)}
+                            >
+                              <div className="eq-preset-item-text">
+                                <span className="eq-preset-item-name">{item.name}</span>
+                                <span className="eq-preset-item-desc">{item.description}</span>
+                              </div>
+                              {renderEqSparkline(item.bands)}
+                            </button>
+                          ))}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
             <button
               className="btn small"
               onClick={handleResetEq}
@@ -1030,6 +1294,98 @@ export const DspPanel: React.FC<DspPanelProps> = ({
             </div>
           </div>
         )}
+        {/* Per-Channel Auto-Leveler (RMS AGC with Noise-Floor Freeze) */}
+        <div
+          className="dsp-module-header"
+          style={{
+            marginTop: 3,
+            paddingTop: 6,
+            borderTop: "1px solid var(--border-subtle)",
+          }}
+        >
+          <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <Gauge size={11} color={leveler.enabled ? "#34d399" : accentColor} />
+            Auto-Leveler (AGC)
+          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+            {leveler.enabled && (
+              <span
+                style={{
+                  fontFamily: "Consolas, monospace",
+                  fontSize: 10,
+                  color:
+                    levelerGainDb > 0.3
+                      ? "#34d399"
+                      : levelerGainDb < -0.3
+                        ? "#fbbf24"
+                        : "var(--text-muted)",
+                }}
+                title="Live Auto-Leveler gain adjustment"
+              >
+                {levelerGainDb > 0 ? "+" : ""}
+                {levelerGainDb.toFixed(1)} dB
+              </span>
+            )}
+            <button
+              className={`btn small ${leveler.enabled ? "active" : ""}`}
+              onClick={() =>
+                onLevelerChange({ ...leveler, enabled: !leveler.enabled })
+              }
+              title="Smoothly balances loud & quiet voices/videos while freezing on silence so room noise is never boosted"
+            >
+              <Power size={10} /> {leveler.enabled ? "ON" : "OFF"}
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+          <div className="param-row">
+            <div className="param-label">
+              <span>Target</span>
+              <span>{leveler.target_db.toFixed(0)} dBFS</span>
+            </div>
+            <input
+              type="range"
+              min={-30}
+              max={-8}
+              step={1}
+              value={leveler.target_db}
+              onChange={(e) =>
+                onLevelerChange({
+                  ...leveler,
+                  target_db: parseFloat(e.target.value),
+                })
+              }
+              onDoubleClick={() =>
+                onLevelerChange({ ...leveler, target_db: -18 })
+              }
+              title="Target RMS loudness (-18 dBFS recommended for Chat & Media · double-click to reset)"
+            />
+          </div>
+          <div className="param-row">
+            <div className="param-label">
+              <span>Max Boost</span>
+              <span>+{leveler.max_boost_db.toFixed(0)} dB</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={18}
+              step={1}
+              value={leveler.max_boost_db}
+              onChange={(e) =>
+                onLevelerChange({
+                  ...leveler,
+                  max_boost_db: parseFloat(e.target.value),
+                })
+              }
+              onDoubleClick={() =>
+                onLevelerChange({ ...leveler, max_boost_db: 12 })
+              }
+              title="Maximum upward boost applied to quiet voices/tracks · double-click to reset (+12 dB)"
+            />
+          </div>
+        </div>
       </div>
     </div>
   );

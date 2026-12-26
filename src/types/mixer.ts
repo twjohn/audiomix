@@ -52,6 +52,38 @@ export interface ChannelEnhancerConfig {
   stereo_width: number;
 }
 
+export interface AutoLevelerConfig {
+  enabled: boolean;
+  target_db: number;
+  max_boost_db: number;
+}
+
+export type ChimeKind = "mute_on" | "mute_off" | "switch" | "profile" | "tick";
+
+export interface ChimeConfig {
+  enabled: boolean;
+  volume: number;
+  on_mic_mute: boolean;
+  on_output_switch: boolean;
+  on_profile_change: boolean;
+}
+
+export type OsdPosition =
+  | "top_right"
+  | "top_left"
+  | "top_center"
+  | "bottom_right"
+  | "bottom_left";
+
+export interface OsdConfig {
+  enabled: boolean;
+  position: OsdPosition;
+  duration_ms: number;
+}
+
+export type MicTestAction = "start_record" | "play_loop" | "stop";
+export type MicTestStatus = "idle" | "recording" | "playing";
+
 export interface DuckingConfig {
   enabled: boolean;
   trigger_chat: boolean;
@@ -84,6 +116,7 @@ export interface ChannelState {
   eq_enabled: boolean;
   eq_bands: EqBandConfig[];
   enhancer: ChannelEnhancerConfig;
+  leveler: AutoLevelerConfig;
   compressor: CompressorConfig;
   limiter: LimiterConfig;
   personal_fader: number;
@@ -177,6 +210,9 @@ export interface MixerPreset {
   auto_route: AutoRouteConfig;
   auto_route_ignored: string[];
   push_to: PushToConfig;
+  osd: OsdConfig;
+  chimes: ChimeConfig;
+  mic_sidetone_gain: number;
 }
 
 export interface ChannelMeter {
@@ -185,6 +221,7 @@ export interface ChannelMeter {
   rms_l_db: number;
   rms_r_db: number;
   gain_reduction_db: number;
+  leveler_gain_db: number;
   gate_open: boolean;
   clipping: boolean;
 }
@@ -197,6 +234,8 @@ export interface MeterFrame {
   mic_lufs: number;
   ducking_active: boolean;
   ducking_db: number;
+  mic_test_status: MicTestStatus;
+  mic_test_progress: number;
   callback_load_pct: number;
   xrun_count: number;
   sample_rate: number;
@@ -395,6 +434,7 @@ export function emptyMeter(): ChannelMeter {
     rms_l_db: -96,
     rms_r_db: -96,
     gain_reduction_db: 0,
+    leveler_gain_db: 0,
     gate_open: true,
     clipping: false,
   };
@@ -446,6 +486,8 @@ export function emptyMeterFrame(): MeterFrame {
     mic_lufs: -96,
     ducking_active: false,
     ducking_db: 0,
+    mic_test_status: "idle",
+    mic_test_progress: 0,
     callback_load_pct: 0,
     xrun_count: 0,
     sample_rate: 48000,

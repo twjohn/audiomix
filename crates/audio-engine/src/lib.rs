@@ -109,6 +109,9 @@ impl EngineHandle {
             bus: BusId::Stream,
             muted: preset.stream_master_mute,
         });
+        let _ = self.send(EngineCommand::SetMicSidetoneGain {
+            gain: preset.mic_sidetone_gain,
+        });
 
         for ch in &preset.channels {
             let id = ch.id;
@@ -134,6 +137,10 @@ impl EngineHandle {
             let _ = self.send(EngineCommand::SetEnhancer {
                 ch: id,
                 config: ch.enhancer,
+            });
+            let _ = self.send(EngineCommand::SetLeveler {
+                ch: id,
+                config: ch.leveler,
             });
             let _ = self.send(EngineCommand::SetCompressor {
                 ch: id,

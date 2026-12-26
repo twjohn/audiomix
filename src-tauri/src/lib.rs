@@ -5,7 +5,7 @@ mod presets;
 mod sonar_import;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,9 +21,10 @@ use audio_engine::policy_config::{
     set_process_render_device, set_system_default_capture_device, set_system_default_render_device,
 };
 use audio_engine::protocol::{
-    AppRouteEntry, AppTrimEntry, AutoRouteConfig, BusId, ChannelEnhancerConfig, ChannelId,
-    CompressorConfig, DenoiseConfig, DuckingConfig, EngineCommand, EqBandConfig, GateConfig,
-    LimiterConfig, MeterFrame, MixerPreset, PushToConfig, PushToMode, TestSignalType, NUM_CHANNELS,
+    AppRouteEntry, AppTrimEntry, AutoLevelerConfig, AutoRouteConfig, BusId, ChannelEnhancerConfig,
+    ChannelId, ChimeConfig, ChimeKind, CompressorConfig, DenoiseConfig, DuckingConfig,
+    EngineCommand, EqBandConfig, GateConfig, LimiterConfig, MeterFrame, MicTestAction,
+    MixerPreset, OsdConfig, OsdPosition, PushToConfig, PushToMode, TestSignalType, NUM_CHANNELS,
 };
 use audio_engine::usbip_audio::{
     find_usbip_exe, is_process_elevated, launch_downloaded_usbip_installer,
@@ -80,6 +81,7 @@ struct MixerRuntime {
     duck_game_gain: f32,
     mini_pinned: bool,
     overlay_opened_at: Instant,
+    mic_test_capture_active: bool,
     sessions_dirty: bool,
     mic_vol_dirty: bool,
     master_sync_dirty: bool,
@@ -240,13 +242,14 @@ struct AppState {
     native_host: Arc<NativeVirtualAudioHost>,
     hotkey_mgr: Mutex<Option<GlobalHotkeyManager>>,
     push_to_mgr: Mutex<Option<PushToManager>>,
+    osd_seq: Arc<AtomicU64>,
 }
 
 impl AppState {
     fn rebuild_audio(&self) {
         let rebuilt = {
             let rt = self.runtime.lock().unwrap();
-            rt.supervisor.rebuild(&rt.preset)
+            rt.supervisor.rebuild(&rt.preset, rt.mic_test_capture_active)
         };
         if let Ok((new_meta, mut new_handle, new_meter_rx, new_tap_rx)) = rebuilt {
             {
@@ -616,6 +619,14 @@ fn set_mic_hardware_mute(
             .clone()
     };
     let status = set_hardware_mic_mute(mic_dev.as_deref(), muted)?;
+    play_chime_if_enabled(
+        &state,
+        if status.muted {
+            ChimeKind::MuteOn
+        } else {
+            ChimeKind::MuteOff
+        },
+    );
     refresh_tray_ui(&app, Some(status.muted));
     Ok(status)
 }
@@ -801,6 +812,112 @@ fn set_enhancer(state: State<'_, AppState>, channel: ChannelId, config: ChannelE
         ch: channel,
         config,
     });
+}
+
+#[tauri::command]
+fn set_leveler(state: State<'_, AppState>, channel: ChannelId, config: AutoLevelerConfig) {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset.channels[channel.index()].leveler = config;
+    rt.mark_preset_dirty();
+    rt.handle.send(EngineCommand::SetLeveler {
+        ch: channel,
+        config,
+    });
+}
+
+#[tauri::command]
+fn set_mic_sidetone_gain(state: State<'_, AppState>, gain: f32) {
+    let clamped = gain.clamp(0.0, 1.0);
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset.mic_sidetone_gain = clamped;
+    rt.mark_preset_dirty();
+    rt.handle.send(EngineCommand::SetMicSidetoneGain { gain: clamped });
+}
+
+#[tauri::command]
+fn control_mic_test(state: State<'_, AppState>, action: MicTestAction) {
+    let needs_rebuild = {
+        let mut rt = state.runtime.lock().unwrap();
+        let mic_muted = rt.preset.channels[ChannelId::Mic.index()].personal_mute;
+        let streamer = rt.preset.streamer_mode;
+        match action {
+            MicTestAction::StartRecord => {
+                if mic_muted && !streamer && !rt.mic_test_capture_active {
+                    rt.mic_test_capture_active = true;
+                    true
+                } else {
+                    false
+                }
+            }
+            MicTestAction::PlayLoop => false,
+            MicTestAction::Stop => {
+                rt.handle.send(EngineCommand::MicTest(MicTestAction::Stop));
+                if rt.mic_test_capture_active {
+                    rt.mic_test_capture_active = false;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    };
+
+    if needs_rebuild {
+        state.rebuild_audio();
+    }
+
+    if action != MicTestAction::Stop {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.handle.send(EngineCommand::MicTest(action));
+    }
+}
+
+#[tauri::command]
+fn set_chime_config(state: State<'_, AppState>, config: ChimeConfig) -> MixerPreset {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset.chimes = ChimeConfig {
+        enabled: config.enabled,
+        volume: config.volume.clamp(0.0, 1.0),
+        on_mic_mute: config.on_mic_mute,
+        on_output_switch: config.on_output_switch,
+        on_profile_change: config.on_profile_change,
+    };
+    let copy = rt.preset.clone();
+    save_last_session(&copy);
+    copy
+}
+
+#[tauri::command]
+fn preview_chime(state: State<'_, AppState>, kind: ChimeKind) {
+    let mut rt = state.runtime.lock().unwrap();
+    let vol = rt.preset.chimes.volume.clamp(0.15, 1.0);
+    rt.handle.send(EngineCommand::PlayChime { kind, volume: vol });
+}
+
+#[tauri::command]
+fn set_osd_config(state: State<'_, AppState>, config: OsdConfig) -> MixerPreset {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset.osd = OsdConfig {
+        enabled: config.enabled,
+        position: config.position,
+        duration_ms: config.duration_ms.clamp(800, 4000),
+    };
+    let copy = rt.preset.clone();
+    save_last_session(&copy);
+    copy
+}
+
+#[tauri::command]
+fn preview_osd_toast(app: AppHandle, state: State<'_, AppState>) {
+    show_osd_toast(
+        &app,
+        &state,
+        "AudioMix OSD Active",
+        "Click-through · Never steals game focus",
+        "#38bdf8",
+        "info",
+        true,
+    );
 }
 
 #[tauri::command]
@@ -1105,6 +1222,9 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         let existing_auto_route = rt.preset.auto_route;
         let existing_auto_ignored = rt.preset.auto_route_ignored.clone();
         let existing_push_to = rt.preset.push_to.clone();
+        let existing_osd = rt.preset.osd;
+        let existing_chimes = rt.preset.chimes;
+        let existing_sidetone = rt.preset.mic_sidetone_gain;
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -1129,6 +1249,9 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         rt.preset.auto_route = existing_auto_route;
         rt.preset.auto_route_ignored = existing_auto_ignored;
         rt.preset.push_to = existing_push_to;
+        rt.preset.osd = existing_osd;
+        rt.preset.chimes = existing_chimes;
+        rt.preset.mic_sidetone_gain = existing_sidetone;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -1158,6 +1281,16 @@ fn apply_preset(
     name: String,
 ) -> Result<MixerPreset, String> {
     let preset_copy = apply_preset_by_name(&state, &name)?;
+    play_chime_if_enabled(&state, ChimeKind::Profile);
+    show_osd_toast(
+        &app,
+        &state,
+        "Profile Loaded",
+        &preset_copy.name,
+        "#a78bfa",
+        "profile",
+        false,
+    );
     refresh_tray_ui(&app, None);
     Ok(preset_copy)
 }
@@ -1768,6 +1901,186 @@ fn dismiss_mini_overlay(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+const OSD_W: f64 = 336.0;
+const OSD_H: f64 = 78.0;
+
+#[derive(Clone, serde::Serialize)]
+struct OsdToastPayload {
+    title: String,
+    subtitle: String,
+    accent: String,
+    icon: String,
+    duration_ms: u32,
+    seq: u64,
+}
+
+fn play_chime_if_enabled(state: &AppState, kind: ChimeKind) {
+    let mut rt = state.runtime.lock().unwrap();
+    let cfg = rt.preset.chimes;
+    if !cfg.enabled || cfg.volume <= 0.005 {
+        return;
+    }
+    let allowed = match kind {
+        ChimeKind::MuteOn | ChimeKind::MuteOff => cfg.on_mic_mute,
+        ChimeKind::Switch => cfg.on_output_switch,
+        ChimeKind::Profile => cfg.on_profile_change,
+        ChimeKind::Tick => cfg.on_output_switch || cfg.on_mic_mute,
+    };
+    if allowed {
+        rt.handle.send(EngineCommand::PlayChime {
+            kind,
+            volume: cfg.volume.clamp(0.0, 1.0),
+        });
+    }
+}
+
+fn apply_osd_native_style(win: &tauri::WebviewWindow, show_no_activate: bool) {
+    let _ = win.set_decorations(false);
+    let _ = win.set_skip_taskbar(true);
+    let _ = win.set_shadow(false);
+    let _ = win.set_always_on_top(true);
+    let _ = win.set_ignore_cursor_events(true);
+
+    #[cfg(windows)]
+    if let Ok(hwnd_raw) = win.hwnd() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+            HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        };
+        unsafe {
+            let hwnd = HWND(hwnd_raw.0);
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let desired = (ex
+                | (WS_EX_TOOLWINDOW.0 as isize)
+                | (WS_EX_NOACTIVATE.0 as isize)
+                | (WS_EX_TRANSPARENT.0 as isize))
+                & !(WS_EX_APPWINDOW.0 as isize);
+            if desired != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
+            }
+            if show_no_activate {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                );
+            }
+        }
+    }
+}
+
+fn ensure_osd_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window("osd") {
+        return Ok(existing);
+    }
+    let osd = WebviewWindowBuilder::new(app, "osd", WebviewUrl::App("index.html?view=osd".into()))
+        .title("AudioMix OSD")
+        .inner_size(OSD_W, OSD_H)
+        .transparent(true)
+        .decorations(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .shadow(false)
+        .resizable(false)
+        .focused(false)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("Failed to create OSD window: {e}"))?;
+    apply_osd_native_style(&osd, false);
+    Ok(osd)
+}
+
+fn layout_osd_bounds(win: &tauri::WebviewWindow, pos: OsdPosition) {
+    let _ = win.set_size(tauri::LogicalSize::new(OSD_W, OSD_H));
+    if let Some((mx, my, mw, mh)) = active_monitor_rect() {
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let pw = (OSD_W * scale).round() as i32;
+        let ph = (OSD_H * scale).round() as i32;
+        let margin = (24.0 * scale).round() as i32;
+        let bottom_margin = (64.0 * scale).round() as i32; // Clear Windows taskbar
+        let (px, py) = match pos {
+            OsdPosition::TopRight => (mx + (mw as i32 - pw - margin).max(margin), my + margin),
+            OsdPosition::TopLeft => (mx + margin, my + margin),
+            OsdPosition::TopCenter => (mx + ((mw as i32 - pw) / 2).max(margin), my + margin),
+            OsdPosition::BottomRight => (
+                mx + (mw as i32 - pw - margin).max(margin),
+                my + (mh as i32 - ph - bottom_margin).max(margin),
+            ),
+            OsdPosition::BottomLeft => (
+                mx + margin,
+                my + (mh as i32 - ph - bottom_margin).max(margin),
+            ),
+        };
+        let _ = win.set_position(PhysicalPosition::new(px, py));
+    }
+}
+
+fn show_osd_toast(
+    app: &AppHandle,
+    state: &AppState,
+    title: &str,
+    subtitle: &str,
+    accent: &str,
+    icon: &str,
+    force: bool,
+) {
+    let cfg = {
+        let rt = state.runtime.lock().unwrap();
+        rt.preset.osd
+    };
+    if !cfg.enabled && !force {
+        return;
+    }
+
+    let seq = state.osd_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let payload = OsdToastPayload {
+        title: title.to_string(),
+        subtitle: subtitle.to_string(),
+        accent: accent.to_string(),
+        icon: icon.to_string(),
+        duration_ms: cfg.duration_ms.clamp(800, 4000),
+        seq,
+    };
+
+    let app_h = app.clone();
+    let seq_arc = Arc::clone(&state.osd_seq);
+    let pos = cfg.position;
+    let hide_after_ms = payload.duration_ms as u64 + 340;
+
+    let _ = app.run_on_main_thread(move || {
+        let Ok(win) = ensure_osd_window(&app_h) else {
+            return;
+        };
+        layout_osd_bounds(&win, pos);
+        let _ = win.emit("mixer://osd-toast", payload);
+        #[cfg(windows)]
+        apply_osd_native_style(&win, true);
+        #[cfg(not(windows))]
+        let _ = win.show();
+
+        let hide_app = app_h.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(hide_after_ms));
+            if seq_arc.load(Ordering::SeqCst) == seq {
+                let h = hide_app.clone();
+                let _ = hide_app.run_on_main_thread(move || {
+                    if let Some(w) = h.get_webview_window("osd") {
+                        let _ = w.hide();
+                    }
+                });
+            }
+        });
+    });
+}
+
 #[tauri::command]
 fn start_overlay_drag(app: AppHandle) -> Result<(), String> {
     let win = app
@@ -1940,7 +2253,20 @@ fn perform_quick_output_toggle(app: &AppHandle, state: &AppState) -> Result<Mixe
         save_last_session(&rt.preset);
     }
 
-    switch_personal_output_device(app, state, target_dev)
+    let res = switch_personal_output_device(app, state, target_dev.clone());
+    if res.is_ok() {
+        play_chime_if_enabled(state, ChimeKind::Switch);
+        show_osd_toast(
+            app,
+            state,
+            "Output Switched",
+            &target_dev,
+            "#34d399",
+            "output",
+            false,
+        );
+    }
+    res
 }
 
 #[tauri::command]
@@ -2242,6 +2568,9 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         let existing_auto_route = rt.preset.auto_route;
         let existing_auto_ignored = rt.preset.auto_route_ignored.clone();
         let existing_push_to = rt.preset.push_to.clone();
+        let existing_osd = rt.preset.osd;
+        let existing_chimes = rt.preset.chimes;
+        let existing_sidetone = rt.preset.mic_sidetone_gain;
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -2272,6 +2601,9 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         rt.preset.auto_route = existing_auto_route;
         rt.preset.auto_route_ignored = existing_auto_ignored;
         rt.preset.push_to = existing_push_to;
+        rt.preset.osd = existing_osd;
+        rt.preset.chimes = existing_chimes;
+        rt.preset.mic_sidetone_gain = existing_sidetone;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -3811,6 +4143,7 @@ pub fn run() {
         duck_game_gain: 1.0,
         mini_pinned: false,
         overlay_opened_at: Instant::now(),
+        mic_test_capture_active: false,
         sessions_dirty: true,
         mic_vol_dirty: false,
         master_sync_dirty: true,
@@ -3828,6 +4161,7 @@ pub fn run() {
             native_host,
             hotkey_mgr: Mutex::new(None),
             push_to_mgr: Mutex::new(None),
+            osd_seq: Arc::new(AtomicU64::new(0)),
         })
         .setup(move |app| {
             // Restore remembered window size & position before showing (or hide if `--minimized`)
@@ -3844,10 +4178,10 @@ pub fn run() {
                 }
             }
 
-            // Pre-create the dedicated hidden frameless Game Bar HUD overlay window so
-            // `Ctrl+Alt+M` pops it open instantaneously on every single toggle without ever
-            // mutating the main window's decorations or size.
+            // Pre-create the dedicated hidden frameless Game Bar HUD overlay and OSD toast windows
+            // so hotkeys pop them open instantaneously without mutating the main window.
             let _ = ensure_overlay_window(app.handle());
+            let _ = ensure_osd_window(app.handle());
 
             // Determine initial hardware mic mute state and align physical Alias red-"X" LED
             let initial_mic_muted = if let Some(state) = app.try_state::<AppState>() {
@@ -4163,6 +4497,24 @@ pub fn run() {
                                 });
                             }
                             let muted_flag = updated.muted;
+                            let dev_label = updated.device_name.clone();
+                            play_chime_if_enabled(
+                                &state,
+                                if muted_flag {
+                                    ChimeKind::MuteOn
+                                } else {
+                                    ChimeKind::MuteOff
+                                },
+                            );
+                            show_osd_toast(
+                                &app_h,
+                                &state,
+                                if muted_flag { "Mic Muted" } else { "Mic Live" },
+                                &dev_label,
+                                if muted_flag { "#f43f5e" } else { "#34d399" },
+                                if muted_flag { "mic_off" } else { "mic_on" },
+                                false,
+                            );
                             let _ = app_h.emit("mixer://mic-hw-status", updated);
                             refresh_tray_ui(&app_h, Some(muted_flag));
                         }
@@ -4183,6 +4535,27 @@ pub fn run() {
                             });
                             (rt.preset.personal_master_fader, next)
                         };
+                        play_chime_if_enabled(
+                            &state,
+                            if new_mute {
+                                ChimeKind::MuteOn
+                            } else {
+                                ChimeKind::MuteOff
+                            },
+                        );
+                        show_osd_toast(
+                            &hotkey_app,
+                            &state,
+                            if new_mute {
+                                "Master Muted"
+                            } else {
+                                "Master Unmuted"
+                            },
+                            "Personal Mix Output",
+                            if new_mute { "#f43f5e" } else { "#38bdf8" },
+                            if new_mute { "vol_off" } else { "vol_on" },
+                            false,
+                        );
                         let _ = hotkey_app.emit(
                             "mixer://master-sync",
                             MasterSyncPayload {
@@ -4210,6 +4583,18 @@ pub fn run() {
                             rt.handle.send(EngineCommand::SetChatMix { value: snapped });
                             snapped
                         };
+                        let game_pct = ((1.0 - next_cm) * 50.0).round() as i32;
+                        let chat_pct = 100 - game_pct;
+                        play_chime_if_enabled(&state, ChimeKind::Tick);
+                        show_osd_toast(
+                            &hotkey_app,
+                            &state,
+                            "ChatMix Balance",
+                            &format!("{game_pct}% Game · {chat_pct}% Chat"),
+                            "#38bdf8",
+                            "chatmix",
+                            false,
+                        );
                         let _ = hotkey_app.emit("mixer://chatmix-sync", next_cm);
                     }
                 }
@@ -4259,16 +4644,53 @@ pub fn run() {
                             pre_hold_mic_muted.store(was_muted, Ordering::Relaxed);
                             if !was_muted {
                                 apply_mic_hardware_mute_state(&ptt_app, &state, true);
+                                play_chime_if_enabled(&state, ChimeKind::MuteOn);
+                                show_osd_toast(
+                                    &ptt_app,
+                                    &state,
+                                    "Push-to-Mute",
+                                    "Microphone Muted (Hold)",
+                                    "#f43f5e",
+                                    "mic_off",
+                                    false,
+                                );
                             }
                         } else {
                             let was_muted = pre_hold_mic_muted.load(Ordering::Relaxed);
                             if !was_muted {
                                 apply_mic_hardware_mute_state(&ptt_app, &state, false);
+                                play_chime_if_enabled(&state, ChimeKind::MuteOff);
+                                show_osd_toast(
+                                    &ptt_app,
+                                    &state,
+                                    "Mic Live",
+                                    "Push-to-Mute Released",
+                                    "#34d399",
+                                    "mic_on",
+                                    false,
+                                );
                             }
                         }
                     }
                     PushToMode::PushToTalk => {
                         apply_mic_hardware_mute_state(&ptt_app, &state, !held);
+                        play_chime_if_enabled(
+                            &state,
+                            if held {
+                                ChimeKind::MuteOff
+                            } else {
+                                ChimeKind::MuteOn
+                            },
+                        );
+                        show_osd_toast(
+                            &ptt_app,
+                            &state,
+                            if held { "Push-to-Talk · Live" } else { "Push-to-Talk · Muted" },
+                            if held { "Transmitting voice" } else { "Microphone muted" },
+                            if held { "#34d399" } else { "#f43f5e" },
+                            if held { "mic_on" } else { "mic_off" },
+                            false,
+                        );
                     }
                 }
             });
@@ -4298,6 +4720,24 @@ pub fn run() {
                 };
                 if let Ok(updated) = set_windows_mic_mute_only(mic_dev.as_deref(), muted) {
                     let muted_flag = updated.muted;
+                    let dev_label = updated.device_name.clone();
+                    play_chime_if_enabled(
+                        &state,
+                        if muted_flag {
+                            ChimeKind::MuteOn
+                        } else {
+                            ChimeKind::MuteOff
+                        },
+                    );
+                    show_osd_toast(
+                        &alias_handle,
+                        &state,
+                        if muted_flag { "Mic Muted" } else { "Mic Live" },
+                        &dev_label,
+                        if muted_flag { "#f43f5e" } else { "#34d399" },
+                        if muted_flag { "mic_off" } else { "mic_on" },
+                        false,
+                    );
                     let _ = alias_handle.emit("mixer://mic-hw-status", updated);
                     refresh_tray_ui(&alias_handle, Some(muted_flag));
                 }
@@ -4305,18 +4745,20 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            let is_overlay = window.label() == "overlay";
+            let label = window.label();
+            let is_overlay = label == "overlay";
+            let is_aux_win = is_overlay || label == "osd";
             match event {
                 // Clicking window Close (X) saves main window geometry and hides to tray
                 WindowEvent::CloseRequested { api, .. } => {
-                    if !is_overlay {
+                    if !is_aux_win {
                         capture_and_save_window_geometry(window);
                     }
                     api.prevent_close();
                     let _ = window.hide();
                 }
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-                    if !is_overlay {
+                    if !is_aux_win {
                         capture_and_save_window_geometry(window);
                     }
                 }
@@ -4370,6 +4812,13 @@ pub fn run() {
             set_limiter,
             set_denoise,
             set_enhancer,
+            set_leveler,
+            set_mic_sidetone_gain,
+            control_mic_test,
+            set_chime_config,
+            preview_chime,
+            set_osd_config,
+            preview_osd_toast,
             set_ducking,
             set_test_signal,
             set_mini_mode,

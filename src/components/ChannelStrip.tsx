@@ -20,6 +20,8 @@ import {
   formatDb,
   HardwareMicStatus,
   MeterFrame,
+  MicTestAction,
+  MicTestStatus,
   TestSignalType,
 } from "../types/mixer";
 import { MeterCanvas } from "./MeterCanvas";
@@ -38,6 +40,7 @@ interface ChannelStripProps {
   dropHoverTarget: DropTargetId | null;
   draggingKey: string | null;
   micHwStatus?: HardwareMicStatus;
+  micSidetoneGain?: number;
   linkOutputDevices: boolean;
   hideVirtualOutputs?: boolean;
   defaultOutputDevice: string | null;
@@ -48,6 +51,8 @@ interface ChannelStripProps {
   onFaderChange: (bus: BusId, fader: number) => void;
   onMuteToggle: (bus: BusId, muted: boolean) => void;
   onMicHardwareMuteToggle?: (muted: boolean) => void;
+  onMicSidetoneGainChange?: (gain: number) => void;
+  onMicTestAction?: (action: MicTestAction) => void;
   onSoloToggle: (solo: boolean) => void;
   onPanChange: (pan: number) => void;
   onTestSignalChange: (signal: TestSignalType) => void;
@@ -71,6 +76,7 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
   dropHoverTarget,
   draggingKey,
   micHwStatus,
+  micSidetoneGain = 0.75,
   linkOutputDevices,
   hideVirtualOutputs = false,
   defaultOutputDevice,
@@ -81,6 +87,8 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
   onFaderChange,
   onMuteToggle,
   onMicHardwareMuteToggle,
+  onMicSidetoneGainChange,
+  onMicTestAction,
   onSoloToggle,
   onPanChange,
   onTestSignalChange,
@@ -96,6 +104,17 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
   const personalDb = faderToDb(channel.personal_fader);
   const streamDb = faderToDb(channel.stream_fader);
   const isMic = channel.id === "mic";
+  const [micTestState, setMicTestState] = React.useState<MicTestStatus>("idle");
+
+  React.useEffect(() => {
+    if (!isMic) return;
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      const next = meterRef.current.mic_test_status ?? "idle";
+      setMicTestState((prev) => (prev === next ? prev : next));
+    }, 150);
+    return () => window.clearInterval(id);
+  }, [isMic, meterRef]);
 
   return (
     <div
@@ -229,6 +248,9 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
         )}
         {!isMic && Math.abs((channel.enhancer?.stereo_width ?? 1) - 1) > 0.05 && (
           <span className="dsp-chip on">WIDE</span>
+        )}
+        {channel.leveler?.enabled && (
+          <span className="dsp-chip on">AGC</span>
         )}
         <span className={`dsp-chip ${channel.compressor.enabled ? "on" : ""}`}>
           COMP
@@ -506,6 +528,50 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
           </>
         )}
       </div>
+
+      {isMic && (
+        <div className="mic-strip-extras" onClick={(e) => e.stopPropagation()}>
+          <button
+            className={`led-btn mic-test-strip-btn ${
+              micTestState === "recording"
+                ? "muted"
+                : micTestState === "playing"
+                  ? "solo"
+                  : ""
+            }`}
+            onClick={() =>
+              onMicTestAction?.(
+                micTestState === "idle" ? "start_record" : "stop"
+              )
+            }
+            title="Record 5 seconds of your processed Mic DSP chain and loop it in your headphones"
+          >
+            <Radio size={10} />
+            {micTestState === "recording"
+              ? "REC 5s · STOP"
+              : micTestState === "playing"
+                ? "LOOPING · STOP"
+                : "TEST MIC (5s)"}
+          </button>
+          {!channel.personal_mute && (
+            <div className="sidetone-mini-row">
+              <span title="Headphone Sidetone Volume">MON</span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={micSidetoneGain}
+                onChange={(e) =>
+                  onMicSidetoneGainChange?.(parseFloat(e.target.value))
+                }
+                onDoubleClick={() => onMicSidetoneGainChange?.(0.75)}
+                title={`Sidetone level: ${formatDb(faderToDb(micSidetoneGain))} (double-click to reset 0 dB)`}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {streamerMode && (
         <button

@@ -4,15 +4,18 @@ use ringbuf::traits::{Consumer, Producer};
 use ringbuf::{HeapCons, HeapProd};
 
 use crate::dsp::biquad::{compute_biquad_coeffs, ParametricEq};
+use crate::dsp::chime::ChimeSynth;
 use crate::dsp::denoise::MicDenoiser;
 use crate::dsp::dynamics::{Compressor, Limiter, NoiseGate};
 use crate::dsp::enhancer::ChannelEnhancer;
+use crate::dsp::leveler::AutoLeveler;
 use crate::dsp::meter::MeterAccumulator;
 use crate::dsp::smoother::{
     chatmix_gains, db_to_linear, fader_to_linear, pan_gains, OnePoleSmoother,
 };
 use crate::protocol::{
-    BusId, ChannelId, EngineCommand, MeterFrame, MixerPreset, TestSignalType, NUM_CHANNELS,
+    BusId, ChannelId, EngineCommand, MeterFrame, MicTestAction, MicTestStatus, MixerPreset,
+    TestSignalType, NUM_CHANNELS,
 };
 
 /// Pre-allocated stereo scratch buffer; never resized on the audio thread.
@@ -135,6 +138,7 @@ pub struct ChannelStrip {
     gate: NoiseGate,
     eq: ParametricEq,
     enhancer: ChannelEnhancer,
+    leveler: AutoLeveler,
     compressor: Compressor,
     limiter: Limiter,
     pan_l: OnePoleSmoother,
@@ -164,6 +168,7 @@ impl ChannelStrip {
             gate: NoiseGate::new(sample_rate),
             eq: ParametricEq::new(sample_rate),
             enhancer: ChannelEnhancer::new(sample_rate),
+            leveler: AutoLeveler::new(sample_rate),
             compressor: Compressor::new(sample_rate),
             limiter: Limiter::new(sample_rate),
             pan_l: OnePoleSmoother::new(1.0, 10.0, sample_rate),
@@ -185,6 +190,7 @@ impl ChannelStrip {
         self.gate.set_sample_rate(sample_rate);
         self.eq.set_sample_rate(sample_rate);
         self.enhancer.set_sample_rate(sample_rate);
+        self.leveler.set_sample_rate(sample_rate);
         self.compressor.set_sample_rate(sample_rate);
         self.limiter.set_sample_rate(sample_rate);
         self.pan_l.set_time_ms(10.0, sample_rate);
@@ -193,23 +199,164 @@ impl ChannelStrip {
         self.stream_gain.set_time_ms(10.0, sample_rate);
     }
 
-    fn update_bus_targets(&mut self, any_solo: bool, chatmix_mult: f32, streamer_mode: bool) {
+    fn update_bus_targets(
+        &mut self,
+        any_solo: bool,
+        chatmix_mult: f32,
+        streamer_mode: bool,
+        mic_sidetone_fader: f32,
+    ) {
         let solo_blocked = any_solo && !self.solo;
         let personal_lin = if self.personal_mute || solo_blocked {
             0.0
+        } else if self.id == ChannelId::Mic {
+            fader_to_linear(mic_sidetone_fader)
         } else {
             fader_to_linear(self.personal_fader_pos) * chatmix_mult
         };
         self.personal_gain.set_target(personal_lin);
 
         let stream_lin = if !streamer_mode {
-            personal_lin
+            if self.id == ChannelId::Mic {
+                if self.stream_mute || solo_blocked {
+                    0.0
+                } else {
+                    fader_to_linear(self.personal_fader_pos)
+                }
+            } else {
+                personal_lin
+            }
         } else if self.stream_mute || solo_blocked {
             0.0
         } else {
             fader_to_linear(self.stream_fader_pos)
         };
         self.stream_gain.set_target(stream_lin);
+    }
+}
+
+/// Zero-allocation 5-second processed Mic loopback recorder (pre-allocated once on creation).
+struct MicTestRecorder {
+    buf: Box<[f32]>,
+    status: MicTestStatus,
+    write_pos: usize,
+    recorded_len: usize,
+    read_pos: usize,
+    fade_samples: usize,
+}
+
+impl MicTestRecorder {
+    fn new(sample_rate: f32) -> Self {
+        let cap = ((sample_rate * 5.0).round() as usize).clamp(40_000, 480_000);
+        let fade = ((sample_rate * 0.012).round() as usize).clamp(32, 2048);
+        Self {
+            buf: vec![0.0_f32; cap].into_boxed_slice(),
+            status: MicTestStatus::Idle,
+            write_pos: 0,
+            recorded_len: 0,
+            read_pos: 0,
+            fade_samples: fade,
+        }
+    }
+
+    fn set_sample_rate(&mut self, sample_rate: f32) {
+        let cap = ((sample_rate * 5.0).round() as usize).clamp(40_000, 480_000);
+        if self.buf.len() != cap {
+            self.buf = vec![0.0_f32; cap].into_boxed_slice();
+        }
+        self.fade_samples = ((sample_rate * 0.012).round() as usize).clamp(32, 2048);
+        self.status = MicTestStatus::Idle;
+        self.write_pos = 0;
+        self.recorded_len = 0;
+        self.read_pos = 0;
+    }
+
+    #[inline]
+    fn handle_action(&mut self, action: MicTestAction) {
+        match action {
+            MicTestAction::StartRecord => {
+                self.status = MicTestStatus::Recording;
+                self.write_pos = 0;
+                self.recorded_len = 0;
+                self.read_pos = 0;
+            }
+            MicTestAction::PlayLoop => {
+                if self.status == MicTestStatus::Recording {
+                    self.recorded_len = self.write_pos;
+                }
+                if self.recorded_len > 256 {
+                    self.status = MicTestStatus::Playing;
+                    self.read_pos = 0;
+                } else {
+                    self.status = MicTestStatus::Idle;
+                }
+            }
+            MicTestAction::Stop => {
+                self.status = MicTestStatus::Idle;
+                self.read_pos = 0;
+            }
+        }
+    }
+
+    /// Record a post-DSP mono mic sample when Recording, or return the looped playback sample when Playing.
+    #[inline]
+    fn process_sample(&mut self, mic_mono: f32) -> f32 {
+        match self.status {
+            MicTestStatus::Idle => 0.0,
+            MicTestStatus::Recording => {
+                if self.write_pos < self.buf.len() {
+                    self.buf[self.write_pos] = mic_mono;
+                    self.write_pos += 1;
+                    self.recorded_len = self.write_pos;
+                }
+                if self.write_pos >= self.buf.len() {
+                    self.status = MicTestStatus::Playing;
+                    self.read_pos = 0;
+                }
+                0.0
+            }
+            MicTestStatus::Playing => {
+                if self.recorded_len == 0 {
+                    self.status = MicTestStatus::Idle;
+                    return 0.0;
+                }
+                let idx = self.read_pos;
+                let mut s = self.buf[idx];
+                // Smooth 12 ms fade-in / fade-out at loop boundary so looping never clicks
+                let fade = self.fade_samples.min(self.recorded_len / 4).max(1);
+                if idx < fade {
+                    s *= idx as f32 / fade as f32;
+                } else if idx + fade >= self.recorded_len {
+                    s *= (self.recorded_len - idx) as f32 / fade as f32;
+                }
+                self.read_pos += 1;
+                if self.read_pos >= self.recorded_len {
+                    self.read_pos = 0;
+                }
+                s
+            }
+        }
+    }
+
+    #[inline]
+    fn progress(&self) -> f32 {
+        match self.status {
+            MicTestStatus::Idle => 0.0,
+            MicTestStatus::Recording => {
+                if self.buf.is_empty() {
+                    0.0
+                } else {
+                    (self.write_pos as f32 / self.buf.len() as f32).clamp(0.0, 1.0)
+                }
+            }
+            MicTestStatus::Playing => {
+                if self.recorded_len == 0 {
+                    0.0
+                } else {
+                    (self.read_pos as f32 / self.recorded_len as f32).clamp(0.0, 1.0)
+                }
+            }
+        }
     }
 }
 
@@ -236,6 +383,9 @@ pub struct MixerGraph {
     xrun_count: u64,
     last_load_pct: f32,
     selected_channel: usize,
+    mic_sidetone_fader: f32,
+    chime: ChimeSynth,
+    mic_test: MicTestRecorder,
     duck_media_gain: OnePoleSmoother,
     duck_game_gain: OnePoleSmoother,
     cmd_rx: Option<HeapCons<EngineCommand>>,
@@ -273,6 +423,9 @@ impl MixerGraph {
             xrun_count: 0,
             last_load_pct: 0.0,
             selected_channel: 0,
+            mic_sidetone_fader: preset.mic_sidetone_gain.clamp(0.0, 1.0),
+            chime: ChimeSynth::new(sr),
+            mic_test: MicTestRecorder::new(sr),
             duck_media_gain: OnePoleSmoother::new(1.0, 25.0, sr),
             duck_game_gain: OnePoleSmoother::new(1.0, 25.0, sr),
             cmd_rx,
@@ -302,6 +455,8 @@ impl MixerGraph {
         self.stream_master_limiter.set_sample_rate(sr);
         self.duck_media_gain.set_time_ms(25.0, sr);
         self.duck_game_gain.set_time_ms(25.0, sr);
+        self.chime.set_sample_rate(sr);
+        self.mic_test.set_sample_rate(sr);
     }
 
     pub fn apply_preset_immediate(&mut self, preset: &MixerPreset) {
@@ -311,6 +466,7 @@ impl MixerGraph {
         self.personal_master_mute = preset.personal_master_mute;
         self.stream_master_fader = preset.stream_master_fader.clamp(0.0, 1.0);
         self.stream_master_mute = preset.stream_master_mute;
+        self.mic_sidetone_fader = preset.mic_sidetone_gain.clamp(0.0, 1.0);
 
         for (i, st) in preset.channels.iter().enumerate() {
             let strip = &mut self.channels[i];
@@ -325,6 +481,7 @@ impl MixerGraph {
                 strip.eq.snap_band(b_idx, band.enabled, coeffs);
             }
             strip.enhancer.set_config(st.enhancer);
+            strip.leveler.set_config(st.leveler);
             strip.compressor.set_config(st.compressor);
             strip.limiter.set_config(st.limiter);
             let (pl, pr) = pan_gains(st.pan);
@@ -351,7 +508,7 @@ impl MixerGraph {
                 ChannelId::Chat => chat_cm,
                 _ => 1.0,
             };
-            ch.update_bus_targets(any_solo, cm, self.streamer_mode);
+            ch.update_bus_targets(any_solo, cm, self.streamer_mode, self.mic_sidetone_fader);
         }
 
         let pm = if self.personal_master_mute {
@@ -460,12 +617,25 @@ impl MixerGraph {
             EngineCommand::SetEnhancer { ch, config } => {
                 self.channels[ch.index()].enhancer.set_config(config);
             }
+            EngineCommand::SetLeveler { ch, config } => {
+                self.channels[ch.index()].leveler.set_config(config);
+            }
             EngineCommand::SetDuckingGain {
                 media_gain,
                 game_gain,
             } => {
                 self.duck_media_gain.set_target(media_gain.clamp(0.05, 1.0));
                 self.duck_game_gain.set_target(game_gain.clamp(0.05, 1.0));
+            }
+            EngineCommand::PlayChime { kind, volume } => {
+                self.chime.trigger(kind, volume);
+            }
+            EngineCommand::MicTest(action) => {
+                self.mic_test.handle_action(action);
+            }
+            EngineCommand::SetMicSidetoneGain { gain } => {
+                self.mic_sidetone_fader = gain.clamp(0.0, 1.0);
+                self.refresh_all_gains();
             }
         }
     }
@@ -551,6 +721,7 @@ impl MixerGraph {
             let mut tap_sel_mono = 0.0_f32;
             let mut tap_mic_l = 0.0_f32;
             let mut tap_mic_r = 0.0_f32;
+            let mut mic_post_dsp_mono = 0.0_f32;
             let duck_media = self.duck_media_gain.next_sample();
             let duck_game = self.duck_game_gain.next_sample();
 
@@ -585,11 +756,18 @@ impl MixerGraph {
                     tap_sel_mono = 0.5 * (l + r);
                 }
 
+                // 4c. Auto-Leveler (RMS AGC with noise-floor freeze)
+                (l, r) = ch.leveler.process_sample(l, r);
+
                 // 5. Compressor
                 (l, r) = ch.compressor.process_sample(l, r);
 
                 // 6. Brickwall Limiter
                 (l, r) = ch.limiter.process_sample(l, r);
+
+                if ch_idx == ChannelId::Mic.index() {
+                    mic_post_dsp_mono = 0.5 * (l + r);
+                }
 
                 // 7. Pan
                 let pl = ch.pan_l.next_sample();
@@ -633,6 +811,7 @@ impl MixerGraph {
                     meter_l,
                     meter_r,
                     ch.compressor.gain_reduction_db(),
+                    ch.leveler.current_gain_db(),
                     ch.gate.is_open(),
                 );
                 if ch_idx == ChannelId::Mic.index() {
@@ -653,27 +832,32 @@ impl MixerGraph {
             }
 
             // Personal Master Bus (applies master gain to primary + any independent per-channel output buses)
+            let mic_test_s = self.mic_test.process_sample(mic_post_dsp_mono);
+            let chime_s = self.chime.next_sample();
             let pm_g = self.personal_master_gain.next_sample();
-            let (out_pl, out_pr) = self
-                .personal_master_limiter
-                .process_sample(sum_personal_l * pm_g, sum_personal_r * pm_g);
+            let (out_pl, out_pr) = self.personal_master_limiter.process_sample(
+                sum_personal_l * pm_g + mic_test_s + chime_s,
+                sum_personal_r * pm_g + mic_test_s + chime_s,
+            );
             personal_out_l[i] = out_pl;
             personal_out_r[i] = out_pr;
-            self.personal_master_meter.push(out_pl, out_pr, 0.0, true);
+            self.personal_master_meter
+                .push(out_pl, out_pr, 0.0, 0.0, true);
 
             for buf in aux_outs.iter_mut() {
-                buf.left[i] = (buf.left[i] * pm_g).clamp(-1.0, 1.0);
-                buf.right[i] = (buf.right[i] * pm_g).clamp(-1.0, 1.0);
+                buf.left[i] = (buf.left[i] * pm_g + chime_s).clamp(-1.0, 1.0);
+                buf.right[i] = (buf.right[i] * pm_g + chime_s).clamp(-1.0, 1.0);
             }
 
-            // Stream Master Bus
+            // Stream Master Bus (never carries local chimes or mic test loopback)
             let sm_g = self.stream_master_gain.next_sample();
             let (out_sl, out_sr) = self
                 .stream_master_limiter
                 .process_sample(sum_stream_l * sm_g, sum_stream_r * sm_g);
             stream_out_l[i] = out_sl;
             stream_out_r[i] = out_sr;
-            self.stream_master_meter.push(out_sl, out_sr, 0.0, true);
+            self.stream_master_meter
+                .push(out_sl, out_sr, 0.0, 0.0, true);
 
             // Lock-free non-blocking push to non-RT FFT/LUFS worker (zero allocs, drops if full)
             if let Some(tap) = &mut self.tap_tx {
@@ -693,6 +877,8 @@ impl MixerGraph {
                         mic_lufs: -96.0,
                         ducking_active: false,
                         ducking_db: 0.0,
+                        mic_test_status: self.mic_test.status,
+                        mic_test_progress: self.mic_test.progress(),
                         callback_load_pct: self.last_load_pct,
                         xrun_count: self.xrun_count,
                         sample_rate: self.sample_rate as u32,

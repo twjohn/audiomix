@@ -3,10 +3,13 @@ import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import {
   AppAudioSession,
   AudioDeviceList,
+  AutoLevelerConfig,
   AutoRouteConfig,
   BusId,
   ChannelEnhancerConfig,
   ChannelId,
+  ChimeConfig,
+  ChimeKind,
   CompressorConfig,
   DenoiseConfig,
   DuckingConfig,
@@ -17,7 +20,9 @@ import {
   HardwareMicStatus,
   LimiterConfig,
   MeterFrame,
+  MicTestAction,
   MixerPreset,
+  OsdConfig,
   PresetSummary,
   PushToConfig,
   SonarConfigSummary,
@@ -63,6 +68,11 @@ function defaultChannel(id: ChannelId) {
       deesser_amount: 0.45,
       bass_boost_db: 0,
       stereo_width: 1.0,
+    },
+    leveler: {
+      enabled: false,
+      target_db: -18,
+      max_boost_db: 12,
     },
     compressor: {
       enabled: isMic,
@@ -145,6 +155,19 @@ export function fallbackPreset(): MixerPreset {
       key: "",
       release_delay_ms: 150,
     },
+    osd: {
+      enabled: true,
+      position: "top_right",
+      duration_ms: 1800,
+    },
+    chimes: {
+      enabled: true,
+      volume: 0.35,
+      on_mic_mute: true,
+      on_output_switch: true,
+      on_profile_change: true,
+    },
+    mic_sidetone_gain: 0.75,
   };
 }
 
@@ -308,6 +331,41 @@ export const mixerApi = {
   setEnhancer(channel: ChannelId, config: ChannelEnhancerConfig) {
     if (!isTauriRuntime()) return;
     void invoke("set_enhancer", { channel, config });
+  },
+
+  setLeveler(channel: ChannelId, config: AutoLevelerConfig) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_leveler", { channel, config });
+  },
+
+  setMicSidetoneGain(gain: number) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_mic_sidetone_gain", { gain });
+  },
+
+  controlMicTest(action: MicTestAction) {
+    if (!isTauriRuntime()) return;
+    void invoke("control_mic_test", { action });
+  },
+
+  async setChimeConfig(config: ChimeConfig): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return { ...fallbackPreset(), chimes: config };
+    return invoke<MixerPreset>("set_chime_config", { config });
+  },
+
+  previewChime(kind: ChimeKind) {
+    if (!isTauriRuntime()) return;
+    void invoke("preview_chime", { kind });
+  },
+
+  async setOsdConfig(config: OsdConfig): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return { ...fallbackPreset(), osd: config };
+    return invoke<MixerPreset>("set_osd_config", { config });
+  },
+
+  previewOsdToast() {
+    if (!isTauriRuntime()) return;
+    void invoke("preview_osd_toast");
   },
 
   async setDucking(config: DuckingConfig): Promise<MixerPreset> {

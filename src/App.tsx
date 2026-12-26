@@ -3,11 +3,14 @@ import { FolderOpen, Headphones, Radio, VolumeX, X } from "lucide-react";
 import {
   AppAudioSession,
   AudioDeviceList,
+  AutoLevelerConfig,
   AutoRouteConfig,
   BusId,
   CHANNEL_ORDER,
   ChannelEnhancerConfig,
   ChannelId,
+  ChimeConfig,
+  ChimeKind,
   CompressorConfig,
   DenoiseConfig,
   DuckingConfig,
@@ -21,7 +24,9 @@ import {
   HardwareMicStatus,
   LimiterConfig,
   MeterFrame,
+  MicTestAction,
   MixerPreset,
+  OsdConfig,
   PresetSummary,
   PushToConfig,
   TestSignalType,
@@ -597,6 +602,21 @@ export default function App() {
     updateChannelLocal(selectedChannel, (c) => ({ ...c, enhancer: cfg }));
   };
 
+  const handleLeveler = (cfg: AutoLevelerConfig) => {
+    mixerApi.setLeveler(selectedChannel, cfg);
+    updateChannelLocal(selectedChannel, (c) => ({ ...c, leveler: cfg }));
+  };
+
+  const handleMicSidetoneGain = (gain: number) => {
+    const clamped = Math.max(0, Math.min(1, gain));
+    mixerApi.setMicSidetoneGain(clamped);
+    setPreset((p) => ({ ...p, mic_sidetone_gain: clamped }));
+  };
+
+  const handleMicTestAction = (action: MicTestAction) => {
+    mixerApi.controlMicTest(action);
+  };
+
   const handleLimiter = (cfg: LimiterConfig) => {
     mixerApi.setLimiter(selectedChannel, cfg);
     updateChannelLocal(selectedChannel, (c) => ({ ...c, limiter: cfg }));
@@ -912,6 +932,32 @@ export default function App() {
     }
   };
 
+  const handleSetChimeConfig = async (cfg: ChimeConfig) => {
+    try {
+      const updated = await mixerApi.setChimeConfig(cfg);
+      setPreset(updated);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handlePreviewChime = (kind: ChimeKind) => {
+    mixerApi.previewChime(kind);
+  };
+
+  const handleSetOsdConfig = async (cfg: OsdConfig) => {
+    try {
+      const updated = await mixerApi.setOsdConfig(cfg);
+      setPreset(updated);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handlePreviewOsdToast = () => {
+    mixerApi.previewOsdToast();
+  };
+
   const handleSetOverlayHotkey = async (hotkey: string) => {
     try {
       const updated = await mixerApi.setOverlayHotkey(hotkey);
@@ -1094,6 +1140,9 @@ export default function App() {
                 dropHoverTarget={dragState?.overTarget ?? null}
                 draggingKey={draggingKey}
                 micHwStatus={ch.id === "mic" ? micHwStatus : undefined}
+                micSidetoneGain={
+                  ch.id === "mic" ? (preset.mic_sidetone_gain ?? 0.75) : undefined
+                }
                 linkOutputDevices={preset.link_output_devices}
                 hideVirtualOutputs={
                   preset.native_virtual_speakers || preset.virtual_dsp_mode
@@ -1110,6 +1159,10 @@ export default function App() {
                     ? (m) => void handleMicHardwareMuteToggle(m)
                     : undefined
                 }
+                onMicSidetoneGainChange={
+                  ch.id === "mic" ? handleMicSidetoneGain : undefined
+                }
+                onMicTestAction={ch.id === "mic" ? handleMicTestAction : undefined}
                 onSoloToggle={(solo) => handleSoloToggle(ch.id, solo)}
                 onPanChange={(pan) => handlePanChange(ch.id, pan)}
                 onTestSignalChange={(sig) => handleTestSignal(ch.id, sig)}
@@ -1414,6 +1467,7 @@ export default function App() {
           streamerMode={preset.streamer_mode}
           nativeVirtualSpeakers={preset.native_virtual_speakers ?? false}
           sampleRate={devices.engine_sample_rate}
+          micSidetoneGain={preset.mic_sidetone_gain ?? 0.75}
           meterRef={meterRef}
           spectrumRef={spectrumRef}
           onOpenRouter={() => {
@@ -1428,8 +1482,11 @@ export default function App() {
           onEqBandChange={handleEqBand}
           onApplyEqBands={handleApplyEqBands}
           onEnhancerChange={handleEnhancer}
+          onLevelerChange={handleLeveler}
           onCompressorChange={handleCompressor}
           onLimiterChange={handleLimiter}
+          onMicSidetoneGainChange={handleMicSidetoneGain}
+          onMicTestAction={handleMicTestAction}
         />
       </main>
 
@@ -1470,6 +1527,10 @@ export default function App() {
           onSetOverlayHotkey={(hk) => void handleSetOverlayHotkey(hk)}
           onSetExtraHotkey={(act, hk) => void handleSetExtraHotkey(act, hk)}
           onSetPushTo={(cfg) => void handleSetPushTo(cfg)}
+          onSetChimeConfig={(cfg) => void handleSetChimeConfig(cfg)}
+          onPreviewChime={handlePreviewChime}
+          onSetOsdConfig={(cfg) => void handleSetOsdConfig(cfg)}
+          onPreviewOsdToast={handlePreviewOsdToast}
           onOpenUsbipDownload={() => void handleOpenUsbipDownload()}
           onLaunchUsbipInstaller={() => void handleLaunchUsbipInstaller()}
           onChangeTheme={handleChangeTheme}

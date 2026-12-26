@@ -10,6 +10,7 @@ pub struct MeterAccumulator {
     sum_sq_r: f32,
     count: u32,
     min_gr_db: f32,
+    leveler_gain_db: f32,
     gate_open: bool,
     clipping: bool,
 }
@@ -23,7 +24,7 @@ impl MeterAccumulator {
     }
 
     #[inline]
-    pub fn push(&mut self, l: f32, r: f32, gr_db: f32, gate_open: bool) {
+    pub fn push(&mut self, l: f32, r: f32, gr_db: f32, leveler_gain_db: f32, gate_open: bool) {
         let al = l.abs();
         let ar = r.abs();
         if al > self.peak_l {
@@ -41,6 +42,7 @@ impl MeterAccumulator {
         if gr_db < self.min_gr_db {
             self.min_gr_db = gr_db;
         }
+        self.leveler_gain_db = leveler_gain_db;
         self.gate_open = gate_open;
     }
 
@@ -60,6 +62,7 @@ impl MeterAccumulator {
             rms_l_db: linear_to_db(rms_l),
             rms_r_db: linear_to_db(rms_r),
             gain_reduction_db: self.min_gr_db,
+            leveler_gain_db: self.leveler_gain_db,
             gate_open: self.gate_open,
             clipping: self.clipping,
         };

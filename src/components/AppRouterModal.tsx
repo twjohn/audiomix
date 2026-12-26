@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   AudioLines,
+  Bell,
   Cable,
   Check,
   ChevronDown,
@@ -19,6 +20,7 @@ import {
   Link2,
   Loader2,
   Mic,
+  Monitor,
   Palette,
   Power,
   Radio,
@@ -46,9 +48,13 @@ import {
   CHANNEL_META,
   CHANNEL_ORDER,
   ChannelId,
+  ChimeConfig,
+  ChimeKind,
   DuckingConfig,
   ExtraHotkeyAction,
   MixerPreset,
+  OsdConfig,
+  OsdPosition,
   PushToConfig,
   PushToMode,
   UpdateCheckResult,
@@ -101,6 +107,10 @@ interface AppRouterModalProps {
   onSetOverlayHotkey: (hotkey: string) => void;
   onSetExtraHotkey: (action: ExtraHotkeyAction, hotkey: string) => void;
   onSetPushTo: (cfg: PushToConfig) => void;
+  onSetChimeConfig: (cfg: ChimeConfig) => void;
+  onPreviewChime: (kind: ChimeKind) => void;
+  onSetOsdConfig: (cfg: OsdConfig) => void;
+  onPreviewOsdToast: () => void;
   onOpenUsbipDownload: () => void;
   onLaunchUsbipInstaller: () => void;
   onChangeTheme: (theme: ThemeId) => void;
@@ -242,6 +252,10 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onSetOverlayHotkey,
   onSetExtraHotkey,
   onSetPushTo,
+  onSetChimeConfig,
+  onPreviewChime,
+  onSetOsdConfig,
+  onPreviewOsdToast,
   onOpenUsbipDownload,
   onLaunchUsbipInstaller,
   onChangeTheme,
@@ -377,6 +391,18 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
     mode: "off",
     key: "",
     release_delay_ms: 150,
+  };
+  const osd: OsdConfig = preset.osd ?? {
+    enabled: true,
+    position: "top_right",
+    duration_ms: 1800,
+  };
+  const chimes: ChimeConfig = preset.chimes ?? {
+    enabled: true,
+    volume: 0.35,
+    on_mic_mute: true,
+    on_output_switch: true,
+    on_profile_change: true,
   };
 
   const unroutedCount = useMemo(
@@ -1710,6 +1736,178 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                         })
                       }
                       title="Extra hold time after releasing the key so your last syllable or cough never clips"
+                    />
+                  </div>
+                </div>
+
+                {/* Click-Through Hotkey OSD Toasts */}
+                <div
+                  className="settings-card"
+                  style={{
+                    borderColor: osd.enabled
+                      ? "var(--accent-personal-border)"
+                      : "var(--border-subtle)",
+                  }}
+                >
+                  <div className="dsp-module-header">
+                    <span className="settings-card-label">
+                      <Monitor size={13} color="var(--accent-personal)" />
+                      HOTKEY OSD TOASTS (CLICK-THROUGH)
+                    </span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        className="btn small"
+                        onClick={onPreviewOsdToast}
+                        title="Preview the corner OSD toast on your active monitor"
+                      >
+                        Test Toast
+                      </button>
+                      <button
+                        className={`btn small ${osd.enabled ? "active" : ""}`}
+                        onClick={() => onSetOsdConfig({ ...osd, enabled: !osd.enabled })}
+                      >
+                        <Power size={10} /> {osd.enabled ? "ON" : "OFF"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="settings-card-hint">
+                    Shows a tiny click-through corner pill over games when global hotkeys, Push-to-Talk, output switches, or profiles fire — never steals focus or blocks mouse clicks.
+                  </div>
+
+                  <div className="ptt-quick-row">
+                    <span className="ptt-quick-label">Corner:</span>
+                    {(
+                      [
+                        { id: "top_right", label: "Top-Right" },
+                        { id: "top_left", label: "Top-Left" },
+                        { id: "top_center", label: "Top-Center" },
+                        { id: "bottom_right", label: "Bottom-Right" },
+                        { id: "bottom_left", label: "Bottom-Left" },
+                      ] as { id: OsdPosition; label: string }[]
+                    ).map((pos) => (
+                      <button
+                        key={pos.id}
+                        className={`filter-pill ${osd.position === pos.id ? "active" : ""}`}
+                        onClick={() => onSetOsdConfig({ ...osd, position: pos.id })}
+                      >
+                        {pos.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="param-row" style={{ marginTop: 2 }}>
+                    <div className="param-label">
+                      <span>Visible Duration</span>
+                      <span>{(osd.duration_ms / 1000).toFixed(1)} s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={800}
+                      max={4000}
+                      step={200}
+                      value={osd.duration_ms}
+                      onChange={(e) =>
+                        onSetOsdConfig({
+                          ...osd,
+                          duration_ms: parseInt(e.target.value, 10),
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+
+                {/* Synthesized RT Audio Chimes */}
+                <div
+                  className="settings-card"
+                  style={{
+                    borderColor: chimes.enabled
+                      ? "rgba(52, 211, 153, 0.45)"
+                      : "var(--border-subtle)",
+                  }}
+                >
+                  <div className="dsp-module-header">
+                    <span className="settings-card-label">
+                      <Bell size={13} color="#34d399" />
+                      SYNTHESIZED AUDIO CHIMES (PERSONAL ONLY)
+                    </span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        className="btn small"
+                        onClick={() => onPreviewChime("mute_off")}
+                        title="Play a test chime in your headphones (never sent to Stream Mix)"
+                      >
+                        Test Chime
+                      </button>
+                      <button
+                        className={`btn small ${chimes.enabled ? "active" : ""}`}
+                        onClick={() =>
+                          onSetChimeConfig({ ...chimes, enabled: !chimes.enabled })
+                        }
+                      >
+                        <Power size={10} /> {chimes.enabled ? "ON" : "OFF"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="settings-card-hint">
+                    Subtle zero-file real-time blips mixed into your headphones only (never audible on Stream Mix / OBS) so you hear instant confirmation when muting or switching outputs in full-screen games.
+                  </div>
+
+                  <div className="ptt-quick-row">
+                    <span className="ptt-quick-label">Play on:</span>
+                    <button
+                      className={`toggle-chip ${chimes.on_mic_mute ? "active" : ""}`}
+                      onClick={() =>
+                        onSetChimeConfig({
+                          ...chimes,
+                          on_mic_mute: !chimes.on_mic_mute,
+                        })
+                      }
+                    >
+                      {chimes.on_mic_mute && <Check size={10} />} Mic Mute &amp; PTT
+                    </button>
+                    <button
+                      className={`toggle-chip ${chimes.on_output_switch ? "active" : ""}`}
+                      onClick={() =>
+                        onSetChimeConfig({
+                          ...chimes,
+                          on_output_switch: !chimes.on_output_switch,
+                        })
+                      }
+                    >
+                      {chimes.on_output_switch && <Check size={10} />} Output Switch &amp; ChatMix
+                    </button>
+                    <button
+                      className={`toggle-chip ${chimes.on_profile_change ? "active" : ""}`}
+                      onClick={() =>
+                        onSetChimeConfig({
+                          ...chimes,
+                          on_profile_change: !chimes.on_profile_change,
+                        })
+                      }
+                    >
+                      {chimes.on_profile_change && <Check size={10} />} Profile Load
+                    </button>
+                  </div>
+
+                  <div className="param-row" style={{ marginTop: 2 }}>
+                    <div className="param-label">
+                      <span>Chime Volume</span>
+                      <span>{Math.round(chimes.volume * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={1}
+                      step={0.05}
+                      value={chimes.volume}
+                      onChange={(e) =>
+                        onSetChimeConfig({
+                          ...chimes,
+                          volume: parseFloat(e.target.value),
+                        })
+                      }
                     />
                   </div>
                 </div>
