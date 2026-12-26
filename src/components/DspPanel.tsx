@@ -16,6 +16,7 @@ import {
   Sparkles,
   Square,
   AlertTriangle,
+  Compass,
   Gauge,
 } from "lucide-react";
 import {
@@ -36,6 +37,8 @@ import {
   MeterFrame,
   MicTestAction,
   MicTestStatus,
+  SpatialConfig,
+  SpatialMode,
 } from "../types/mixer";
 import {
   EQ_PRESET_CATEGORIES,
@@ -71,6 +74,7 @@ interface DspPanelProps {
   onEqBandChange: (bandIdx: number, cfg: EqBandConfig) => void;
   onApplyEqBands: (bands: EqBandConfig[]) => void;
   onEnhancerChange: (cfg: ChannelEnhancerConfig) => void;
+  onSpatialChange: (cfg: SpatialConfig) => void;
   onLevelerChange: (cfg: AutoLevelerConfig) => void;
   onCompressorChange: (cfg: CompressorConfig) => void;
   onLimiterChange: (cfg: LimiterConfig) => void;
@@ -104,6 +108,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   onEqBandChange,
   onApplyEqBands,
   onEnhancerChange,
+  onSpatialChange,
   onLevelerChange,
   onCompressorChange,
   onLimiterChange,
@@ -153,6 +158,12 @@ export const DspPanel: React.FC<DspPanelProps> = ({
     enabled: false,
     target_db: -18,
     max_boost_db: 12,
+  };
+  const spatial: SpatialConfig = channel.spatial ?? {
+    enabled: false,
+    mode: "fps_wide_stage",
+    immersion: 0.55,
+    distance: 0.35,
   };
   const activeBand = channel.eq_bands[selectedBand] ?? channel.eq_bands[0];
   const abSlot: "A" | "B" = eqAbRef.current[channel.id]?.active ?? "A";
@@ -1293,6 +1304,101 @@ export const DspPanel: React.FC<DspPanelProps> = ({
               />
             </div>
           </div>
+        )}
+        {/* Per-Channel Headphone Spatial Audio (Playback channels only; OFF by default) */}
+        {channel.id !== "mic" && (
+          <>
+            <div
+              className="dsp-module-header"
+              style={{
+                marginTop: 3,
+                paddingTop: 6,
+                borderTop: "1px solid var(--border-subtle)",
+              }}
+            >
+              <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <Compass size={11} color={spatial.enabled ? accentColor : "var(--text-muted)"} />
+                Spatial Audio
+              </span>
+              <button
+                className={`btn small ${spatial.enabled ? "active" : ""}`}
+                onClick={() =>
+                  onSpatialChange({ ...spatial, enabled: !spatial.enabled })
+                }
+                title="Per-channel Headphone Virtual Stage & Binaural Crossfeed (bit-exact bypass when OFF)"
+              >
+                <Power size={10} /> {spatial.enabled ? "ON" : "OFF"}
+              </button>
+            </div>
+
+            <div className="spatial-mode-row">
+              {(
+                [
+                  { id: "fps_wide_stage", label: "FPS Wide" },
+                  { id: "studio_crossfeed", label: "Crossfeed" },
+                  { id: "cinema", label: "Cinema" },
+                ] as { id: SpatialMode; label: string }[]
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`spatial-mode-pill ${spatial.mode === m.id ? "active" : ""}`}
+                  onClick={() => onSpatialChange({ ...spatial, mode: m.id })}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <div className="param-row">
+                <div className="param-label">
+                  <span>Immersion</span>
+                  <span>{Math.round(spatial.immersion * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={spatial.immersion}
+                  onChange={(e) =>
+                    onSpatialChange({
+                      ...spatial,
+                      immersion: parseFloat(e.target.value),
+                    })
+                  }
+                  onDoubleClick={() =>
+                    onSpatialChange({ ...spatial, immersion: 0.55 })
+                  }
+                  title="Spatial stage width / crossfeed amount · Double-click to reset (55%)"
+                />
+              </div>
+              <div className="param-row">
+                <div className="param-label">
+                  <span>Distance</span>
+                  <span>{Math.round(spatial.distance * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={spatial.distance}
+                  onChange={(e) =>
+                    onSpatialChange({
+                      ...spatial,
+                      distance: parseFloat(e.target.value),
+                    })
+                  }
+                  onDoubleClick={() =>
+                    onSpatialChange({ ...spatial, distance: 0.35 })
+                  }
+                  title="Virtual speaker distance & early room reflections · Double-click to reset (35%)"
+                />
+              </div>
+            </div>
+          </>
         )}
         {/* Per-Channel Auto-Leveler (RMS AGC with Noise-Floor Freeze) */}
         <div

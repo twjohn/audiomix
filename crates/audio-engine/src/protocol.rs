@@ -204,6 +204,48 @@ impl Default for AutoLevelerConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpatialMode {
+    StudioCrossfeed,
+    #[default]
+    FpsWideStage,
+    Cinema,
+}
+
+fn default_spatial_immersion() -> f32 {
+    0.55
+}
+
+fn default_spatial_distance() -> f32 {
+    0.35
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct SpatialConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: SpatialMode,
+    /// Spatial width / crossfeed intensity (0.0..=1.0)
+    #[serde(default = "default_spatial_immersion")]
+    pub immersion: f32,
+    /// Virtual speaker/room distance & early-reflection bloom (0.0..=1.0)
+    #[serde(default = "default_spatial_distance")]
+    pub distance: f32,
+}
+
+impl Default for SpatialConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: SpatialMode::FpsWideStage,
+            immersion: default_spatial_immersion(),
+            distance: default_spatial_distance(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChimeKind {
@@ -448,6 +490,8 @@ pub struct ChannelState {
     #[serde(default)]
     pub enhancer: ChannelEnhancerConfig,
     #[serde(default)]
+    pub spatial: SpatialConfig,
+    #[serde(default)]
     pub leveler: AutoLevelerConfig,
     pub compressor: CompressorConfig,
     pub limiter: LimiterConfig,
@@ -486,6 +530,7 @@ impl ChannelState {
             eq_enabled: true,
             eq_bands: default_eq_bands(is_mic),
             enhancer: ChannelEnhancerConfig::default(),
+            spatial: SpatialConfig::default(),
             leveler: AutoLevelerConfig::default(),
             compressor: CompressorConfig {
                 enabled: is_mic,
@@ -827,6 +872,10 @@ pub enum EngineCommand {
     SetEnhancer {
         ch: ChannelId,
         config: ChannelEnhancerConfig,
+    },
+    SetSpatial {
+        ch: ChannelId,
+        config: SpatialConfig,
     },
     SetLeveler {
         ch: ChannelId,

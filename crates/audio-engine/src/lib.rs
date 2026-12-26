@@ -138,6 +138,10 @@ impl EngineHandle {
                 ch: id,
                 config: ch.enhancer,
             });
+            let _ = self.send(EngineCommand::SetSpatial {
+                ch: id,
+                config: ch.spatial,
+            });
             let _ = self.send(EngineCommand::SetLeveler {
                 ch: id,
                 config: ch.leveler,

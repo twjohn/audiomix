@@ -29,6 +29,7 @@ import {
   OsdConfig,
   PresetSummary,
   PushToConfig,
+  SpatialConfig,
   TestSignalType,
 } from "./types/mixer";
 import { fallbackPreset, mixerApi } from "./utils/tauriBridge";
@@ -600,6 +601,11 @@ export default function App() {
   const handleEnhancer = (cfg: ChannelEnhancerConfig) => {
     mixerApi.setEnhancer(selectedChannel, cfg);
     updateChannelLocal(selectedChannel, (c) => ({ ...c, enhancer: cfg }));
+  };
+
+  const handleSpatial = (cfg: SpatialConfig) => {
+    mixerApi.setSpatial(selectedChannel, cfg);
+    updateChannelLocal(selectedChannel, (c) => ({ ...c, spatial: cfg }));
   };
 
   const handleLeveler = (cfg: AutoLevelerConfig) => {
@@ -1482,6 +1488,7 @@ export default function App() {
           onEqBandChange={handleEqBand}
           onApplyEqBands={handleApplyEqBands}
           onEnhancerChange={handleEnhancer}
+          onSpatialChange={handleSpatial}
           onLevelerChange={handleLeveler}
           onCompressorChange={handleCompressor}
           onLimiterChange={handleLimiter}

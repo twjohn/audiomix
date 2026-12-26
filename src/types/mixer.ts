@@ -58,6 +58,15 @@ export interface AutoLevelerConfig {
   max_boost_db: number;
 }
 
+export type SpatialMode = "studio_crossfeed" | "fps_wide_stage" | "cinema";
+
+export interface SpatialConfig {
+  enabled: boolean;
+  mode: SpatialMode;
+  immersion: number;
+  distance: number;
+}
+
 export type ChimeKind = "mute_on" | "mute_off" | "switch" | "profile" | "tick";
 
 export interface ChimeConfig {
@@ -116,6 +125,7 @@ export interface ChannelState {
   eq_enabled: boolean;
   eq_bands: EqBandConfig[];
   enhancer: ChannelEnhancerConfig;
+  spatial: SpatialConfig;
   leveler: AutoLevelerConfig;
   compressor: CompressorConfig;
   limiter: LimiterConfig;

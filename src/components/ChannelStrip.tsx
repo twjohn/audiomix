@@ -249,6 +249,9 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
         {!isMic && Math.abs((channel.enhancer?.stereo_width ?? 1) - 1) > 0.05 && (
           <span className="dsp-chip on">WIDE</span>
         )}
+        {!isMic && channel.spatial?.enabled && (
+          <span className="dsp-chip on">SPATIAL</span>
+        )}
         {channel.leveler?.enabled && (
           <span className="dsp-chip on">AGC</span>
         )}

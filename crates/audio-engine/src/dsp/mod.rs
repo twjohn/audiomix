@@ -7,3 +7,4 @@ pub mod enhancer;
 pub mod leveler;
 pub mod meter;
 pub mod smoother;
+pub mod spatial;

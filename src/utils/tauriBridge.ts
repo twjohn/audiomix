@@ -28,6 +28,7 @@ import {
   SonarConfigSummary,
   SonarImportOptions,
   SonarPreview,
+  SpatialConfig,
   TestSignalType,
   UpdateCheckResult,
 } from "../types/mixer";
@@ -68,6 +69,12 @@ function defaultChannel(id: ChannelId) {
       deesser_amount: 0.45,
       bass_boost_db: 0,
       stereo_width: 1.0,
+    },
+    spatial: {
+      enabled: false,
+      mode: "fps_wide_stage" as const,
+      immersion: 0.55,
+      distance: 0.35,
     },
     leveler: {
       enabled: false,
@@ -331,6 +338,11 @@ export const mixerApi = {
   setEnhancer(channel: ChannelId, config: ChannelEnhancerConfig) {
     if (!isTauriRuntime()) return;
     void invoke("set_enhancer", { channel, config });
+  },
+
+  setSpatial(channel: ChannelId, config: SpatialConfig) {
+    if (!isTauriRuntime()) return;
+    void invoke("set_spatial", { channel, config });
   },
 
   setLeveler(channel: ChannelId, config: AutoLevelerConfig) {

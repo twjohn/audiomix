@@ -24,7 +24,8 @@ use audio_engine::protocol::{
     AppRouteEntry, AppTrimEntry, AutoLevelerConfig, AutoRouteConfig, BusId, ChannelEnhancerConfig,
     ChannelId, ChimeConfig, ChimeKind, CompressorConfig, DenoiseConfig, DuckingConfig,
     EngineCommand, EqBandConfig, GateConfig, LimiterConfig, MeterFrame, MicTestAction,
-    MixerPreset, OsdConfig, OsdPosition, PushToConfig, PushToMode, TestSignalType, NUM_CHANNELS,
+    MixerPreset, OsdConfig, OsdPosition, PushToConfig, PushToMode, SpatialConfig, TestSignalType,
+    NUM_CHANNELS,
 };
 use audio_engine::usbip_audio::{
     find_usbip_exe, is_process_elevated, launch_downloaded_usbip_installer,
@@ -809,6 +810,17 @@ fn set_enhancer(state: State<'_, AppState>, channel: ChannelId, config: ChannelE
     rt.preset.channels[channel.index()].enhancer = config;
     rt.mark_preset_dirty();
     rt.handle.send(EngineCommand::SetEnhancer {
+        ch: channel,
+        config,
+    });
+}
+
+#[tauri::command]
+fn set_spatial(state: State<'_, AppState>, channel: ChannelId, config: SpatialConfig) {
+    let mut rt = state.runtime.lock().unwrap();
+    rt.preset.channels[channel.index()].spatial = config;
+    rt.mark_preset_dirty();
+    rt.handle.send(EngineCommand::SetSpatial {
         ch: channel,
         config,
     });
@@ -4812,6 +4824,7 @@ pub fn run() {
             set_limiter,
             set_denoise,
             set_enhancer,
+            set_spatial,
             set_leveler,
             set_mic_sidetone_gain,
             control_mic_test,

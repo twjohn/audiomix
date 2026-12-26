@@ -13,6 +13,7 @@ use crate::dsp::meter::MeterAccumulator;
 use crate::dsp::smoother::{
     chatmix_gains, db_to_linear, fader_to_linear, pan_gains, OnePoleSmoother,
 };
+use crate::dsp::spatial::SpatialProcessor;
 use crate::protocol::{
     BusId, ChannelId, EngineCommand, MeterFrame, MicTestAction, MicTestStatus, MixerPreset,
     TestSignalType, NUM_CHANNELS,
@@ -138,6 +139,7 @@ pub struct ChannelStrip {
     gate: NoiseGate,
     eq: ParametricEq,
     enhancer: ChannelEnhancer,
+    spatial: SpatialProcessor,
     leveler: AutoLeveler,
     compressor: Compressor,
     limiter: Limiter,
@@ -168,6 +170,7 @@ impl ChannelStrip {
             gate: NoiseGate::new(sample_rate),
             eq: ParametricEq::new(sample_rate),
             enhancer: ChannelEnhancer::new(sample_rate),
+            spatial: SpatialProcessor::new(sample_rate),
             leveler: AutoLeveler::new(sample_rate),
             compressor: Compressor::new(sample_rate),
             limiter: Limiter::new(sample_rate),
@@ -190,6 +193,7 @@ impl ChannelStrip {
         self.gate.set_sample_rate(sample_rate);
         self.eq.set_sample_rate(sample_rate);
         self.enhancer.set_sample_rate(sample_rate);
+        self.spatial.set_sample_rate(sample_rate);
         self.leveler.set_sample_rate(sample_rate);
         self.compressor.set_sample_rate(sample_rate);
         self.limiter.set_sample_rate(sample_rate);
@@ -481,6 +485,7 @@ impl MixerGraph {
                 strip.eq.snap_band(b_idx, band.enabled, coeffs);
             }
             strip.enhancer.set_config(st.enhancer);
+            strip.spatial.set_config(st.spatial);
             strip.leveler.set_config(st.leveler);
             strip.compressor.set_config(st.compressor);
             strip.limiter.set_config(st.limiter);
@@ -616,6 +621,9 @@ impl MixerGraph {
             }
             EngineCommand::SetEnhancer { ch, config } => {
                 self.channels[ch.index()].enhancer.set_config(config);
+            }
+            EngineCommand::SetSpatial { ch, config } => {
+                self.channels[ch.index()].spatial.set_config(config);
             }
             EngineCommand::SetLeveler { ch, config } => {
                 self.channels[ch.index()].leveler.set_config(config);
@@ -756,7 +764,12 @@ impl MixerGraph {
                     tap_sel_mono = 0.5 * (l + r);
                 }
 
-                // 4c. Auto-Leveler (RMS AGC with noise-floor freeze)
+                // 4c. Headphone Spatial Audio (Binaural Crossfeed & Virtual Stage; bypass when OFF)
+                if ch_idx != ChannelId::Mic.index() {
+                    (l, r) = ch.spatial.process_sample(l, r);
+                }
+
+                // 4d. Auto-Leveler (RMS AGC with noise-floor freeze)
                 (l, r) = ch.leveler.process_sample(l, r);
 
                 // 5. Compressor
