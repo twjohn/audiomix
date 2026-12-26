@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.5] - 2026-12-26
+
 ### Added
 - **6 New Sleek Themes (`themes.ts`, `index.css` — 24 Themes Total):** Added **Obsidian & Gold** (matte jet-black & brushed champagne gold), **Stealth Carbon** (smoked gunmetal & ice-teal/silver), **Hyper Violet** (nocturnal obsidian with electric violet & cyan), **Rose Gold Noir** (dark velvet charcoal & satin rose-gold), **Arctic Mint** (deep carbon-teal & glacial mint), and **Espresso Bronze** (dark roasted studio chassis & brushed bronze), each with matched EQ canvas, VU meter, and metallic fader palettes.
 
