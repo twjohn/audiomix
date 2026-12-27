@@ -151,7 +151,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   const isLiveDsp =
     channel.test_signal !== "off" ||
     (channel.id === "mic"
-      ? channel.input_device !== null && (!channel.personal_mute || streamerMode)
+      ? true
       : nativeVirtualSpeakers || channel.input_device !== null);
   const enhancer: ChannelEnhancerConfig = channel.enhancer ?? {
     deesser_enabled: false,

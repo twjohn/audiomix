@@ -83,7 +83,6 @@ struct MixerRuntime {
     duck_game_gain: f32,
     mini_pinned: bool,
     overlay_opened_at: Instant,
-    mic_test_capture_active: bool,
     sessions_dirty: bool,
     mic_vol_dirty: bool,
     master_sync_dirty: bool,
@@ -251,7 +250,7 @@ impl AppState {
     fn rebuild_audio(&self) {
         let rebuilt = {
             let rt = self.runtime.lock().unwrap();
-            rt.supervisor.rebuild(&rt.preset, rt.mic_test_capture_active)
+            rt.supervisor.rebuild(&rt.preset)
         };
         if let Ok((new_meta, mut new_handle, new_meter_rx, new_tap_rx)) = rebuilt {
             {
@@ -635,27 +634,21 @@ fn set_mic_hardware_mute(
 
 #[tauri::command]
 fn set_channel_mute(state: State<'_, AppState>, channel: ChannelId, bus: BusId, muted: bool) {
-    let rebuild_mic_capture = {
-        let mut rt = state.runtime.lock().unwrap();
-        let ch = &mut rt.preset.channels[channel.index()];
-        match bus {
-            BusId::Personal => {
-                ch.personal_mute = muted;
-                rt.sessions_dirty = true;
-            }
-            BusId::Stream => ch.stream_mute = muted,
+    let mut rt = state.runtime.lock().unwrap();
+    let ch = &mut rt.preset.channels[channel.index()];
+    match bus {
+        BusId::Personal => {
+            ch.personal_mute = muted;
+            rt.sessions_dirty = true;
         }
-        rt.handle.send(EngineCommand::SetBusMute {
-            ch: channel,
-            bus,
-            muted,
-        });
-        rt.mark_preset_dirty();
-        channel == ChannelId::Mic && bus == BusId::Personal && !rt.preset.streamer_mode
-    };
-    if rebuild_mic_capture {
-        state.rebuild_audio();
+        BusId::Stream => ch.stream_mute = muted,
     }
+    rt.handle.send(EngineCommand::SetBusMute {
+        ch: channel,
+        bus,
+        muted,
+    });
+    rt.mark_preset_dirty();
 }
 
 #[tauri::command]
@@ -849,40 +842,19 @@ fn set_mic_sidetone_gain(state: State<'_, AppState>, gain: f32) {
 
 #[tauri::command]
 fn control_mic_test(state: State<'_, AppState>, action: MicTestAction) {
+    // Mic Shared Mode capture is kept open continuously; only rebuild if the mic was
+    // hot-plugged after startup and no capture stream is open yet.
     let needs_rebuild = {
-        let mut rt = state.runtime.lock().unwrap();
-        let mic_muted = rt.preset.channels[ChannelId::Mic.index()].personal_mute;
-        let streamer = rt.preset.streamer_mode;
-        match action {
-            MicTestAction::StartRecord => {
-                if mic_muted && !streamer && !rt.mic_test_capture_active {
-                    rt.mic_test_capture_active = true;
-                    true
-                } else {
-                    false
-                }
-            }
-            MicTestAction::PlayLoop => false,
-            MicTestAction::Stop => {
-                rt.handle.send(EngineCommand::MicTest(MicTestAction::Stop));
-                if rt.mic_test_capture_active {
-                    rt.mic_test_capture_active = false;
-                    true
-                } else {
-                    false
-                }
-            }
-        }
+        let rt = state.runtime.lock().unwrap();
+        action == MicTestAction::StartRecord && !rt.stream_meta.mic_capture_active
     };
 
     if needs_rebuild {
         state.rebuild_audio();
     }
 
-    if action != MicTestAction::Stop {
-        let mut rt = state.runtime.lock().unwrap();
-        rt.handle.send(EngineCommand::MicTest(action));
-    }
+    let mut rt = state.runtime.lock().unwrap();
+    rt.handle.send(EngineCommand::MicTest(action));
 }
 
 #[tauri::command]
@@ -3319,9 +3291,8 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
             let (mic_dsp_active, native_virt, playback_live_dsp, selected_ch, duck_cfg) = {
                 let rt = state.runtime.lock().unwrap();
                 let mic = &rt.preset.channels[ChannelId::Mic.index()];
-                let active = mic.test_signal != TestSignalType::Off
-                    || (mic.input_device.is_some()
-                        && (!mic.personal_mute || rt.preset.streamer_mode));
+                let active =
+                    mic.test_signal != TestSignalType::Off || rt.stream_meta.mic_capture_active;
                 let nv = rt.preset.native_virtual_speakers;
                 let pb_live: [bool; 4] = core::array::from_fn(|i| {
                     nv || (rt.preset.virtual_dsp_mode && rt.preset.channels[i].input_device.is_some())
@@ -4193,7 +4164,6 @@ pub fn run() {
         duck_game_gain: 1.0,
         mini_pinned: false,
         overlay_opened_at: Instant::now(),
-        mic_test_capture_active: false,
         sessions_dirty: true,
         mic_vol_dirty: false,
         master_sync_dirty: true,

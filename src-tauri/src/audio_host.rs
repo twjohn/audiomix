@@ -46,6 +46,7 @@ pub struct StreamMeta {
     pub sample_rate: u32,
     pub active_personal_output: Option<String>,
     pub active_stream_output: Option<String>,
+    pub mic_capture_active: bool,
     pub device_error: Arc<AtomicBool>,
 }
 
@@ -215,7 +216,6 @@ type EngineTuple = (
 enum SupervisorMsg {
     Rebuild {
         preset: Box<MixerPreset>,
-        force_mic_capture: bool,
         reply: Sender<EngineTuple>,
     },
 }
@@ -245,20 +245,16 @@ impl AudioSupervisor {
             .name("audiomix-wasapi-supervisor".to_string())
             .spawn(move || {
                 let (mut active, meta, handle, meter_rx, tap_rx) =
-                    build_streams(&initial_clone, &native_host, false);
+                    build_streams(&initial_clone, &native_host);
                 let _ = init_tx.send((meta, handle, meter_rx, tap_rx));
 
                 while let Ok(msg) = rx.recv() {
                     match msg {
-                        SupervisorMsg::Rebuild {
-                            preset,
-                            force_mic_capture,
-                            reply,
-                        } => {
+                        SupervisorMsg::Rebuild { preset, reply } => {
                             // Drop old WASAPI streams cleanly on this thread before opening new ones
                             drop(active);
                             let (new_active, new_meta, new_handle, new_meter_rx, new_tap_rx) =
-                                build_streams(&preset, &native_host, force_mic_capture);
+                                build_streams(&preset, &native_host);
                             active = new_active;
                             let _ = reply.send((new_meta, new_handle, new_meter_rx, new_tap_rx));
                         }
@@ -275,16 +271,11 @@ impl AudioSupervisor {
         (Self { tx }, meta, handle, meter_rx, tap_rx)
     }
 
-    pub fn rebuild(
-        &self,
-        preset: &MixerPreset,
-        force_mic_capture: bool,
-    ) -> Result<EngineTuple, String> {
+    pub fn rebuild(&self, preset: &MixerPreset) -> Result<EngineTuple, String> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.tx
             .send(SupervisorMsg::Rebuild {
                 preset: Box::new(preset.clone()),
-                force_mic_capture,
                 reply: reply_tx,
             })
             .map_err(|_| "Audio supervisor thread unavailable".to_string())?;
@@ -297,7 +288,6 @@ impl AudioSupervisor {
 fn build_streams(
     preset: &MixerPreset,
     native_host: &NativeVirtualAudioHost,
-    force_mic_capture: bool,
 ) -> (
     ActiveStreams,
     StreamMeta,
@@ -404,13 +394,12 @@ fn build_streams(
             input_consumers[ch_idx] = Some(cons);
             continue;
         }
-        // Only open a live WASAPI capture stream on the Mic channel when Mic Monitoring (MON),
-        // Streamer Mode, or the 5-second Mic Test loopback recorder is active — otherwise leave
-        // the mic handle completely free for Discord/OBS while IAudioMeterInformation drives VU.
+        // Always keep a WASAPI Shared Mode capture stream open on the Mic channel so live
+        // Mic VU, LUFS, RTA, Noise Gate, Compressor GR, 5s Mic Check, 5s Loopback Test, and
+        // Voice Auto-Ducking work continuously even when MON (sidetone) & Streamer Mode are off.
+        // Shared Mode allows Discord/OBS/games to capture the same microphone with zero conflict,
+        // while `personal_mute` keeps headphone sidetone completely silent when MON is off.
         let is_mic = ch_idx == audio_engine::protocol::ChannelId::Mic.index();
-        if is_mic && ch_state.personal_mute && !preset.streamer_mode && !force_mic_capture {
-            continue;
-        }
         let in_dev = if is_mic {
             find_input_device(ch_state.input_device.as_deref())
         } else {
@@ -557,6 +546,8 @@ fn build_streams(
             .map(|_| AudioBuffer::new(MAX_FRAMES))
             .collect();
 
+        let mic_capture_active =
+            input_consumers[audio_engine::protocol::ChannelId::Mic.index()].is_some();
         let err_flag = Arc::clone(&device_error);
         let mut rt_initialized = false;
         let mut _mmcss_guard: Option<MmcssAudioGuard> = None;
@@ -667,6 +658,7 @@ fn build_streams(
                     sample_rate,
                     active_personal_output: active_personal_name,
                     active_stream_output: active_stream_name,
+                    mic_capture_active,
                     device_error,
                 };
                 return (streams, meta, handle, meter_rx, tap_rx);
@@ -714,6 +706,7 @@ fn build_streams(
         sample_rate: 48_000,
         active_personal_output: None,
         active_stream_output: None,
+        mic_capture_active: false,
         device_error,
     };
     (streams, meta, handle, meter_rx, tap_rx)
