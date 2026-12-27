@@ -44,7 +44,7 @@ import {
   ThemeId,
 } from "./themes";
 import { TopBar } from "./components/TopBar";
-import { ChannelStrip } from "./components/ChannelStrip";
+import { ChannelStrip, DspToggleModule } from "./components/ChannelStrip";
 import { MeterCanvas } from "./components/MeterCanvas";
 import { ChatMixControl } from "./components/ChatMixControl";
 import { DspPanel } from "./components/DspPanel";
@@ -635,6 +635,78 @@ export default function App() {
     mixerApi.controlMicTest(action);
   };
 
+  const handleToggleChannelDspModule = (chId: ChannelId, mod: DspToggleModule) => {
+    const ch = preset.channels.find((c) => c.id === chId);
+    if (!ch) return;
+    switch (mod) {
+      case "denoise": {
+        const next = { ...ch.denoise, enabled: !ch.denoise.enabled };
+        mixerApi.setDenoise(chId, next);
+        updateChannelLocal(chId, (c) => ({ ...c, denoise: next }));
+        break;
+      }
+      case "gate": {
+        const next = { ...ch.gate, enabled: !ch.gate.enabled };
+        mixerApi.setGate(chId, next);
+        updateChannelLocal(chId, (c) => ({ ...c, gate: next }));
+        break;
+      }
+      case "eq": {
+        const next = !ch.eq_enabled;
+        mixerApi.setEqEnabled(chId, next);
+        updateChannelLocal(chId, (c) => ({ ...c, eq_enabled: next }));
+        break;
+      }
+      case "deesser": {
+        const base = ch.enhancer ?? {
+          deesser_enabled: false,
+          deesser_amount: 0.45,
+          bass_boost_db: 0,
+          stereo_width: 1.0,
+        };
+        const next = { ...base, deesser_enabled: !base.deesser_enabled };
+        mixerApi.setEnhancer(chId, next);
+        updateChannelLocal(chId, (c) => ({ ...c, enhancer: next }));
+        break;
+      }
+      case "spatial": {
+        const base = ch.spatial ?? {
+          enabled: false,
+          mode: "fps_wide_stage" as const,
+          immersion: 0.55,
+          distance: 0.35,
+        };
+        const next = { ...base, enabled: !base.enabled };
+        mixerApi.setSpatial(chId, next);
+        updateChannelLocal(chId, (c) => ({ ...c, spatial: next }));
+        break;
+      }
+      case "leveler": {
+        const base = ch.leveler ?? {
+          enabled: false,
+          target_db: -18,
+          max_boost_db: 12,
+        };
+        const next = { ...base, enabled: !base.enabled };
+        mixerApi.setLeveler(chId, next);
+        updateChannelLocal(chId, (c) => ({ ...c, leveler: next }));
+        break;
+      }
+      case "compressor": {
+        const next = { ...ch.compressor, enabled: !ch.compressor.enabled };
+        mixerApi.setCompressor(chId, next);
+        updateChannelLocal(chId, (c) => ({ ...c, compressor: next }));
+        break;
+      }
+      case "limiter": {
+        const next = { ...ch.limiter, enabled: !ch.limiter.enabled };
+        mixerApi.setLimiter(chId, next);
+        updateChannelLocal(chId, (c) => ({ ...c, limiter: next }));
+        break;
+      }
+    }
+  };
+
   const handleLimiter = (cfg: LimiterConfig) => {
     mixerApi.setLimiter(selectedChannel, cfg);
     updateChannelLocal(selectedChannel, (c) => ({ ...c, limiter: cfg }));
@@ -1181,6 +1253,7 @@ export default function App() {
                   ch.id === "mic" ? handleMicSidetoneGain : undefined
                 }
                 onMicTestAction={ch.id === "mic" ? handleMicTestAction : undefined}
+                onToggleDspModule={(mod) => handleToggleChannelDspModule(ch.id, mod)}
                 onSoloToggle={(solo) => handleSoloToggle(ch.id, solo)}
                 onPanChange={(pan) => handlePanChange(ch.id, pan)}
                 onTestSignalChange={(sig) => handleTestSignal(ch.id, sig)}

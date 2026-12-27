@@ -116,6 +116,8 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   onMicTestAction,
 }) => {
   const [selectedBand, setSelectedBand] = useState(2);
+  const [rightTab, setRightTab] = useState<"dynamics" | "space">("dynamics");
+  const [micLeftTab, setMicLeftTab] = useState<"gate" | "tools">("gate");
   const [grDb, setGrDb] = useState(0);
   const [levelerGainDb, setLevelerGainDb] = useState(0);
   const [gateOpen, setGateOpen] = useState(true);
@@ -438,7 +440,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
 
   return (
     <div className="dsp-rack">
-      {/* Left Column: Input Stage, RNNoise (Mic), Noise Gate */}
+      {/* Left Column: Input Stage, RNNoise (Mic), Noise Gate / Mic Tools */}
       <div className="dsp-module-card">
         <div className="dsp-module-header">
           <span style={{ color: accentColor }}>{meta.label} INPUT &amp; GATE</span>
@@ -457,100 +459,205 @@ export const DspPanel: React.FC<DspPanelProps> = ({
           </span>
         </div>
 
-        <div className="param-row">
-          <div className="param-label">
-            <span>Input Gain</span>
-            <span>
-              {channel.input_gain_db > 0 ? "+" : ""}
-              {channel.input_gain_db.toFixed(1)} dB
-            </span>
-          </div>
-          <input
-            type="range"
-            min={-24}
-            max={24}
-            step={0.5}
-            value={channel.input_gain_db}
-            onChange={(e) => onInputGainChange(parseFloat(e.target.value))}
-            onWheel={(e) => {
-              e.preventDefault();
-              const delta = e.deltaY < 0 ? 0.5 : -0.5;
-              const next = Math.max(
-                -24,
-                Math.min(24, Math.round((channel.input_gain_db + delta) * 2) / 2)
-              );
-              onInputGainChange(next);
-            }}
-            onDoubleClick={() => onInputGainChange(0)}
-            title="Scroll to fine-tune (±0.5 dB) · Double-click to reset to 0.0 dB"
-          />
-        </div>
-
         {channel.id === "mic" && (
-          <div
-            style={{
-              padding: "6px 8px",
-              borderRadius: 6,
-              background: "rgba(251, 113, 133, 0.07)",
-              border: "1px solid rgba(251, 113, 133, 0.22)",
-              display: "flex",
-              flexDirection: "column",
-              gap: 5,
-            }}
-          >
-            <div className="dsp-module-header">
-              <span style={{ display: "flex", alignItems: "center", gap: 4, color: "#fda4af" }}>
-                <Sparkles size={11} /> AI RNNOISE
-              </span>
-              <button
-                className={`btn small ${channel.denoise.enabled ? "active" : ""}`}
-                onClick={() =>
-                  onDenoiseChange({
-                    ...channel.denoise,
-                    enabled: !channel.denoise.enabled,
-                  })
-                }
-              >
-                <Power size={10} /> {channel.denoise.enabled ? "ON" : "OFF"}
-              </button>
-            </div>
-            <div className="param-row">
-              <div className="param-label">
-                <span>Suppression Mix</span>
-                <span>{Math.round(channel.denoise.strength * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={channel.denoise.strength}
-                onChange={(e) =>
-                  onDenoiseChange({
-                    ...channel.denoise,
-                    strength: parseFloat(e.target.value),
-                  })
-                }
-              />
-            </div>
+          <div className="dsp-card-tabs">
+            <button
+              type="button"
+              className={`dsp-card-tab ${micLeftTab === "gate" ? "active" : ""}`}
+              onClick={() => setMicLeftTab("gate")}
+            >
+              Gate &amp; AI
+              {(channel.denoise.enabled || channel.gate.enabled) && (
+                <span className="dsp-tab-dot" />
+              )}
+            </button>
+            <button
+              type="button"
+              className={`dsp-card-tab ${micLeftTab === "tools" ? "active" : ""}`}
+              onClick={() => setMicLeftTab("tools")}
+            >
+              Mic Tools
+              {(micTestStatus !== "idle" || micCheckProgress !== null) && (
+                <span className="dsp-tab-dot live" />
+              )}
+            </button>
           </div>
         )}
 
-        {channel.id === "mic" && (
+        {(channel.id !== "mic" || micLeftTab === "gate") && (
+          <>
+            <div className="param-row">
+              <div className="param-label">
+                <span>Input Gain</span>
+                <span>
+                  {channel.input_gain_db > 0 ? "+" : ""}
+                  {channel.input_gain_db.toFixed(1)} dB
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-24}
+                max={24}
+                step={0.5}
+                value={channel.input_gain_db}
+                onChange={(e) => onInputGainChange(parseFloat(e.target.value))}
+                onWheel={(e) => {
+                  e.preventDefault();
+                  const delta = e.deltaY < 0 ? 0.5 : -0.5;
+                  const next = Math.max(
+                    -24,
+                    Math.min(24, Math.round((channel.input_gain_db + delta) * 2) / 2)
+                  );
+                  onInputGainChange(next);
+                }}
+                onDoubleClick={() => onInputGainChange(0)}
+                title="Scroll to fine-tune (±0.5 dB) · Double-click to reset to 0.0 dB"
+              />
+            </div>
+
+            {channel.id === "mic" && (
+              <div
+                style={{
+                  padding: "6px 8px",
+                  borderRadius: 6,
+                  background: "rgba(251, 113, 133, 0.07)",
+                  border: "1px solid rgba(251, 113, 133, 0.22)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 5,
+                }}
+              >
+                <div className="dsp-module-header">
+                  <span style={{ display: "flex", alignItems: "center", gap: 4, color: "#fda4af" }}>
+                    <Sparkles size={11} /> AI RNNOISE
+                  </span>
+                  <button
+                    className={`btn small ${channel.denoise.enabled ? "active" : ""}`}
+                    onClick={() =>
+                      onDenoiseChange({
+                        ...channel.denoise,
+                        enabled: !channel.denoise.enabled,
+                      })
+                    }
+                  >
+                    <Power size={10} /> {channel.denoise.enabled ? "ON" : "OFF"}
+                  </button>
+                </div>
+                <div className={`dsp-controls-group ${channel.denoise.enabled ? "" : "bypassed"}`}>
+                  <div className="param-row">
+                    <div className="param-label">
+                      <span>Suppression Mix</span>
+                      <span>{Math.round(channel.denoise.strength * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={channel.denoise.strength}
+                      onChange={(e) =>
+                        onDenoiseChange({
+                          ...channel.denoise,
+                          strength: parseFloat(e.target.value),
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="dsp-module-header" style={{ marginTop: 2 }}>
+              <span>Noise Gate</span>
+              <button
+                className={`btn small ${channel.gate.enabled ? "active" : ""}`}
+                onClick={() =>
+                  onGateChange({ ...channel.gate, enabled: !channel.gate.enabled })
+                }
+              >
+                <Power size={10} /> {channel.gate.enabled ? "ON" : "OFF"}
+              </button>
+            </div>
+
+            <div className={`dsp-controls-group ${channel.gate.enabled ? "" : "bypassed"}`}>
+              <div className="param-row">
+                <div className="param-label">
+                  <span>Threshold</span>
+                  <span>{channel.gate.threshold_db.toFixed(0)} dB</span>
+                </div>
+                <input
+                  type="range"
+                  min={-72}
+                  max={-6}
+                  step={1}
+                  value={channel.gate.threshold_db}
+                  onChange={(e) =>
+                    onGateChange({
+                      ...channel.gate,
+                      threshold_db: parseFloat(e.target.value),
+                    })
+                  }
+                />
+              </div>
+
+              <div className="param-row">
+                <div className="param-label">
+                  <span>Release</span>
+                  <span>{channel.gate.release_ms.toFixed(0)} ms</span>
+                </div>
+                <input
+                  type="range"
+                  min={20}
+                  max={500}
+                  step={10}
+                  value={channel.gate.release_ms}
+                  onChange={(e) =>
+                    onGateChange({
+                      ...channel.gate,
+                      release_ms: parseFloat(e.target.value),
+                    })
+                  }
+                />
+              </div>
+
+              <div className="param-row">
+                <div className="param-label">
+                  <span>Attenuation Range</span>
+                  <span>{channel.gate.range_db.toFixed(0)} dB</span>
+                </div>
+                <input
+                  type="range"
+                  min={-90}
+                  max={-6}
+                  step={2}
+                  value={channel.gate.range_db}
+                  onChange={(e) =>
+                    onGateChange({
+                      ...channel.gate,
+                      range_db: parseFloat(e.target.value),
+                    })
+                  }
+                />
+              </div>
+            </div>
+          </>
+        )}
+
+        {channel.id === "mic" && micLeftTab === "tools" && (
           <div
             style={{
-              padding: "6px 8px",
+              padding: "7px 8px",
               borderRadius: 6,
               background: "var(--bg-well)",
               border: "1px solid var(--border-subtle)",
               display: "flex",
               flexDirection: "column",
-              gap: 5,
+              gap: 6,
             }}
           >
             <div className="dsp-module-header">
               <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                <Mic size={11} color="#fb7185" /> MIC CHECK
+                <Mic size={11} color="#fb7185" /> MIC TEST &amp; CALIBRATION
               </span>
               <span
                 style={{
@@ -754,78 +861,6 @@ export const DspPanel: React.FC<DspPanelProps> = ({
             )}
           </div>
         )}
-
-        <div className="dsp-module-header" style={{ marginTop: 2 }}>
-          <span>Noise Gate</span>
-          <button
-            className={`btn small ${channel.gate.enabled ? "active" : ""}`}
-            onClick={() =>
-              onGateChange({ ...channel.gate, enabled: !channel.gate.enabled })
-            }
-          >
-            <Power size={10} /> {channel.gate.enabled ? "ON" : "OFF"}
-          </button>
-        </div>
-
-        <div className="param-row">
-          <div className="param-label">
-            <span>Threshold</span>
-            <span>{channel.gate.threshold_db.toFixed(0)} dB</span>
-          </div>
-          <input
-            type="range"
-            min={-72}
-            max={-6}
-            step={1}
-            value={channel.gate.threshold_db}
-            onChange={(e) =>
-              onGateChange({
-                ...channel.gate,
-                threshold_db: parseFloat(e.target.value),
-              })
-            }
-          />
-        </div>
-
-        <div className="param-row">
-          <div className="param-label">
-            <span>Release</span>
-            <span>{channel.gate.release_ms.toFixed(0)} ms</span>
-          </div>
-          <input
-            type="range"
-            min={20}
-            max={500}
-            step={10}
-            value={channel.gate.release_ms}
-            onChange={(e) =>
-              onGateChange({
-                ...channel.gate,
-                release_ms: parseFloat(e.target.value),
-              })
-            }
-          />
-        </div>
-
-        <div className="param-row">
-          <div className="param-label">
-            <span>Attenuation Range</span>
-            <span>{channel.gate.range_db.toFixed(0)} dB</span>
-          </div>
-          <input
-            type="range"
-            min={-90}
-            max={-6}
-            step={2}
-            value={channel.gate.range_db}
-            onChange={(e) =>
-              onGateChange({
-                ...channel.gate,
-                range_db: parseFloat(e.target.value),
-              })
-            }
-          />
-        </div>
       </div>
 
       {/* Center Column: Interactive 10-Band Parametric EQ */}
@@ -1011,303 +1046,184 @@ export const DspPanel: React.FC<DspPanelProps> = ({
         </div>
       </div>
 
-      {/* Right Column: Dynamics Compressor + Brickwall Limiter */}
+      {/* Right Column: 2-Tab DSP Card (Dynamics | Space & AGC) */}
       <div className="dsp-module-card">
-        <div className="dsp-module-header">
-          <span>Compressor</span>
+        <div className="dsp-card-tabs">
           <button
-            className={`btn small ${channel.compressor.enabled ? "active" : ""}`}
-            onClick={() =>
-              onCompressorChange({
-                ...channel.compressor,
-                enabled: !channel.compressor.enabled,
-              })
-            }
+            type="button"
+            className={`dsp-card-tab ${rightTab === "dynamics" ? "active" : ""}`}
+            onClick={() => setRightTab("dynamics")}
           >
-            <Power size={10} /> {channel.compressor.enabled ? "ON" : "OFF"}
+            Dynamics
+            {(channel.compressor.enabled || channel.limiter.enabled) && (
+              <span className="dsp-tab-dot" />
+            )}
+          </button>
+          <button
+            type="button"
+            className={`dsp-card-tab ${rightTab === "space" ? "active" : ""}`}
+            onClick={() => setRightTab("space")}
+          >
+            {channel.id === "mic" ? "Voice & AGC" : "Space & AGC"}
+            {((channel.id === "mic"
+              ? enhancer.deesser_enabled
+              : enhancer.bass_boost_db > 0.1 ||
+                Math.abs(enhancer.stereo_width - 1) > 0.05 ||
+                spatial.enabled) ||
+              leveler.enabled) && <span className="dsp-tab-dot" />}
           </button>
         </div>
 
-        {/* Live Gain Reduction Meter Bar */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-          <div className="param-label">
-            <span>Gain Reduction</span>
-            <span style={{ color: grDb < -0.2 ? "#fbbf24" : "#64748b" }}>
-              {grDb.toFixed(1)} dB
-            </span>
-          </div>
-          <div
-            style={{
-              height: 6,
-              borderRadius: 3,
-              background: "var(--bg-well)",
-              overflow: "hidden",
-              border: "1px solid var(--border-subtle)",
-            }}
-          >
-            <div
-              style={{
-                height: "100%",
-                width: `${Math.min(100, Math.abs(grDb) * 5)}%`,
-                background: "linear-gradient(90deg, #f59e0b, #f43f5e)",
-                marginLeft: "auto",
-                transition: "width 0.06s linear",
-              }}
-            />
-          </div>
-        </div>
-
-        <div className="param-row">
-          <div className="param-label">
-            <span>Threshold</span>
-            <span>{channel.compressor.threshold_db.toFixed(1)} dB</span>
-          </div>
-          <input
-            type="range"
-            min={-48}
-            max={0}
-            step={0.5}
-            value={channel.compressor.threshold_db}
-            onChange={(e) =>
-              onCompressorChange({
-                ...channel.compressor,
-                threshold_db: parseFloat(e.target.value),
-              })
-            }
-          />
-        </div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-          <div className="param-row">
-            <div className="param-label">
-              <span>Ratio</span>
-              <span>{channel.compressor.ratio.toFixed(1)}:1</span>
-            </div>
-            <input
-              type="range"
-              min={1}
-              max={12}
-              step={0.5}
-              value={channel.compressor.ratio}
-              onChange={(e) =>
-                onCompressorChange({
-                  ...channel.compressor,
-                  ratio: parseFloat(e.target.value),
-                })
-              }
-            />
-          </div>
-          <div className="param-row">
-            <div className="param-label">
-              <span>Makeup</span>
-              <span>+{channel.compressor.makeup_db.toFixed(1)} dB</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={18}
-              step={0.5}
-              value={channel.compressor.makeup_db}
-              onChange={(e) =>
-                onCompressorChange({
-                  ...channel.compressor,
-                  makeup_db: parseFloat(e.target.value),
-                })
-              }
-            />
-          </div>
-        </div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-          <div className="param-row">
-            <div className="param-label">
-              <span>Attack</span>
-              <span>{channel.compressor.attack_ms.toFixed(0)} ms</span>
-            </div>
-            <input
-              type="range"
-              min={1}
-              max={60}
-              step={1}
-              value={channel.compressor.attack_ms}
-              onChange={(e) =>
-                onCompressorChange({
-                  ...channel.compressor,
-                  attack_ms: parseFloat(e.target.value),
-                })
-              }
-            />
-          </div>
-          <div className="param-row">
-            <div className="param-label">
-              <span>Release</span>
-              <span>{channel.compressor.release_ms.toFixed(0)} ms</span>
-            </div>
-            <input
-              type="range"
-              min={20}
-              max={500}
-              step={10}
-              value={channel.compressor.release_ms}
-              onChange={(e) =>
-                onCompressorChange({
-                  ...channel.compressor,
-                  release_ms: parseFloat(e.target.value),
-                })
-              }
-            />
-          </div>
-        </div>
-
-        <div
-          className="dsp-module-header"
-          style={{
-            marginTop: 3,
-            paddingTop: 6,
-            borderTop: "1px solid rgba(148,163,184,0.14)",
-          }}
-        >
-          <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-            <Shield size={11} /> Brickwall Limiter
-          </span>
-          <button
-            className={`btn small ${channel.limiter.enabled ? "active" : ""}`}
-            onClick={() =>
-              onLimiterChange({
-                ...channel.limiter,
-                enabled: !channel.limiter.enabled,
-              })
-            }
-          >
-            <Power size={10} /> {channel.limiter.enabled ? "ON" : "OFF"}
-          </button>
-        </div>
-
-        <div className="param-row">
-          <div className="param-label">
-            <span>Output Ceiling</span>
-            <span>{channel.limiter.ceiling_db.toFixed(1)} dBFS</span>
-          </div>
-          <input
-            type="range"
-            min={-12}
-            max={0}
-            step={0.1}
-            value={channel.limiter.ceiling_db}
-            onChange={(e) =>
-              onLimiterChange({
-                ...channel.limiter,
-                ceiling_db: parseFloat(e.target.value),
-              })
-            }
-          />
-        </div>
-
-        {/* Extra Real-Time DSP Enhancer: Mic De-Esser OR Playback Bass Boost + Stereo Width */}
-        <div
-          className="dsp-module-header"
-          style={{
-            marginTop: 3,
-            paddingTop: 6,
-            borderTop: "1px solid var(--border-subtle)",
-          }}
-        >
-          <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-            <Sparkles size={11} color={accentColor} />
-            {channel.id === "mic" ? "De-Esser (6.5 kHz)" : "Tone & Space DSP"}
-          </span>
-          {channel.id === "mic" && (
-            <button
-              className={`btn small ${enhancer.deesser_enabled ? "active" : ""}`}
-              onClick={() =>
-                onEnhancerChange({
-                  ...enhancer,
-                  deesser_enabled: !enhancer.deesser_enabled,
-                })
-              }
-            >
-              <Power size={10} /> {enhancer.deesser_enabled ? "ON" : "OFF"}
-            </button>
-          )}
-        </div>
-
-        {channel.id === "mic" ? (
-          <div className="param-row">
-            <div className="param-label">
-              <span>Sibilance Cut</span>
-              <span>{Math.round(enhancer.deesser_amount * 100)}%</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={enhancer.deesser_amount}
-              onChange={(e) =>
-                onEnhancerChange({
-                  ...enhancer,
-                  deesser_amount: parseFloat(e.target.value),
-                })
-              }
-              onDoubleClick={() =>
-                onEnhancerChange({ ...enhancer, deesser_amount: 0.45 })
-              }
-              title="Tames harsh S/T vocal sibilance · Double-click to reset (45%)"
-            />
-          </div>
-        ) : (
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            <div className="param-row">
-              <div className="param-label">
-                <span>Bass Boost</span>
-                <span>+{enhancer.bass_boost_db.toFixed(1)} dB</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={12}
-                step={0.5}
-                value={enhancer.bass_boost_db}
-                onChange={(e) =>
-                  onEnhancerChange({
-                    ...enhancer,
-                    bass_boost_db: parseFloat(e.target.value),
-                  })
-                }
-                onDoubleClick={() =>
-                  onEnhancerChange({ ...enhancer, bass_boost_db: 0 })
-                }
-                title="85 Hz sub-bass shelf enhancer · Double-click to reset (0 dB)"
-              />
-            </div>
-            <div className="param-row">
-              <div className="param-label">
-                <span>Stereo Width</span>
-                <span>{Math.round(enhancer.stereo_width * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={2}
-                step={0.05}
-                value={enhancer.stereo_width}
-                onChange={(e) =>
-                  onEnhancerChange({
-                    ...enhancer,
-                    stereo_width: parseFloat(e.target.value),
-                  })
-                }
-                onDoubleClick={() =>
-                  onEnhancerChange({ ...enhancer, stereo_width: 1.0 })
-                }
-                title="Mid/Side spatial width (0% Mono · 100% Natural · 200% Wide)"
-              />
-            </div>
-          </div>
-        )}
-        {/* Per-Channel Headphone Spatial Audio (Playback channels only; OFF by default) */}
-        {channel.id !== "mic" && (
+        {rightTab === "dynamics" ? (
           <>
+            <div className="dsp-module-header">
+              <span>Compressor</span>
+              <button
+                className={`btn small ${channel.compressor.enabled ? "active" : ""}`}
+                onClick={() =>
+                  onCompressorChange({
+                    ...channel.compressor,
+                    enabled: !channel.compressor.enabled,
+                  })
+                }
+              >
+                <Power size={10} /> {channel.compressor.enabled ? "ON" : "OFF"}
+              </button>
+            </div>
+
+            <div className={`dsp-controls-group ${channel.compressor.enabled ? "" : "bypassed"}`}>
+              {/* Live Gain Reduction Meter Bar */}
+              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                <div className="param-label">
+                  <span>Gain Reduction</span>
+                  <span style={{ color: grDb < -0.2 ? "#fbbf24" : "#64748b" }}>
+                    {grDb.toFixed(1)} dB
+                  </span>
+                </div>
+                <div
+                  style={{
+                    height: 6,
+                    borderRadius: 3,
+                    background: "var(--bg-well)",
+                    overflow: "hidden",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  <div
+                    style={{
+                      height: "100%",
+                      width: `${Math.min(100, Math.abs(grDb) * 5)}%`,
+                      background: "linear-gradient(90deg, #f59e0b, #f43f5e)",
+                      marginLeft: "auto",
+                      transition: "width 0.06s linear",
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="param-row">
+                <div className="param-label">
+                  <span>Threshold</span>
+                  <span>{channel.compressor.threshold_db.toFixed(1)} dB</span>
+                </div>
+                <input
+                  type="range"
+                  min={-48}
+                  max={0}
+                  step={0.5}
+                  value={channel.compressor.threshold_db}
+                  onChange={(e) =>
+                    onCompressorChange({
+                      ...channel.compressor,
+                      threshold_db: parseFloat(e.target.value),
+                    })
+                  }
+                />
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div className="param-row">
+                  <div className="param-label">
+                    <span>Ratio</span>
+                    <span>{channel.compressor.ratio.toFixed(1)}:1</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={12}
+                    step={0.5}
+                    value={channel.compressor.ratio}
+                    onChange={(e) =>
+                      onCompressorChange({
+                        ...channel.compressor,
+                        ratio: parseFloat(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+                <div className="param-row">
+                  <div className="param-label">
+                    <span>Makeup</span>
+                    <span>+{channel.compressor.makeup_db.toFixed(1)} dB</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={18}
+                    step={0.5}
+                    value={channel.compressor.makeup_db}
+                    onChange={(e) =>
+                      onCompressorChange({
+                        ...channel.compressor,
+                        makeup_db: parseFloat(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div className="param-row">
+                  <div className="param-label">
+                    <span>Attack</span>
+                    <span>{channel.compressor.attack_ms.toFixed(0)} ms</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={60}
+                    step={1}
+                    value={channel.compressor.attack_ms}
+                    onChange={(e) =>
+                      onCompressorChange({
+                        ...channel.compressor,
+                        attack_ms: parseFloat(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+                <div className="param-row">
+                  <div className="param-label">
+                    <span>Release</span>
+                    <span>{channel.compressor.release_ms.toFixed(0)} ms</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={20}
+                    max={500}
+                    step={10}
+                    value={channel.compressor.release_ms}
+                    onChange={(e) =>
+                      onCompressorChange({
+                        ...channel.compressor,
+                        release_ms: parseFloat(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+
             <div
               className="dsp-module-header"
               style={{
@@ -1317,181 +1233,337 @@ export const DspPanel: React.FC<DspPanelProps> = ({
               }}
             >
               <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                <Compass size={11} color={spatial.enabled ? accentColor : "var(--text-muted)"} />
-                Spatial Audio
+                <Shield size={11} /> Brickwall Limiter
               </span>
               <button
-                className={`btn small ${spatial.enabled ? "active" : ""}`}
+                className={`btn small ${channel.limiter.enabled ? "active" : ""}`}
                 onClick={() =>
-                  onSpatialChange({ ...spatial, enabled: !spatial.enabled })
+                  onLimiterChange({
+                    ...channel.limiter,
+                    enabled: !channel.limiter.enabled,
+                  })
                 }
-                title="Per-channel Headphone Virtual Stage & Binaural Crossfeed (bit-exact bypass when OFF)"
               >
-                <Power size={10} /> {spatial.enabled ? "ON" : "OFF"}
+                <Power size={10} /> {channel.limiter.enabled ? "ON" : "OFF"}
               </button>
             </div>
 
-            <div className="spatial-mode-row">
-              {(
-                [
-                  { id: "fps_wide_stage", label: "FPS Wide" },
-                  { id: "studio_crossfeed", label: "Crossfeed" },
-                  { id: "cinema", label: "Cinema" },
-                ] as { id: SpatialMode; label: string }[]
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`spatial-mode-pill ${spatial.mode === m.id ? "active" : ""}`}
-                  onClick={() => onSpatialChange({ ...spatial, mode: m.id })}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <div className={`dsp-controls-group ${channel.limiter.enabled ? "" : "bypassed"}`}>
               <div className="param-row">
                 <div className="param-label">
-                  <span>Immersion</span>
-                  <span>{Math.round(spatial.immersion * 100)}%</span>
+                  <span>Output Ceiling</span>
+                  <span>{channel.limiter.ceiling_db.toFixed(1)} dBFS</span>
                 </div>
                 <input
                   type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={spatial.immersion}
+                  min={-12}
+                  max={0}
+                  step={0.1}
+                  value={channel.limiter.ceiling_db}
                   onChange={(e) =>
-                    onSpatialChange({
-                      ...spatial,
-                      immersion: parseFloat(e.target.value),
+                    onLimiterChange({
+                      ...channel.limiter,
+                      ceiling_db: parseFloat(e.target.value),
                     })
                   }
-                  onDoubleClick={() =>
-                    onSpatialChange({ ...spatial, immersion: 0.55 })
-                  }
-                  title="Spatial stage width / crossfeed amount · Double-click to reset (55%)"
-                />
-              </div>
-              <div className="param-row">
-                <div className="param-label">
-                  <span>Distance</span>
-                  <span>{Math.round(spatial.distance * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={spatial.distance}
-                  onChange={(e) =>
-                    onSpatialChange({
-                      ...spatial,
-                      distance: parseFloat(e.target.value),
-                    })
-                  }
-                  onDoubleClick={() =>
-                    onSpatialChange({ ...spatial, distance: 0.35 })
-                  }
-                  title="Virtual speaker distance & early room reflections · Double-click to reset (35%)"
                 />
               </div>
             </div>
           </>
-        )}
-        {/* Per-Channel Auto-Leveler (RMS AGC with Noise-Floor Freeze) */}
-        <div
-          className="dsp-module-header"
-          style={{
-            marginTop: 3,
-            paddingTop: 6,
-            borderTop: "1px solid var(--border-subtle)",
-          }}
-        >
-          <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-            <Gauge size={11} color={leveler.enabled ? "#34d399" : accentColor} />
-            Auto-Leveler (AGC)
-          </span>
-          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            {leveler.enabled && (
-              <span
-                style={{
-                  fontFamily: "Consolas, monospace",
-                  fontSize: 10,
-                  color:
-                    levelerGainDb > 0.3
-                      ? "#34d399"
-                      : levelerGainDb < -0.3
-                        ? "#fbbf24"
-                        : "var(--text-muted)",
-                }}
-                title="Live Auto-Leveler gain adjustment"
-              >
-                {levelerGainDb > 0 ? "+" : ""}
-                {levelerGainDb.toFixed(1)} dB
+        ) : (
+          <>
+            {/* Extra Real-Time DSP Enhancer: Mic De-Esser OR Playback Bass Boost + Stereo Width */}
+            <div className="dsp-module-header">
+              <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <Sparkles size={11} color={accentColor} />
+                {channel.id === "mic" ? "De-Esser (6.5 kHz)" : "Tone & Space DSP"}
               </span>
-            )}
-            <button
-              className={`btn small ${leveler.enabled ? "active" : ""}`}
-              onClick={() =>
-                onLevelerChange({ ...leveler, enabled: !leveler.enabled })
-              }
-              title="Smoothly balances loud & quiet voices/videos while freezing on silence so room noise is never boosted"
-            >
-              <Power size={10} /> {leveler.enabled ? "ON" : "OFF"}
-            </button>
-          </div>
-        </div>
+              {channel.id === "mic" && (
+                <button
+                  className={`btn small ${enhancer.deesser_enabled ? "active" : ""}`}
+                  onClick={() =>
+                    onEnhancerChange({
+                      ...enhancer,
+                      deesser_enabled: !enhancer.deesser_enabled,
+                    })
+                  }
+                >
+                  <Power size={10} /> {enhancer.deesser_enabled ? "ON" : "OFF"}
+                </button>
+              )}
+            </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-          <div className="param-row">
-            <div className="param-label">
-              <span>Target</span>
-              <span>{leveler.target_db.toFixed(0)} dBFS</span>
+            {channel.id === "mic" ? (
+              <div className={`dsp-controls-group ${enhancer.deesser_enabled ? "" : "bypassed"}`}>
+                <div className="param-row">
+                  <div className="param-label">
+                    <span>Sibilance Cut</span>
+                    <span>{Math.round(enhancer.deesser_amount * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={enhancer.deesser_amount}
+                    onChange={(e) =>
+                      onEnhancerChange({
+                        ...enhancer,
+                        deesser_amount: parseFloat(e.target.value),
+                      })
+                    }
+                    onDoubleClick={() =>
+                      onEnhancerChange({ ...enhancer, deesser_amount: 0.45 })
+                    }
+                    title="Tames harsh S/T vocal sibilance · Double-click to reset (45%)"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div className="param-row">
+                  <div className="param-label">
+                    <span>Bass Boost</span>
+                    <span>+{enhancer.bass_boost_db.toFixed(1)} dB</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={12}
+                    step={0.5}
+                    value={enhancer.bass_boost_db}
+                    onChange={(e) =>
+                      onEnhancerChange({
+                        ...enhancer,
+                        bass_boost_db: parseFloat(e.target.value),
+                      })
+                    }
+                    onDoubleClick={() =>
+                      onEnhancerChange({ ...enhancer, bass_boost_db: 0 })
+                    }
+                    title="85 Hz sub-bass shelf enhancer · Double-click to reset (0 dB)"
+                  />
+                </div>
+                <div className="param-row">
+                  <div className="param-label">
+                    <span>Stereo Width</span>
+                    <span>{Math.round(enhancer.stereo_width * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    value={enhancer.stereo_width}
+                    onChange={(e) =>
+                      onEnhancerChange({
+                        ...enhancer,
+                        stereo_width: parseFloat(e.target.value),
+                      })
+                    }
+                    onDoubleClick={() =>
+                      onEnhancerChange({ ...enhancer, stereo_width: 1.0 })
+                    }
+                    title="Mid/Side spatial width (0% Mono · 100% Natural · 200% Wide)"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Per-Channel Headphone Spatial Audio (Playback channels only; OFF by default) */}
+            {channel.id !== "mic" && (
+              <>
+                <div
+                  className="dsp-module-header"
+                  style={{
+                    marginTop: 3,
+                    paddingTop: 6,
+                    borderTop: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <Compass size={11} color={spatial.enabled ? accentColor : "var(--text-muted)"} />
+                    Spatial Audio
+                  </span>
+                  <button
+                    className={`btn small ${spatial.enabled ? "active" : ""}`}
+                    onClick={() =>
+                      onSpatialChange({ ...spatial, enabled: !spatial.enabled })
+                    }
+                    title="Per-channel Headphone Virtual Stage & Binaural Crossfeed (bit-exact bypass when OFF)"
+                  >
+                    <Power size={10} /> {spatial.enabled ? "ON" : "OFF"}
+                  </button>
+                </div>
+
+                <div className={`dsp-controls-group ${spatial.enabled ? "" : "bypassed"}`}>
+                  <div className="spatial-mode-row">
+                    {(
+                      [
+                        { id: "fps_wide_stage", label: "FPS Wide" },
+                        { id: "studio_crossfeed", label: "Crossfeed" },
+                        { id: "cinema", label: "Cinema" },
+                      ] as { id: SpatialMode; label: string }[]
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className={`spatial-mode-pill ${spatial.mode === m.id ? "active" : ""}`}
+                        onClick={() => onSpatialChange({ ...spatial, mode: m.id })}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                    <div className="param-row">
+                      <div className="param-label">
+                        <span>Immersion</span>
+                        <span>{Math.round(spatial.immersion * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={spatial.immersion}
+                        onChange={(e) =>
+                          onSpatialChange({
+                            ...spatial,
+                            immersion: parseFloat(e.target.value),
+                          })
+                        }
+                        onDoubleClick={() =>
+                          onSpatialChange({ ...spatial, immersion: 0.55 })
+                        }
+                        title="Spatial stage width / crossfeed amount · Double-click to reset (55%)"
+                      />
+                    </div>
+                    <div className="param-row">
+                      <div className="param-label">
+                        <span>Distance</span>
+                        <span>{Math.round(spatial.distance * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={spatial.distance}
+                        onChange={(e) =>
+                          onSpatialChange({
+                            ...spatial,
+                            distance: parseFloat(e.target.value),
+                          })
+                        }
+                        onDoubleClick={() =>
+                          onSpatialChange({ ...spatial, distance: 0.35 })
+                        }
+                        title="Virtual speaker distance & early room reflections · Double-click to reset (35%)"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* Per-Channel Auto-Leveler (RMS AGC with Noise-Floor Freeze) */}
+            <div
+              className="dsp-module-header"
+              style={{
+                marginTop: 3,
+                paddingTop: 6,
+                borderTop: "1px solid var(--border-subtle)",
+              }}
+            >
+              <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <Gauge size={11} color={leveler.enabled ? "#34d399" : accentColor} />
+                Auto-Leveler (AGC)
+              </span>
+              <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                {leveler.enabled && (
+                  <span
+                    style={{
+                      fontFamily: "Consolas, monospace",
+                      fontSize: 10,
+                      color:
+                        levelerGainDb > 0.3
+                          ? "#34d399"
+                          : levelerGainDb < -0.3
+                            ? "#fbbf24"
+                            : "var(--text-muted)",
+                    }}
+                    title="Live Auto-Leveler gain adjustment"
+                  >
+                    {levelerGainDb > 0 ? "+" : ""}
+                    {levelerGainDb.toFixed(1)} dB
+                  </span>
+                )}
+                <button
+                  className={`btn small ${leveler.enabled ? "active" : ""}`}
+                  onClick={() =>
+                    onLevelerChange({ ...leveler, enabled: !leveler.enabled })
+                  }
+                  title="Smoothly balances loud & quiet voices/videos while freezing on silence so room noise is never boosted"
+                >
+                  <Power size={10} /> {leveler.enabled ? "ON" : "OFF"}
+                </button>
+              </div>
             </div>
-            <input
-              type="range"
-              min={-30}
-              max={-8}
-              step={1}
-              value={leveler.target_db}
-              onChange={(e) =>
-                onLevelerChange({
-                  ...leveler,
-                  target_db: parseFloat(e.target.value),
-                })
-              }
-              onDoubleClick={() =>
-                onLevelerChange({ ...leveler, target_db: -18 })
-              }
-              title="Target RMS loudness (-18 dBFS recommended for Chat & Media · double-click to reset)"
-            />
-          </div>
-          <div className="param-row">
-            <div className="param-label">
-              <span>Max Boost</span>
-              <span>+{leveler.max_boost_db.toFixed(0)} dB</span>
+
+            <div className={`dsp-controls-group ${leveler.enabled ? "" : "bypassed"}`}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div className="param-row">
+                  <div className="param-label">
+                    <span>Target</span>
+                    <span>{leveler.target_db.toFixed(0)} dBFS</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-30}
+                    max={-8}
+                    step={1}
+                    value={leveler.target_db}
+                    onChange={(e) =>
+                      onLevelerChange({
+                        ...leveler,
+                        target_db: parseFloat(e.target.value),
+                      })
+                    }
+                    onDoubleClick={() =>
+                      onLevelerChange({ ...leveler, target_db: -18 })
+                    }
+                    title="Target RMS loudness (-18 dBFS recommended for Chat & Media · double-click to reset)"
+                  />
+                </div>
+                <div className="param-row">
+                  <div className="param-label">
+                    <span>Max Boost</span>
+                    <span>+{leveler.max_boost_db.toFixed(0)} dB</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={18}
+                    step={1}
+                    value={leveler.max_boost_db}
+                    onChange={(e) =>
+                      onLevelerChange({
+                        ...leveler,
+                        max_boost_db: parseFloat(e.target.value),
+                      })
+                    }
+                    onDoubleClick={() =>
+                      onLevelerChange({ ...leveler, max_boost_db: 12 })
+                    }
+                    title="Maximum upward boost applied to quiet voices/tracks · double-click to reset (+12 dB)"
+                  />
+                </div>
+              </div>
             </div>
-            <input
-              type="range"
-              min={0}
-              max={18}
-              step={1}
-              value={leveler.max_boost_db}
-              onChange={(e) =>
-                onLevelerChange({
-                  ...leveler,
-                  max_boost_db: parseFloat(e.target.value),
-                })
-              }
-              onDoubleClick={() =>
-                onLevelerChange({ ...leveler, max_boost_db: 12 })
-              }
-              title="Maximum upward boost applied to quiet voices/tracks · double-click to reset (+12 dB)"
-            />
-          </div>
-        </div>
+          </>
+        )}
       </div>
     </div>
   );

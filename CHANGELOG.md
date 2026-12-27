@@ -4,6 +4,14 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Console UI & Ergonomics Polish (7 Refinements) (`DspPanel.tsx`, `ChannelStrip.tsx`, `App.tsx`, `index.css`):**
+  - **Upward Unclipped EQ Presets Popover:** Switched `.eq-preset-popover` to open upward above the EQ toolbar (`overflow: visible` on `.dsp-rack`) so all 12 EQ presets remain unobstructed.
+  - **Scroll-Free 2-Tab DSP Cards:** Split the right DSP card into **Dynamics** (`Compressor`, `Limiter`) vs **Space & AGC** (`Tone & Space` / `De-Esser`, `Spatial Audio`, `Auto-Leveler`), and split the Mic left card into **Gate & AI** (`Input Gain`, `AI RNNoise`, `Noise Gate`) vs **Mic Tools** (`5s Loopback`, `Mic Check`, `Sidetone Level`), each with live status indicator dots.
+  - **Bypassed Module Dimming:** Gently dims sliders (`opacity: 0.42`, lifts on hover) whenever a DSP module (`RNNoise`, `Gate`, `Compressor`, `Limiter`, `De-Esser`, `Spatial Audio`, `Auto-Leveler`) is turned OFF so active vs bypassed processing is unmistakable at a glance.
+  - **1-Click Channel Strip DSP Bypass Chips:** Turned the `RNNOISE`, `GATE`, `EQ`, `DE-ESS`, `SPATIAL`, `AGC`, `COMP`, and `LIM` chips on every channel strip into clickable quick-bypass buttons.
+  - **Theme-Matched Scrollbars & Custom Range Sliders:** Upgraded scrollbars to sleek 6px theme-tinted tracks/thumbs and styled DSP/Settings/Pan/Sidetone range inputs with recessed tracks and glowing theme-accent thumbs.
+
 ## [1.5.6] - 2026-12-26
 
 ### Changed

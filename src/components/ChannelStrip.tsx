@@ -27,6 +27,16 @@ import {
 import { MeterCanvas } from "./MeterCanvas";
 import { AppDropZone, DropTargetId } from "./AppDropZone";
 
+export type DspToggleModule =
+  | "denoise"
+  | "gate"
+  | "eq"
+  | "deesser"
+  | "spatial"
+  | "leveler"
+  | "compressor"
+  | "limiter";
+
 interface ChannelStripProps {
   channel: ChannelState;
   channelIndex: number;
@@ -53,6 +63,7 @@ interface ChannelStripProps {
   onMicHardwareMuteToggle?: (muted: boolean) => void;
   onMicSidetoneGainChange?: (gain: number) => void;
   onMicTestAction?: (action: MicTestAction) => void;
+  onToggleDspModule?: (module: DspToggleModule) => void;
   onSoloToggle: (solo: boolean) => void;
   onPanChange: (pan: number) => void;
   onTestSignalChange: (signal: TestSignalType) => void;
@@ -89,6 +100,7 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
   onMicHardwareMuteToggle,
   onMicSidetoneGainChange,
   onMicTestAction,
+  onToggleDspModule,
   onSoloToggle,
   onPanChange,
   onTestSignalChange,
@@ -231,36 +243,84 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
         )}
       </div>
 
-      {/* Active DSP chain micro-indicators */}
-      <div className="dsp-indicators">
+      {/* Clickable DSP chain micro-indicators (1-click bypass toggles) */}
+      <div className="dsp-indicators" onClick={(e) => e.stopPropagation()}>
         {isMic && (
-          <span className={`dsp-chip ${channel.denoise.enabled ? "on" : ""}`}>
+          <button
+            type="button"
+            className={`dsp-chip clickable ${channel.denoise.enabled ? "on" : ""}`}
+            onClick={() => onToggleDspModule?.("denoise")}
+            title={`Click to ${channel.denoise.enabled ? "disable" : "enable"} AI RNNoise on ${meta.label}`}
+          >
             RNNOISE
-          </span>
+          </button>
         )}
-        <span className={`dsp-chip ${channel.gate.enabled ? "on" : ""}`}>GATE</span>
-        <span className={`dsp-chip ${channel.eq_enabled ? "on" : ""}`}>EQ</span>
-        {isMic && channel.enhancer?.deesser_enabled && (
-          <span className="dsp-chip on">DE-ESS</span>
+        <button
+          type="button"
+          className={`dsp-chip clickable ${channel.gate.enabled ? "on" : ""}`}
+          onClick={() => onToggleDspModule?.("gate")}
+          title={`Click to ${channel.gate.enabled ? "disable" : "enable"} Noise Gate on ${meta.label}`}
+        >
+          GATE
+        </button>
+        <button
+          type="button"
+          className={`dsp-chip clickable ${channel.eq_enabled ? "on" : ""}`}
+          onClick={() => onToggleDspModule?.("eq")}
+          title={`Click to ${channel.eq_enabled ? "bypass" : "enable"} 10-Band EQ on ${meta.label}`}
+        >
+          EQ
+        </button>
+        {isMic && (
+          <button
+            type="button"
+            className={`dsp-chip clickable ${channel.enhancer?.deesser_enabled ? "on" : ""}`}
+            onClick={() => onToggleDspModule?.("deesser")}
+            title={`Click to ${channel.enhancer?.deesser_enabled ? "disable" : "enable"} De-Esser on ${meta.label}`}
+          >
+            DE-ESS
+          </button>
         )}
         {!isMic && (channel.enhancer?.bass_boost_db ?? 0) > 0.1 && (
-          <span className="dsp-chip on">BASS</span>
+          <span className="dsp-chip on" title="Bass Boost active">BASS</span>
         )}
         {!isMic && Math.abs((channel.enhancer?.stereo_width ?? 1) - 1) > 0.05 && (
-          <span className="dsp-chip on">WIDE</span>
+          <span className="dsp-chip on" title="Stereo Width active">WIDE</span>
         )}
-        {!isMic && channel.spatial?.enabled && (
-          <span className="dsp-chip on">SPATIAL</span>
+        {!isMic && (
+          <button
+            type="button"
+            className={`dsp-chip clickable ${channel.spatial?.enabled ? "on" : ""}`}
+            onClick={() => onToggleDspModule?.("spatial")}
+            title={`Click to ${channel.spatial?.enabled ? "disable" : "enable"} Headphone Spatial Audio on ${meta.label}`}
+          >
+            SPATIAL
+          </button>
         )}
-        {channel.leveler?.enabled && (
-          <span className="dsp-chip on">AGC</span>
-        )}
-        <span className={`dsp-chip ${channel.compressor.enabled ? "on" : ""}`}>
+        <button
+          type="button"
+          className={`dsp-chip clickable ${channel.leveler?.enabled ? "on" : ""}`}
+          onClick={() => onToggleDspModule?.("leveler")}
+          title={`Click to ${channel.leveler?.enabled ? "disable" : "enable"} Auto-Leveler (AGC) on ${meta.label}`}
+        >
+          AGC
+        </button>
+        <button
+          type="button"
+          className={`dsp-chip clickable ${channel.compressor.enabled ? "on" : ""}`}
+          onClick={() => onToggleDspModule?.("compressor")}
+          title={`Click to ${channel.compressor.enabled ? "disable" : "enable"} Compressor on ${meta.label}`}
+        >
           COMP
-        </span>
-        <span className={`dsp-chip ${channel.limiter.enabled ? "on" : ""}`}>
+        </button>
+        <button
+          type="button"
+          className={`dsp-chip clickable ${channel.limiter.enabled ? "on" : ""}`}
+          onClick={() => onToggleDspModule?.("limiter")}
+          title={`Click to ${channel.limiter.enabled ? "disable" : "enable"} Brickwall Limiter on ${meta.label}`}
+        >
           LIM
-        </span>
+        </button>
       </div>
 
       {/* Faders + 60 FPS Canvas VU Meter (Horizontal on compact windows, Vertical on tall windows) */}
