@@ -75,7 +75,9 @@ struct MixerRuntime {
     stream_meta: StreamMeta,
     routes: HashMap<String, ChannelId>,
     applied_pid_devices: HashMap<u32, Option<String>>,
-    pid_heal_times: HashMap<u32, Instant>,
+    /// Per-PID self-heal state `(last_heal_time, attempts)` to heal real drift once without
+    /// ever looping on immovable WASAPI loopback capture sessions (e.g. Discord Clips / AEC).
+    pid_heal_times: HashMap<u32, (Instant, u8)>,
     tray_dev_names: Vec<String>,
     tray_preset_names: Vec<String>,
     selected_channel: ChannelId,
@@ -331,14 +333,18 @@ fn endpoint_name_matches_target(actual_friendly: &str, target_display: &str) -> 
 /// Route Windows audio sessions (per-PID) to their assigned channel's chosen playback device.
 /// Verifies live `active_endpoints` on every poll so if Windows PnP / driver re-attach ever drops
 /// a running app onto the wrong virtual speaker (e.g. Firefox landing on Aux instead of Media),
-/// AudioMix automatically self-heals it back onto its assigned channel!
+/// AudioMix self-heals it back onto its assigned channel — while strictly capping retries so
+/// WASAPI loopback capture sessions (like Discord Clips / Echo Cancellation on Game) never
+/// trigger repeated device-change resets that kill microphone capture.
 fn sync_windows_app_endpoints(
     sessions: &[AppAudioSession],
     channel_outputs: &[Option<String>; NUM_CHANNELS],
     cache: &mut HashMap<u32, Option<String>>,
-    heal_times: &mut HashMap<u32, Instant>,
+    heal_state: &mut HashMap<u32, (Instant, u8)>,
     force_all_assigned: bool,
 ) {
+    const MAX_DRIFT_HEALS_PER_PID: u8 = 1;
+
     // Prune closed PIDs so Windows PID recycling never hits a stale route cache entry
     let live_pids: std::collections::HashSet<u32> = sessions
         .iter()
@@ -347,7 +353,11 @@ fn sync_windows_app_endpoints(
         .filter(|&pid| pid != 0)
         .collect();
     cache.retain(|pid, _| live_pids.contains(pid));
-    heal_times.retain(|pid, _| live_pids.contains(pid));
+    heal_state.retain(|pid, _| live_pids.contains(pid));
+
+    if force_all_assigned {
+        heal_state.clear();
+    }
 
     let now = Instant::now();
     for s in sessions {
@@ -358,34 +368,46 @@ fn sync_windows_app_endpoints(
             continue;
         };
         let target_dev = &channel_outputs[ch.index()];
-        // Detect real-world drift: active playback session is currently playing on an endpoint
-        // that does NOT match its assigned channel's target endpoint.
-        let drifted = target_dev
+
+        // Only consider a session drifted when NONE of its active endpoints match its target.
+        // Apps like Discord or OBS can legitimately hold a secondary WASAPI loopback session
+        // on another virtual speaker (e.g. Game) while playing voice on Chat.
+        let on_target = target_dev
             .as_deref()
             .map(|tgt| {
-                !s.active_endpoints.is_empty()
-                    && s.active_endpoints
-                        .iter()
-                        .any(|ep| !endpoint_name_matches_target(ep, tgt))
+                s.active_endpoints
+                    .iter()
+                    .any(|ep| endpoint_name_matches_target(ep, tgt))
             })
             .unwrap_or(false);
+        let drifted = target_dev.is_some() && !s.active_endpoints.is_empty() && !on_target;
 
         for &pid in &s.all_pids {
             if pid == 0 {
                 continue;
             }
             let cache_miss = cache.get(&pid).map(|prev| prev != target_dev).unwrap_or(true);
+            if cache_miss {
+                heal_state.remove(&pid);
+            }
             let heal_due = drifted
-                && heal_times
-                    .get(&pid)
-                    .map(|t| now.duration_since(*t) >= Duration::from_secs(3))
-                    .unwrap_or(true);
+                && match heal_state.get(&pid) {
+                    None => true,
+                    Some(&(last_t, attempts)) => {
+                        attempts < MAX_DRIFT_HEALS_PER_PID
+                            && now.duration_since(last_t) >= Duration::from_secs(3)
+                    }
+                };
             let needs_update = force_all_assigned || cache_miss || heal_due;
             if needs_update {
                 if set_process_render_device(pid, target_dev.as_deref()).is_ok() {
                     cache.insert(pid, target_dev.clone());
-                    if drifted {
-                        heal_times.insert(pid, now);
+                    if drifted && !force_all_assigned && !cache_miss {
+                        let next_attempts = heal_state
+                            .get(&pid)
+                            .map(|&(_, n)| n.saturating_add(1))
+                            .unwrap_or(1);
+                        heal_state.insert(pid, (now, next_attempts));
                     }
                 }
             }

@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Discord Microphone Dropouts / 5-Second Audio Resets (`lib.rs`):** Fixed a self-healing routing loop in `sync_windows_app_endpoints` where Discord's WASAPI loopback capture session (used by Discord Clips / Echo Cancellation on `AudioMix - Game`) caused AudioMix to think `Discord (Voice)` had drifted off `AudioMix - Chat` and re-apply `SetPersistedDefaultAudioEndpoint` every 5 seconds—forcing Discord to repeatedly tear down and reopen both its microphone and playback streams. Drift detection now ignores apps already active on their target endpoint and caps background self-heal to 1 attempt per PID until routes or devices actually change.
+
 ## [1.5.13] - 2026-12-26
 
 ### Fixed
