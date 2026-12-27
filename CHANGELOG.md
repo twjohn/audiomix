@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Mic Check Signal Detection & Loopback Metering (`graph.rs`, `lib.rs`, `DspPanel.tsx`):** Fixed false **No Signal** results in Mic Check by peak-merging all 60 Hz RT meter frames drained per UI tick (eliminating dropped speech transients), feeding active 5s Mic Test loopback playback into the Mic meter/RTA/LUFS, decoupling Mic metering from headphone Sidetone (`MON`) gain, sampling Mic Check at 60 Hz (`requestAnimationFrame`) with live peak readout and `mic_lufs` fallback, auto-grading Mic level when a 5s **Test Mic Loopback** finishes recording, and auto-clearing any stale **No Signal** banner as soon as live voice is detected.
+
 ## [1.5.18] - 2026-12-27
 
 ### Changed

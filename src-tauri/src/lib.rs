@@ -3739,11 +3739,65 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
             };
             meter_sampler_mode.store(desired_sampler_mode, Ordering::Relaxed);
 
-            // 1. Drain latest DSP meter frame and lock-free RT analysis tap
+            // 1. Drain latest DSP meter frames, peak-merging any multiple 60 Hz frames in this tick
+            // so transient voice/audio peaks are never dropped before reaching meters or Mic Check.
             {
                 let mut rx = state.meter_rx.lock().unwrap();
+                let mut drained = false;
+                let mut acc = MeterFrame::default();
                 while let Some(frame) = rx.try_pop() {
-                    last_dsp_frame = frame;
+                    if !drained {
+                        acc = frame;
+                        drained = true;
+                    } else {
+                        for i in 0..NUM_CHANNELS {
+                            acc.channels[i].peak_l_db =
+                                acc.channels[i].peak_l_db.max(frame.channels[i].peak_l_db);
+                            acc.channels[i].peak_r_db =
+                                acc.channels[i].peak_r_db.max(frame.channels[i].peak_r_db);
+                            acc.channels[i].rms_l_db =
+                                acc.channels[i].rms_l_db.max(frame.channels[i].rms_l_db);
+                            acc.channels[i].rms_r_db =
+                                acc.channels[i].rms_r_db.max(frame.channels[i].rms_r_db);
+                            acc.channels[i].gain_reduction_db = acc.channels[i]
+                                .gain_reduction_db
+                                .min(frame.channels[i].gain_reduction_db);
+                            acc.channels[i].leveler_gain_db = frame.channels[i].leveler_gain_db;
+                            acc.channels[i].gate_open =
+                                acc.channels[i].gate_open || frame.channels[i].gate_open;
+                            acc.channels[i].clipping =
+                                acc.channels[i].clipping || frame.channels[i].clipping;
+                        }
+                        acc.personal_master.peak_l_db =
+                            acc.personal_master.peak_l_db.max(frame.personal_master.peak_l_db);
+                        acc.personal_master.peak_r_db =
+                            acc.personal_master.peak_r_db.max(frame.personal_master.peak_r_db);
+                        acc.personal_master.rms_l_db =
+                            acc.personal_master.rms_l_db.max(frame.personal_master.rms_l_db);
+                        acc.personal_master.rms_r_db =
+                            acc.personal_master.rms_r_db.max(frame.personal_master.rms_r_db);
+                        acc.personal_master.clipping =
+                            acc.personal_master.clipping || frame.personal_master.clipping;
+                        acc.stream_master.peak_l_db =
+                            acc.stream_master.peak_l_db.max(frame.stream_master.peak_l_db);
+                        acc.stream_master.peak_r_db =
+                            acc.stream_master.peak_r_db.max(frame.stream_master.peak_r_db);
+                        acc.stream_master.rms_l_db =
+                            acc.stream_master.rms_l_db.max(frame.stream_master.rms_l_db);
+                        acc.stream_master.rms_r_db =
+                            acc.stream_master.rms_r_db.max(frame.stream_master.rms_r_db);
+                        acc.stream_master.clipping =
+                            acc.stream_master.clipping || frame.stream_master.clipping;
+                        acc.mic_test_status = frame.mic_test_status;
+                        acc.mic_test_progress = frame.mic_test_progress;
+                        acc.callback_load_pct = frame.callback_load_pct;
+                        acc.xrun_count = frame.xrun_count;
+                        acc.sample_rate = frame.sample_rate;
+                        acc.buffer_frames = frame.buffer_frames;
+                    }
+                }
+                if drained {
+                    last_dsp_frame = acc;
                 }
             }
             let sr = last_dsp_frame.sample_rate.max(8_000) as f32;

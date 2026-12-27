@@ -134,16 +134,19 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   const presetWrapRef = useRef<HTMLDivElement | null>(null);
   const presetPortalRef = useRef<HTMLDivElement | null>(null);
   const [micCheckProgress, setMicCheckProgress] = useState<number | null>(null);
+  const [micCheckLivePeak, setMicCheckLivePeak] = useState<number>(-96);
   const [micCheckResult, setMicCheckResult] = useState<MicCheckResult | null>(null);
-  const micCheckTimerRef = useRef<number | null>(null);
+  const micCheckRafRef = useRef<number | null>(null);
+  const loopbackRecSamplesRef = useRef<{ peaks: number[]; clipped: boolean; lufs: number } | null>(null);
+  const prevMicTestStatusRef = useRef<MicTestStatus>("idle");
   const denoiseEnabledRef = useRef(channel.denoise.enabled);
   denoiseEnabledRef.current = channel.denoise.enabled;
 
   // Cancel any in-flight 5s Mic Check if the user switches away from the Mic channel
   useEffect(() => {
-    if (channel.id !== "mic" && micCheckTimerRef.current !== null) {
-      window.clearInterval(micCheckTimerRef.current);
-      micCheckTimerRef.current = null;
+    if (channel.id !== "mic" && micCheckRafRef.current !== null) {
+      window.cancelAnimationFrame(micCheckRafRef.current);
+      micCheckRafRef.current = null;
       setMicCheckProgress(null);
     }
   }, [channel.id]);
@@ -292,6 +295,62 @@ export const DspPanel: React.FC<DspPanelProps> = ({
     onEqBandChange(bandIdx, cfg);
   };
 
+  const evaluateMicCheck = (
+    peaks: number[],
+    clipped: boolean,
+    endLufs: number
+  ): MicCheckResult => {
+    const valid = peaks.filter((p) => Number.isFinite(p));
+    const sorted = [...valid].sort((a, b) => a - b);
+    const rawMax = sorted.length ? sorted[sorted.length - 1] : -96;
+    const lufsFallback = Number.isFinite(endLufs) && endLufs > -60 ? endLufs : -96;
+    const maxPeak = Math.max(rawMax, lufsFallback);
+    const floorPeak = sorted.length
+      ? sorted[Math.floor(sorted.length * 0.15)]
+      : -96;
+    const activeSpeech = sorted.filter((p) => p > -44);
+    const avgSpeech = activeSpeech.length
+      ? activeSpeech.reduce((a, b) => a + b, 0) / activeSpeech.length
+      : lufsFallback;
+
+    if (maxPeak <= -55) {
+      return {
+        status: "silent",
+        headline: "No Signal",
+        detail: "Check mic mute or input device and speak normally.",
+      };
+    } else if (clipped || maxPeak >= -2.5) {
+      const drop = Math.max(-12, Math.min(-3, Math.round((-10 - maxPeak) * 2) / 2));
+      return {
+        status: "hot",
+        headline: clipped ? "Clipping Detected" : "Too Hot",
+        detail: `Peak ${maxPeak.toFixed(1)} dBFS (${formatLufs(endLufs)}). Lower gain to avoid distortion.`,
+        gainFixDb: drop,
+      };
+    } else if (maxPeak < -20 || avgSpeech < -28) {
+      const boost = Math.max(3, Math.min(12, Math.round((-12 - maxPeak) * 2) / 2));
+      return {
+        status: "quiet",
+        headline: "Too Quiet",
+        detail: `Peak ${maxPeak.toFixed(1)} dBFS (${formatLufs(endLufs)}). Boost Input Gain by +${boost.toFixed(1)} dB.`,
+        gainFixDb: boost,
+      };
+    } else if (floorPeak > -40 && !denoiseEnabledRef.current) {
+      return {
+        status: "noisy",
+        headline: "Noisy Background",
+        detail: `Room floor ${floorPeak.toFixed(0)} dBFS · Speech peak ${maxPeak.toFixed(1)} dBFS.`,
+        suggestDenoise: true,
+      };
+    } else {
+      return {
+        status: "optimal",
+        headline: "Optimal Voice Level",
+        detail: `Peak ${maxPeak.toFixed(1)} dBFS · ${formatLufs(endLufs)} · Floor ${floorPeak.toFixed(0)} dBFS.`,
+      };
+    }
+  };
+
   // Calm 10 Hz poll for numeric GR, Gate LED, and Mic LUFS (paused when hidden in tray)
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -312,6 +371,43 @@ export const DspPanel: React.FC<DspPanelProps> = ({
         const nextProg = Math.round((f.mic_test_progress ?? 0) * 100);
         setMicTestStatus((prev) => (prev === nextSt ? prev : nextSt));
         setMicTestProgress((prev) => (prev === nextProg ? prev : nextProg));
+
+        const micM = f.channels[4];
+        const livePeak = micM
+          ? Math.max(micM.peak_l_db, micM.peak_r_db, micM.rms_l_db, micM.rms_r_db)
+          : -96;
+
+        // Auto-clear a stale "No Signal" banner the instant live speech is detected
+        if (livePeak > -45 || (Number.isFinite(f.mic_lufs) && f.mic_lufs > -45)) {
+          setMicCheckResult((prev) => (prev?.status === "silent" ? null : prev));
+        }
+
+        // Automatically capture & grade Mic levels during a 5s Test Mic Loopback recording
+        if (nextSt === "recording") {
+          if (!loopbackRecSamplesRef.current) {
+            loopbackRecSamplesRef.current = { peaks: [], clipped: false, lufs: -96 };
+          }
+          const rec = loopbackRecSamplesRef.current;
+          rec.peaks.push(livePeak);
+          if (micM?.clipping || livePeak >= -0.5) rec.clipped = true;
+          if (Number.isFinite(f.mic_lufs) && f.mic_lufs > rec.lufs) {
+            rec.lufs = f.mic_lufs;
+          }
+        } else if (
+          prevMicTestStatusRef.current === "recording" &&
+          nextSt === "playing" &&
+          loopbackRecSamplesRef.current
+        ) {
+          const rec = loopbackRecSamplesRef.current;
+          loopbackRecSamplesRef.current = null;
+          if (rec.peaks.length >= 5) {
+            const finalLufs = Number.isFinite(f.mic_lufs) && f.mic_lufs > rec.lufs ? f.mic_lufs : rec.lufs;
+            setMicCheckResult(evaluateMicCheck(rec.peaks, rec.clipped, finalLufs));
+          }
+        } else if (nextSt === "idle") {
+          loopbackRecSamplesRef.current = null;
+        }
+        prevMicTestStatusRef.current = nextSt;
       }
     }, 100);
     return () => window.clearInterval(id);
@@ -319,92 +415,62 @@ export const DspPanel: React.FC<DspPanelProps> = ({
 
   useEffect(() => {
     return () => {
-      if (micCheckTimerRef.current !== null) {
-        window.clearInterval(micCheckTimerRef.current);
+      if (micCheckRafRef.current !== null) {
+        window.cancelAnimationFrame(micCheckRafRef.current);
       }
     };
   }, []);
 
   const startMicCheck = () => {
-    if (micCheckTimerRef.current !== null) {
-      window.clearInterval(micCheckTimerRef.current);
-      micCheckTimerRef.current = null;
+    if (micCheckRafRef.current !== null) {
+      window.cancelAnimationFrame(micCheckRafRef.current);
+      micCheckRafRef.current = null;
     }
     setMicCheckResult(null);
     setMicCheckProgress(0);
+    setMicCheckLivePeak(-96);
 
     const peaks: number[] = [];
     let clipped = false;
-    let ticks = 0;
-    const totalTicks = 100; // 5.0 seconds @ 50 ms
+    let peakSoFar = -96;
+    let bestLufs = -96;
+    const durationMs = 5000;
+    const startedAt = performance.now();
+    let lastUiUpdate = 0;
 
-    micCheckTimerRef.current = window.setInterval(() => {
-      ticks += 1;
+    const sampleFrame = (now: number) => {
       const f = meterRef.current;
       const m = f.channels[4];
       if (m) {
-        const p = Math.max(m.peak_l_db, m.peak_r_db);
-        peaks.push(p);
+        const p = Math.max(m.peak_l_db, m.peak_r_db, m.rms_l_db, m.rms_r_db);
+        if (Number.isFinite(p)) {
+          peaks.push(p);
+          if (p > peakSoFar) peakSoFar = p;
+        }
         if (m.clipping || p >= -0.5) clipped = true;
       }
-      setMicCheckProgress(Math.min(100, Math.round((ticks / totalTicks) * 100)));
-
-      if (ticks >= totalTicks) {
-        if (micCheckTimerRef.current !== null) {
-          window.clearInterval(micCheckTimerRef.current);
-          micCheckTimerRef.current = null;
-        }
-        setMicCheckProgress(null);
-
-        const sorted = [...peaks].sort((a, b) => a - b);
-        const maxPeak = sorted.length ? sorted[sorted.length - 1] : -96;
-        const floorPeak = sorted.length
-          ? sorted[Math.floor(sorted.length * 0.15)]
-          : -96;
-        const activeSpeech = sorted.filter((p) => p > -44);
-        const avgSpeech = activeSpeech.length
-          ? activeSpeech.reduce((a, b) => a + b, 0) / activeSpeech.length
-          : -96;
-        const endLufs = meterRef.current.mic_lufs;
-
-        if (maxPeak <= -52) {
-          setMicCheckResult({
-            status: "silent",
-            headline: "No Signal",
-            detail: "Check mic mute or input device and speak normally.",
-          });
-        } else if (clipped || maxPeak >= -2.5) {
-          const drop = Math.max(-12, Math.min(-3, Math.round((-10 - maxPeak) * 2) / 2));
-          setMicCheckResult({
-            status: "hot",
-            headline: clipped ? "Clipping Detected" : "Too Hot",
-            detail: `Peak ${maxPeak.toFixed(1)} dBFS (${formatLufs(endLufs)}). Lower gain to avoid distortion.`,
-            gainFixDb: drop,
-          });
-        } else if (maxPeak < -20 || avgSpeech < -28) {
-          const boost = Math.max(3, Math.min(12, Math.round((-12 - maxPeak) * 2) / 2));
-          setMicCheckResult({
-            status: "quiet",
-            headline: "Too Quiet",
-            detail: `Peak ${maxPeak.toFixed(1)} dBFS (${formatLufs(endLufs)}). Boost Input Gain by +${boost.toFixed(1)} dB.`,
-            gainFixDb: boost,
-          });
-        } else if (floorPeak > -40 && !denoiseEnabledRef.current) {
-          setMicCheckResult({
-            status: "noisy",
-            headline: "Noisy Background",
-            detail: `Room floor ${floorPeak.toFixed(0)} dBFS · Speech peak ${maxPeak.toFixed(1)} dBFS.`,
-            suggestDenoise: true,
-          });
-        } else {
-          setMicCheckResult({
-            status: "optimal",
-            headline: "Optimal Voice Level",
-            detail: `Peak ${maxPeak.toFixed(1)} dBFS · ${formatLufs(endLufs)} · Floor ${floorPeak.toFixed(0)} dBFS.`,
-          });
-        }
+      if (Number.isFinite(f.mic_lufs) && f.mic_lufs > bestLufs) {
+        bestLufs = f.mic_lufs;
       }
-    }, 50);
+
+      const elapsed = now - startedAt;
+      if (elapsed >= durationMs) {
+        micCheckRafRef.current = null;
+        setMicCheckProgress(null);
+        const endLufs = Number.isFinite(f.mic_lufs) && f.mic_lufs > bestLufs ? f.mic_lufs : bestLufs;
+        setMicCheckResult(evaluateMicCheck(peaks, clipped, endLufs));
+        return;
+      }
+
+      if (now - lastUiUpdate >= 60) {
+        lastUiUpdate = now;
+        setMicCheckProgress(Math.min(100, Math.round((elapsed / durationMs) * 100)));
+        setMicCheckLivePeak(peakSoFar);
+      }
+      micCheckRafRef.current = window.requestAnimationFrame(sampleFrame);
+    };
+
+    micCheckRafRef.current = window.requestAnimationFrame(sampleFrame);
   };
 
   return (
@@ -650,7 +716,11 @@ export const DspPanel: React.FC<DspPanelProps> = ({
             {micCheckProgress !== null ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 <div className="param-label">
-                  <span>Speak normally...</span>
+                  <span>
+                    {micCheckLivePeak > -55
+                      ? `Peak ${micCheckLivePeak.toFixed(1)} dBFS`
+                      : "Speak normally..."}
+                  </span>
                   <span>{((100 - micCheckProgress) * 0.05).toFixed(1)}s</span>
                 </div>
                 <div

@@ -732,7 +732,7 @@ impl MixerGraph {
             let mut tap_sel_mono = 0.0_f32;
             let mut tap_mic_l = 0.0_f32;
             let mut tap_mic_r = 0.0_f32;
-            let mut mic_post_dsp_mono = 0.0_f32;
+            let mut mic_test_s = 0.0_f32;
             let duck_media = self.duck_media_gain.next_sample();
             let duck_game = self.duck_game_gain.next_sample();
 
@@ -784,7 +784,13 @@ impl MixerGraph {
                 (l, r) = ch.limiter.process_sample(l, r);
 
                 if ch_idx == ChannelId::Mic.index() {
-                    mic_post_dsp_mono = 0.5 * (l + r);
+                    let mic_post_dsp_mono = 0.5 * (l + r);
+                    mic_test_s = self.mic_test.process_sample(mic_post_dsp_mono);
+                    if self.mic_test.status == MicTestStatus::Playing
+                        && self.selected_channel == ch_idx
+                    {
+                        tap_sel_mono += mic_test_s;
+                    }
                 }
 
                 // 7. Pan
@@ -809,16 +815,22 @@ impl MixerGraph {
                 let post_s_l = panned_l * s_gain;
                 let post_s_r = panned_r * s_gain;
 
-                // Meter reflects audible strip level (and pre-monitoring mic level when MON is muted)
-                let (meter_l, meter_r) = if ch_idx == ChannelId::Mic.index()
-                    && ch.personal_mute
-                    && !ch.stream_mute
-                {
-                    if self.streamer_mode {
+                // Meter reflects audible strip level:
+                // - For Mic: always show processed voice level (independent of MON sidetone gain),
+                //   plus any active 5s Mic Test loopback playback so VU, LUFS, RTA & Mic Check match what you hear.
+                let (meter_l, meter_r) = if ch_idx == ChannelId::Mic.index() {
+                    let base = if ch.stream_mute {
+                        (0.0, 0.0)
+                    } else if self.streamer_mode {
                         (post_s_l, post_s_r)
                     } else {
                         let mic_g = fader_to_linear(ch.personal_fader_pos);
                         (panned_l * mic_g, panned_r * mic_g)
+                    };
+                    if self.mic_test.status == MicTestStatus::Playing {
+                        (base.0 + mic_test_s, base.1 + mic_test_s)
+                    } else {
+                        base
                     }
                 } else if ch.personal_mute && !ch.stream_mute {
                     (post_s_l, post_s_r)
@@ -850,7 +862,6 @@ impl MixerGraph {
             }
 
             // Personal Master Bus (applies master gain to primary + any independent per-channel output buses)
-            let mic_test_s = self.mic_test.process_sample(mic_post_dsp_mono);
             let chime_s = self.chime.next_sample();
             let pm_g = self.personal_master_gain.next_sample();
             let (out_pl, out_pr) = self.personal_master_limiter.process_sample(
