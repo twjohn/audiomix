@@ -2224,7 +2224,7 @@ input[type="text"]:focus {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .eq-canvas-box {
@@ -4695,19 +4695,16 @@ html[data-overlay="true"] #root {
 }
 
 .eq-preset-popover {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  top: auto;
-  left: 0;
+  position: fixed;
   width: 320px;
-  max-height: 360px;
+  max-height: min(380px, 60vh);
   display: flex;
   flex-direction: column;
   background: var(--bg-modal);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   box-shadow: 0 -14px 42px rgba(0, 0, 0, 0.65);
-  z-index: 120;
+  z-index: 9999;
   overflow: hidden;
 }
 

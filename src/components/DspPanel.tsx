@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Activity,
   ArrowLeftRight,
@@ -126,8 +127,10 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   const [micTestProgress, setMicTestProgress] = useState(0);
   const [showSpectrum, setShowSpectrum] = useState(true);
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [presetMenuPos, setPresetMenuPos] = useState<{ left: number; bottom: number } | null>(null);
   const [presetSearch, setPresetSearch] = useState("");
   const presetWrapRef = useRef<HTMLDivElement | null>(null);
+  const presetPortalRef = useRef<HTMLDivElement | null>(null);
   const [micCheckProgress, setMicCheckProgress] = useState<number | null>(null);
   const [micCheckResult, setMicCheckResult] = useState<MicCheckResult | null>(null);
   const micCheckTimerRef = useRef<number | null>(null);
@@ -191,20 +194,31 @@ export const DspPanel: React.FC<DspPanelProps> = ({
 
   useEffect(() => {
     if (!presetMenuOpen) return;
+    const updatePos = () => {
+      const rect = presetWrapRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const popW = 320;
+      const left = Math.max(10, Math.min(rect.left, window.innerWidth - popW - 10));
+      const bottom = Math.max(10, window.innerHeight - rect.top + 6);
+      setPresetMenuPos({ left, bottom });
+    };
+    updatePos();
     const onDocDown = (e: MouseEvent) => {
-      if (
-        presetWrapRef.current &&
-        !presetWrapRef.current.contains(e.target as Node)
-      ) {
+      const target = e.target as Node;
+      const inTrigger = presetWrapRef.current?.contains(target) ?? false;
+      const inPortal = presetPortalRef.current?.contains(target) ?? false;
+      if (!inTrigger && !inPortal) {
         setPresetMenuOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setPresetMenuOpen(false);
     };
+    window.addEventListener("resize", updatePos);
     document.addEventListener("mousedown", onDocDown);
     document.addEventListener("keydown", onKey);
     return () => {
+      window.removeEventListener("resize", updatePos);
       document.removeEventListener("mousedown", onDocDown);
       document.removeEventListener("keydown", onKey);
     };
@@ -884,51 +898,62 @@ export const DspPanel: React.FC<DspPanelProps> = ({
             </button>
             <div className="eq-preset-wrap" ref={presetWrapRef}>
               <button
+                type="button"
                 className={`btn small ${presetMenuOpen ? "active" : ""}`}
                 onClick={() => setPresetMenuOpen((v) => !v)}
                 title={`Load a curated Pro EQ curve onto ${meta.label} without changing other channels`}
               >
                 <Sparkles size={10} /> Presets <ChevronDown size={10} />
               </button>
-              {presetMenuOpen && (
-                <div className="eq-preset-popover">
-                  <div className="eq-preset-search-row">
-                    <Search size={11} color="var(--text-muted)" />
-                    <input
-                      type="text"
-                      value={presetSearch}
-                      onChange={(e) => setPresetSearch(e.target.value)}
-                      placeholder={`Search EQ presets for ${meta.label}…`}
-                      autoFocus
-                    />
-                  </div>
-                  <div className="eq-preset-list">
-                    {filteredEqPresetGroups.length === 0 ? (
-                      <div className="eq-preset-empty">No matching EQ presets</div>
-                    ) : (
-                      filteredEqPresetGroups.map((group) => (
-                        <div key={group.id} className="eq-preset-group">
-                          <div className="eq-preset-group-label">{group.label}</div>
-                          {group.items.map((item) => (
-                            <button
-                              key={item.id}
-                              type="button"
-                              className="eq-preset-item"
-                              onClick={() => handleApplyEqPreset(item)}
-                            >
-                              <div className="eq-preset-item-text">
-                                <span className="eq-preset-item-name">{item.name}</span>
-                                <span className="eq-preset-item-desc">{item.description}</span>
-                              </div>
-                              {renderEqSparkline(item.bands)}
-                            </button>
-                          ))}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
+              {presetMenuOpen &&
+                presetMenuPos &&
+                createPortal(
+                  <div
+                    ref={presetPortalRef}
+                    className="eq-preset-popover"
+                    style={{
+                      left: presetMenuPos.left,
+                      bottom: presetMenuPos.bottom,
+                    }}
+                  >
+                    <div className="eq-preset-search-row">
+                      <Search size={11} color="var(--text-muted)" />
+                      <input
+                        type="text"
+                        value={presetSearch}
+                        onChange={(e) => setPresetSearch(e.target.value)}
+                        placeholder={`Search EQ presets for ${meta.label}…`}
+                        autoFocus
+                      />
+                    </div>
+                    <div className="eq-preset-list">
+                      {filteredEqPresetGroups.length === 0 ? (
+                        <div className="eq-preset-empty">No matching EQ presets</div>
+                      ) : (
+                        filteredEqPresetGroups.map((group) => (
+                          <div key={group.id} className="eq-preset-group">
+                            <div className="eq-preset-group-label">{group.label}</div>
+                            {group.items.map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                className="eq-preset-item"
+                                onClick={() => handleApplyEqPreset(item)}
+                              >
+                                <div className="eq-preset-item-text">
+                                  <span className="eq-preset-item-name">{item.name}</span>
+                                  <span className="eq-preset-item-desc">{item.description}</span>
+                                </div>
+                                {renderEqSparkline(item.bands)}
+                              </button>
+                            ))}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>,
+                  document.body
+                )}
             </div>
             <button
               className="btn small"
