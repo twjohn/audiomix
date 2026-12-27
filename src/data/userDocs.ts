@@ -213,7 +213,7 @@ export const USER_DOCS: DocSection[] = [
       {
         label: "Custom Global Hotkeys",
         detail:
-          "In Settings → HUD & Ducking, click any hotkey box and press your desired key combo for HUD, Mic Mute, Master Mute, ChatMix nudges, or Output A ↔ B switching.",
+          "In Settings → Controls & HUD, click any hotkey box and press your desired key combo for HUD, Mic Mute, Master Mute, ChatMix nudges, or Output A ↔ B switching.",
       },
       {
         label: "Push-to-Mute & Push-to-Talk",

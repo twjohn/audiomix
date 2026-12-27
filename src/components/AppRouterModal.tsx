@@ -552,7 +552,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
               onClick={() => setActiveTab("automation")}
             >
               <Sliders size={14} />
-              <span className="settings-nav-label">HUD &amp; Ducking</span>
+              <span className="settings-nav-label">Controls &amp; HUD</span>
               {duck.enabled && <span className="settings-nav-badge ok">ON</span>}
             </button>
 
@@ -1511,14 +1511,14 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
               </div>
             )}
 
-            {/* ==================== TAB 4: HUD & DUCKING ==================== */}
+            {/* ==================== TAB 4: CONTROLS & HUD ==================== */}
             {activeTab === "automation" && (
               <div className="settings-pane">
                 <div className="settings-pane-head">
                   <div>
-                    <div className="settings-pane-title">Game Bar HUD &amp; Auto-Ducking</div>
+                    <div className="settings-pane-title">Controls, HUD &amp; Automation</div>
                     <div className="settings-pane-sub">
-                      Configure your global overlay hotkey and voice-priority volume ducking rules.
+                      Configure global hotkeys, Push-to-Mute/Talk, in-game OSD toasts, audio chimes, and voice auto-ducking.
                     </div>
                   </div>
                 </div>

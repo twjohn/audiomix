@@ -109,22 +109,22 @@ Select the **`MIC`** strip for dedicated voice tools:
 
 - **Game Bar HUD (`Ctrl+Alt+M` default):** Press your HUD hotkey from any full-screen/borderless game or app to pop open a translucent frosted-glass mixer overlay with all 5 channels, active app pills, VU meters, ChatMix, Master Volume, and 1-click Output Switch. Press **`Esc`**, click outside, or press the hotkey again to dismiss.
 - **Pinned Mini Widget (`Mini` button or `Pin` inside HUD):** Floats a compact, draggable, semi-transparent mixer right over your game with an adjustable opacity slider (`20%–88%`).
-- **Custom In-Game Global Hotkeys (**Settings → HUD & Ducking**):** Click any slot and press any key combo (`F1–F24`, `Ctrl`/`Alt`/`Shift`/`Win` combos, Numpad keys, navigation keys) to bind:
+- **Custom In-Game Global Hotkeys (**Settings → Controls & HUD**):** Click any slot and press any key combo (`F1–F24`, `Ctrl`/`Alt`/`Shift`/`Win` combos, Numpad keys, navigation keys) to bind:
   - **Game Bar HUD**
   - **Mic Mute Toggle**
   - **Master Mute Toggle**
   - **ChatMix → More Game** / **More Chat**
   - **Output Switch (`A ↔ B`)**
-- **Push-to-Mute / Push-to-Talk (**Settings → HUD & Ducking**):** Hold any keyboard key (`CapsLock`, `RightCtrl`, `V`, `Pause`, etc.) or mouse side button (`Mouse4`, `Mouse5`, `Mouse3`) to temporarily mute or unmute your mic, with an adjustable `0–800 ms` release tail so your last syllable never cuts off.
-- **Click-Through Hotkey OSD Toasts:** A tiny, non-intrusive corner pill flashes over games whenever a hotkey, Push-to-Talk, output switch, or profile fires — click-through so it **never blocks mouse clicks or steals game focus**. Pick any corner, adjust duration, or turn it off in **Settings → HUD & Ducking**.
+- **Push-to-Mute / Push-to-Talk (**Settings → Controls & HUD**):** Hold any keyboard key (`CapsLock`, `RightCtrl`, `V`, `Pause`, etc.) or mouse side button (`Mouse4`, `Mouse5`, `Mouse3`) to temporarily mute or unmute your mic, with an adjustable `0–800 ms` release tail so your last syllable never cuts off.
+- **Click-Through Hotkey OSD Toasts:** A tiny, non-intrusive corner pill flashes over games whenever a hotkey, Push-to-Talk, output switch, or profile fires — click-through so it **never blocks mouse clicks or steals game focus**. Pick any corner, adjust duration, or turn it off in **Settings → Controls & HUD**.
 
 ---
 
 ## 8. Auto-Ducking, Output Switching & Audio Chimes
 
 - **1-Click Output Switcher (`A ↔ B`):** Pin two favorite playback devices (like Headphones and Monitor Speakers) in **Settings → Audio Devices**. Click the device pill in the Top Bar, HUD, Mini Widget, or tap your hotkey to flip between them instantly.
-- **Auto-Ducking (Voice Priority):** Toggle **Ducking** in the Top Bar to gently lower `MEDIA` (and optionally `GAME`) whenever someone speaks on `CHAT` or `MIC`. Configure threshold, reduction depth, release tail, and a built-in **Ping Filter** (ignores brief notification blips) in **Settings → HUD & Ducking**.
-- **Synthesized Audio Chimes:** Optional soft audio blips played **only in your headphones** (never heard on Stream Mix / OBS) when toggling Mic Mute, Push-to-Talk, Output Switch, ChatMix, or Profiles. Adjust volume, choose which events chime, or toggle off in **Settings → HUD & Ducking**.
+- **Auto-Ducking (Voice Priority):** Toggle **Ducking** in the Top Bar to gently lower `MEDIA` (and optionally `GAME`) whenever someone speaks on `CHAT` or `MIC`. Configure threshold, reduction depth, release tail, and a built-in **Ping Filter** (ignores brief notification blips) in **Settings → Controls & HUD**.
+- **Synthesized Audio Chimes:** Optional soft audio blips played **only in your headphones** (never heard on Stream Mix / OBS) when toggling Mic Mute, Push-to-Talk, Output Switch, ChatMix, or Profiles. Adjust volume, choose which events chime, or toggle off in **Settings → Controls & HUD**.
 
 ---
 
@@ -135,7 +135,7 @@ Click **`Settings`** in the Top Bar to open the **AudioMix Control Center** (7 t
 1. **App Routing** — Smart Auto-Routing rules, search/filter running apps, Per-App Trim & Mute sliders, and Hidden Apps restore.
 2. **Audio Devices** — Personal & Stream outputs, 1-click `A ↔ B` switcher pins, channel output linking, and microphone selection.
 3. **Virtual Speakers** — Enable/disable the 4 built-in Native Virtual Speakers (or use external virtual cables).
-4. **HUD & Ducking** — Interactive Hotkey Recorder, Push-to-Mute/Talk, Click-Through OSD Toasts, Audio Chimes, and Auto-Ducking.
+4. **Controls & HUD** — Interactive Hotkey Recorder, Push-to-Mute/Talk, Click-Through OSD Toasts, Audio Chimes, and Auto-Ducking.
 5. **Appearance** — **24 built-in themes** (*Midnight Studio*, *Pitch Black OLED*, *Synthwave Neon*, *Vintage Analog*, *Broadcast Emerald*, *Crimson Tactical*, *Arctic Nord*, *Velvet Dracula*, *Sakura Dusk*, *Abyssal Deep*, *Matte Titanium*, *Phosphor Matrix*, *Tokyo Night*, *Solar Flare*, *Cobalt Pro*, *Moss & Copper*, *Mocha Pastel*, *Obsidian & Gold*, *Stealth Carbon*, *Hyper Violet*, *Rose Gold Noir*, *Arctic Mint*, *Espresso Bronze*, *Studio Light*) plus **custom UI accent and per-channel colors**.
 6. **System & Import** — Launch on Windows boot, **SteelSeries GG Sonar Importer** (read-only import of your active Sonar setup or 400+ built-in Sonar game/voice presets), **Full Settings Backup & Restore** (`.json`), and optional **Test Signal Generator** (`440 Hz`, `Pink Noise`, `Chord`).
 7. **About & Docs** — Live **Check for Updates** with 1-click in-app upgrading, GitHub Releases link, and the full searchable **AudioMix Documentation** built right into the app.

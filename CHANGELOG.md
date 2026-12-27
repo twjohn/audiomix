@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Settings Navigation Label (`AppRouterModal.tsx`, `userDocs.ts`, `README.md`):** Renamed the **HUD & Ducking** settings tab to **Controls & HUD** (header: *Controls, HUD & Automation*) to accurately cover Global Hotkeys, Push-to-Mute/Talk, OSD Toasts, Audio Chimes, and Auto-Ducking.
+
 ## [1.5.11] - 2026-12-26
 
 ### Fixed
