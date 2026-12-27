@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.9] - 2026-12-26
+
 ### Fixed
 - **Live Mic Signal Without `MON` Enabled (`audio_host.rs`, `lib.rs`, `DspPanel.tsx`):** Kept the WASAPI Shared Mode microphone capture stream open continuously (without monitoring echo while `MON` is OFF) so Mic VU meters, Mic LUFS, Mic RTA spectrum, Noise Gate LED, Compressor GR, 5-second Mic Check, instant 5-second Mic Loopback Test, and Mic Voice Auto-Ducking all work live even when `MON` and Streamer Mode are turned off. Toggling `MON` also no longer triggers an audio stream rebuild.
 
