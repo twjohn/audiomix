@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.8] - 2026-12-26
+
 ### Fixed
 - **EQ `Presets ▾` Popover Visibility (`DspPanel.tsx`, `index.css`):** Rendered the 10-Band EQ `Presets ▾` menu through a `document.body` React portal with fixed viewport-clamped positioning (and changed `.eq-center-pane` to `overflow: visible`) so ancestor clipping never hides the upward-opening preset picker.
 

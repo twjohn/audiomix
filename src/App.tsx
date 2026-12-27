@@ -127,7 +127,7 @@ export default function App() {
   const [routerTab, setRouterTab] = useState<SettingsTab>("apps");
   const [sonarImportOpen, setSonarImportOpen] = useState(false);
   const [autostartEnabled, setAutostartEnabled] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.5.7");
+  const [appVersion, setAppVersion] = useState("1.5.8");
   const [theme, setTheme] = useState<ThemeId>(() => loadSavedTheme());
   const [customColors, setCustomColors] = useState<CustomColorConfig>(() =>
     loadCustomColors()
