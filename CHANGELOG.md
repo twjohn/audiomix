@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.11] - 2026-12-26
+
 ### Fixed
 - **ChatMix Hotkey Action Serialization (`hotkey.rs`):** Fixed `HotkeyAction::ChatMixGame` and `HotkeyAction::ChatMixChat` serde naming (`#[serde(rename = "chatmix_game", alias = "chat_mix_game")]` / `"chatmix_chat"`) so binding **ChatMix → More Game** and **ChatMix → More Chat** hotkeys works without `unknown variant 'chatmix_chat'` errors.
 
