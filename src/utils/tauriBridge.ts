@@ -64,6 +64,8 @@ function defaultChannel(id: ChannelId) {
       { enabled: true, filter_type: "peaking" as const, freq_hz: 8000, gain_db: 0, q: 0.707 },
       { enabled: true, filter_type: "high_shelf" as const, freq_hz: 16000, gain_db: 0, q: 0.707 },
     ],
+    eq_ab_slot: "a" as const,
+    eq_bands_alt: null,
     enhancer: {
       deesser_enabled: false,
       deesser_amount: 0.45,
@@ -313,6 +315,19 @@ export const mixerApi = {
   setEqBand(channel: ChannelId, bandIndex: number, config: EqBandConfig) {
     if (!isTauriRuntime()) return;
     void invoke("set_eq_band", { channel, bandIndex, config });
+  },
+
+  async setEqBands(
+    channel: ChannelId,
+    bands: EqBandConfig[]
+  ): Promise<MixerPreset | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<MixerPreset>("set_eq_bands", { channel, bands });
+  },
+
+  async toggleEqAb(channel: ChannelId): Promise<MixerPreset | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<MixerPreset>("toggle_eq_ab", { channel });
   },
 
   setGate(channel: ChannelId, config: GateConfig) {

@@ -385,3 +385,53 @@ pub fn restore_user_presets(presets: &[MixerPreset]) -> usize {
     }
     count
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use audio_engine::protocol::EqAbSlot;
+
+    #[test]
+    fn eq_ab_slots_roundtrip_and_legacy_defaults() {
+        let mut preset = MixerPreset::default();
+        let ch = &mut preset.channels[ChannelId::Game.index()];
+
+        // Slot A has +4.5 dB on band 2; switch to Slot B and set -3.0 dB on band 4
+        let mut slot_a = ch.eq_bands;
+        slot_a[2].gain_db = 4.5;
+        let mut slot_b = ch.eq_bands;
+        slot_b[4].gain_db = -3.0;
+
+        ch.eq_ab_slot = EqAbSlot::B;
+        ch.eq_bands = slot_b;
+        ch.eq_bands_alt = Some(slot_a);
+
+        // Simulate restart via JSON serialization
+        let json = serde_json::to_string(&preset).expect("serialize preset");
+        let restored: MixerPreset = serde_json::from_str(&json).expect("deserialize preset");
+        let r_ch = &restored.channels[ChannelId::Game.index()];
+        assert_eq!(r_ch.eq_ab_slot, EqAbSlot::B);
+        assert!((r_ch.eq_bands[4].gain_db - (-3.0)).abs() < 1e-5);
+        assert!((r_ch.eq_bands[2].gain_db - 0.0).abs() < 1e-5);
+        let alt = r_ch
+            .eq_bands_alt
+            .expect("Slot A must be preserved in eq_bands_alt");
+        assert!((alt[2].gain_db - 4.5).abs() < 1e-5);
+        assert!((alt[4].gain_db - 0.0).abs() < 1e-5);
+
+        // Legacy JSON without eq_ab_slot / eq_bands_alt must still deserialize cleanly
+        let mut legacy_val = serde_json::to_value(&preset).expect("preset to json value");
+        if let Some(arr) = legacy_val.get_mut("channels").and_then(|c| c.as_array_mut()) {
+            for item in arr.iter_mut() {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.remove("eq_ab_slot");
+                    obj.remove("eq_bands_alt");
+                }
+            }
+        }
+        let legacy: MixerPreset =
+            serde_json::from_value(legacy_val).expect("deserialize legacy preset");
+        assert_eq!(legacy.channels[0].eq_ab_slot, EqAbSlot::A);
+        assert!(legacy.channels[0].eq_bands_alt.is_none());
+    }
+}

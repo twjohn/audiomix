@@ -117,6 +117,8 @@ export interface FullBackupImportResult {
   };
 }
 
+export type EqAbSlot = "a" | "b";
+
 export interface ChannelState {
   id: ChannelId;
   input_gain_db: number;
@@ -124,6 +126,8 @@ export interface ChannelState {
   gate: GateConfig;
   eq_enabled: boolean;
   eq_bands: EqBandConfig[];
+  eq_ab_slot?: EqAbSlot;
+  eq_bands_alt?: EqBandConfig[] | null;
   enhancer: ChannelEnhancerConfig;
   spatial: SpatialConfig;
   leveler: AutoLevelerConfig;

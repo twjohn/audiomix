@@ -60,7 +60,6 @@ interface MicCheckResult {
 interface DspPanelProps {
   channel: ChannelState;
   channelIndex: number;
-  presetRevision?: number;
   channelColor?: { color: string; glow: string };
   streamerMode: boolean;
   nativeVirtualSpeakers: boolean;
@@ -75,6 +74,7 @@ interface DspPanelProps {
   onEqEnabledChange: (enabled: boolean) => void;
   onEqBandChange: (bandIdx: number, cfg: EqBandConfig) => void;
   onApplyEqBands: (bands: EqBandConfig[]) => void;
+  onToggleEqAb: () => void;
   onEnhancerChange: (cfg: ChannelEnhancerConfig) => void;
   onSpatialChange: (cfg: SpatialConfig) => void;
   onLevelerChange: (cfg: AutoLevelerConfig) => void;
@@ -95,7 +95,6 @@ const FILTER_LABELS: Record<FilterType, string> = {
 export const DspPanel: React.FC<DspPanelProps> = ({
   channel,
   channelIndex,
-  presetRevision = 0,
   channelColor,
   streamerMode,
   nativeVirtualSpeakers,
@@ -110,6 +109,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   onEqEnabledChange,
   onEqBandChange,
   onApplyEqBands,
+  onToggleEqAb,
   onEnhancerChange,
   onSpatialChange,
   onLevelerChange,
@@ -138,23 +138,6 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   const micCheckTimerRef = useRef<number | null>(null);
   const denoiseEnabledRef = useRef(channel.denoise.enabled);
   denoiseEnabledRef.current = channel.denoise.enabled;
-  const [, setAbVersion] = useState(0);
-
-  // Per-channel EQ A/B compare snapshots (first toggle compares current EQ against flat 0 dB)
-  const eqAbRef = useRef<
-    Partial<
-      Record<
-        ChannelId,
-        { active: "A" | "B"; slotA: EqBandConfig[]; slotB: EqBandConfig[] }
-      >
-    >
-  >({});
-
-  // Clear cached EQ A/B snapshots whenever an external Mixer Preset or Sonar preset is loaded
-  useEffect(() => {
-    eqAbRef.current = {};
-    setAbVersion((v) => v + 1);
-  }, [presetRevision]);
 
   // Cancel any in-flight 5s Mic Check if the user switches away from the Mic channel
   useEffect(() => {
@@ -190,7 +173,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
     distance: 0.35,
   };
   const activeBand = channel.eq_bands[selectedBand] ?? channel.eq_bands[0];
-  const abSlot: "A" | "B" = eqAbRef.current[channel.id]?.active ?? "A";
+  const abSlot: "A" | "B" = (channel.eq_ab_slot ?? "a") === "b" ? "B" : "A";
 
   const filteredEqPresetGroups = useMemo(() => {
     const q = presetSearch.trim().toLowerCase();
@@ -248,23 +231,10 @@ export const DspPanel: React.FC<DspPanelProps> = ({
     if (channel.id === "mic" && presetDef.id === "flat_reference") {
       cloned[0] = { ...cloned[0], enabled: true, freq_hz: 80 };
     }
-    const existing = eqAbRef.current[channel.id];
-    if (!existing) {
-      eqAbRef.current[channel.id] = {
-        active: "B",
-        slotA: cloneBands(channel.eq_bands),
-        slotB: cloneBands(cloned),
-      };
-    } else if (existing.active === "A") {
-      existing.slotA = cloneBands(cloned);
-    } else {
-      existing.slotB = cloneBands(cloned);
-    }
     if (!channel.eq_enabled) {
       onEqEnabledChange(true);
     }
     onApplyEqBands(cloned);
-    setAbVersion((v) => v + 1);
     setPresetMenuOpen(false);
     setPresetSearch("");
   };
@@ -306,53 +276,19 @@ export const DspPanel: React.FC<DspPanelProps> = ({
     );
   };
 
-  const cloneBands = (bands: EqBandConfig[]): EqBandConfig[] =>
-    bands.map((b) => ({ ...b }));
-
   const flattenBands = (bands: EqBandConfig[]): EqBandConfig[] =>
     bands.map((b) => ({ ...b, gain_db: 0 }));
 
   const handleToggleAb = () => {
-    const existing = eqAbRef.current[channel.id];
-    if (!existing) {
-      const slotA = cloneBands(channel.eq_bands);
-      const slotB = flattenBands(channel.eq_bands);
-      eqAbRef.current[channel.id] = { active: "B", slotA, slotB };
-      onApplyEqBands(slotB);
-    } else if (existing.active === "A") {
-      existing.slotA = cloneBands(channel.eq_bands);
-      existing.active = "B";
-      onApplyEqBands(cloneBands(existing.slotB));
-    } else {
-      existing.slotB = cloneBands(channel.eq_bands);
-      existing.active = "A";
-      onApplyEqBands(cloneBands(existing.slotA));
-    }
-    setAbVersion((v) => v + 1);
+    onToggleEqAb();
   };
 
   const handleResetEq = () => {
     const flat = flattenBands(channel.eq_bands);
-    const existing = eqAbRef.current[channel.id];
-    if (existing) {
-      if (existing.active === "A") {
-        existing.slotA = cloneBands(flat);
-      } else {
-        existing.slotB = cloneBands(flat);
-      }
-    }
     onApplyEqBands(flat);
-    setAbVersion((v) => v + 1);
   };
 
   const handleBandEdit = (bandIdx: number, cfg: EqBandConfig) => {
-    const existing = eqAbRef.current[channel.id];
-    if (existing) {
-      const target = existing.active === "A" ? existing.slotA : existing.slotB;
-      if (target[bandIdx]) {
-        target[bandIdx] = { ...cfg };
-      }
-    }
     onEqBandChange(bandIdx, cfg);
   };
 

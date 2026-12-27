@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Persistent EQ A/B Slots Across Restarts & Presets (`protocol.rs`, `lib.rs`, `DspPanel.tsx`, `App.tsx`, `tauriBridge.ts`, `mixer.ts`):** Moved per-channel EQ A/B compare state (`eq_ab_slot` and `eq_bands_alt`) out of volatile React memory into persisted `ChannelState`, and added atomic `toggle_eq_ab` and `set_eq_bands` Tauri commands that save immediately to `_last_session.json` and sync across windows. Switching to Slot B, dialing in an EQ curve (or picking a Pro EQ preset / Reset), and restarting AudioMix now retains Slot B as active (`A / B · B`) and preserves Slot A intact—and both A and B curves are saved inside named user presets, exports, and full backups with full backward compatibility for older presets.
+
 ### Added
 - **In-App Uninstall with Profile Retention Options (`lib.rs`, `hooks.nsh`, `AppRouterModal.tsx`, `App.tsx`, `tauriBridge.ts`, `index.css`):** Added an **Uninstall AudioMix** card under **Settings → System & Import** with an interactive confirmation panel offering:
   - **Keep my profiles, presets & settings** *(checked by default)* — preserves `%APPDATA%\AudioMix` (custom presets, EQ curves, app routes, hotkeys) and themes/custom colors, or uncheck for a clean wipe.

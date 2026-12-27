@@ -478,6 +478,40 @@ where
     Ok(out)
 }
 
+/// Custom deserializer for the optional inactive EQ A/B slot.
+fn deserialize_opt_eq_bands<'de, D>(
+    deserializer: D,
+) -> Result<Option<[EqBandConfig; NUM_EQ_BANDS]>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<Vec<EqBandConfig>>::deserialize(deserializer)?;
+    Ok(opt.map(|vec| {
+        let mut out = default_eq_bands(false);
+        for (i, band) in vec.into_iter().take(NUM_EQ_BANDS).enumerate() {
+            out[i] = band;
+        }
+        out
+    }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EqAbSlot {
+    #[default]
+    A,
+    B,
+}
+
+impl EqAbSlot {
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::A,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChannelState {
     pub id: ChannelId,
@@ -487,6 +521,10 @@ pub struct ChannelState {
     pub eq_enabled: bool,
     #[serde(deserialize_with = "deserialize_eq_bands")]
     pub eq_bands: [EqBandConfig; NUM_EQ_BANDS],
+    #[serde(default)]
+    pub eq_ab_slot: EqAbSlot,
+    #[serde(default, deserialize_with = "deserialize_opt_eq_bands")]
+    pub eq_bands_alt: Option<[EqBandConfig; NUM_EQ_BANDS]>,
     #[serde(default)]
     pub enhancer: ChannelEnhancerConfig,
     #[serde(default)]
@@ -529,6 +567,8 @@ impl ChannelState {
             },
             eq_enabled: true,
             eq_bands: default_eq_bands(is_mic),
+            eq_ab_slot: EqAbSlot::A,
+            eq_bands_alt: None,
             enhancer: ChannelEnhancerConfig::default(),
             spatial: SpatialConfig::default(),
             leveler: AutoLevelerConfig::default(),
@@ -959,5 +999,19 @@ impl Default for MeterFrame {
             sample_rate: 48_000,
             buffer_frames: 128,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eq_ab_slot_defaults_and_toggles() {
+        let ch = ChannelState::default_for(ChannelId::Game);
+        assert_eq!(ch.eq_ab_slot, EqAbSlot::A);
+        assert!(ch.eq_bands_alt.is_none());
+        assert_eq!(ch.eq_ab_slot.toggled(), EqAbSlot::B);
+        assert_eq!(ch.eq_ab_slot.toggled().toggled(), EqAbSlot::A);
     }
 }

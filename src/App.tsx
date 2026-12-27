@@ -133,7 +133,6 @@ export default function App() {
     loadCustomColors()
   );
   const [miniPinned, setMiniPinned] = useState(false);
-  const [presetRevision, setPresetRevision] = useState(0);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [compactFaders, setCompactFaders] = useState(() =>
     typeof window !== "undefined" ? window.innerHeight <= 800 : false
@@ -262,7 +261,6 @@ export default function App() {
         mixerApi.subscribePresetChanged((updated) => {
           if (cancelled) return;
           setPreset(updated);
-          setPresetRevision((r) => r + 1);
           showToast(`Loaded preset "${updated.name}"`);
         })
       ),
@@ -666,13 +664,32 @@ export default function App() {
   };
 
   const handleApplyEqBands = (bands: EqBandConfig[]) => {
-    bands.forEach((cfg, idx) => {
-      mixerApi.setEqBand(selectedChannel, idx, cfg);
-    });
+    const cloned = bands.map((b) => ({ ...b }));
     updateChannelLocal(selectedChannel, (c) => ({
       ...c,
-      eq_bands: bands.map((b) => ({ ...b })),
+      eq_bands: cloned,
     }));
+    void mixerApi.setEqBands(selectedChannel, cloned).then((updated) => {
+      if (updated) setPreset(updated);
+    });
+  };
+
+  const handleToggleEqAb = () => {
+    updateChannelLocal(selectedChannel, (c) => {
+      const prevActive = c.eq_bands.map((b) => ({ ...b }));
+      const nextActive = c.eq_bands_alt
+        ? c.eq_bands_alt.map((b) => ({ ...b }))
+        : prevActive.map((b) => ({ ...b, gain_db: 0 }));
+      return {
+        ...c,
+        eq_ab_slot: (c.eq_ab_slot ?? "a") === "a" ? "b" : "a",
+        eq_bands: nextActive,
+        eq_bands_alt: prevActive,
+      };
+    });
+    void mixerApi.toggleEqAb(selectedChannel).then((updated) => {
+      if (updated) setPreset(updated);
+    });
   };
 
   const handleCompressor = (cfg: CompressorConfig) => {
@@ -786,7 +803,6 @@ export default function App() {
     try {
       const loaded = await mixerApi.applyPreset(name);
       setPreset(loaded);
-      setPresetRevision((r) => r + 1);
       showToast(`Loaded preset "${loaded.name}"`);
     } catch (err) {
       showToast(String(err), true);
@@ -835,7 +851,6 @@ export default function App() {
     try {
       const imported = await mixerApi.importPresetJson(json);
       setPreset(imported);
-      setPresetRevision((r) => r + 1);
       showToast(`Imported preset "${imported.name}"`);
     } catch (err) {
       showToast(String(err), true);
@@ -1645,7 +1660,6 @@ export default function App() {
         <DspPanel
           channel={activeChannel}
           channelIndex={selectedIndex}
-          presetRevision={presetRevision}
           channelColor={resolveChannelColor(activeChannel.id, customColors)}
           streamerMode={preset.streamer_mode}
           nativeVirtualSpeakers={preset.native_virtual_speakers ?? false}
@@ -1664,6 +1678,7 @@ export default function App() {
           onEqEnabledChange={handleEqEnabled}
           onEqBandChange={handleEqBand}
           onApplyEqBands={handleApplyEqBands}
+          onToggleEqAb={handleToggleEqAb}
           onEnhancerChange={handleEnhancer}
           onSpatialChange={handleSpatial}
           onLevelerChange={handleLeveler}
@@ -1733,7 +1748,6 @@ export default function App() {
           onClose={() => setSonarImportOpen(false)}
           onImported={(imported, msg) => {
             setPreset(imported);
-            setPresetRevision((r) => r + 1);
             void mixerApi.listPresets().then(setPresets);
             void refreshDevicesAndSessions();
             showToast(msg);

@@ -25,7 +25,7 @@ use audio_engine::protocol::{
     ChannelId, ChimeConfig, ChimeKind, CompressorConfig, DenoiseConfig, DuckingConfig,
     EngineCommand, EqBandConfig, GateConfig, LimiterConfig, MeterFrame, MicTestAction,
     MixerPreset, OsdConfig, OsdPosition, PushToConfig, PushToMode, SpatialConfig, TestSignalType,
-    NUM_CHANNELS,
+    NUM_CHANNELS, NUM_EQ_BANDS,
 };
 use audio_engine::usbip_audio::{
     find_usbip_exe, is_process_elevated, launch_downloaded_usbip_installer,
@@ -929,6 +929,63 @@ fn set_eq_band(
         rt.mark_preset_dirty();
         rt.handle.send_eq_band(channel, band_index, &config);
     }
+}
+
+#[tauri::command]
+fn set_eq_bands(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    channel: ChannelId,
+    bands: Vec<EqBandConfig>,
+) -> MixerPreset {
+    let snapshot = {
+        let mut rt = state.runtime.lock().unwrap();
+        let ch = &mut rt.preset.channels[channel.index()];
+        for (i, cfg) in bands.into_iter().take(NUM_EQ_BANDS).enumerate() {
+            ch.eq_bands[i] = cfg;
+        }
+        let updated = ch.eq_bands;
+        for (i, cfg) in updated.iter().enumerate() {
+            rt.handle.send_eq_band(channel, i, cfg);
+        }
+        save_last_session(&rt.preset);
+        rt.preset.clone()
+    };
+    emit_state_sync(&app, &snapshot, Some(window.label()));
+    snapshot
+}
+
+#[tauri::command]
+fn toggle_eq_ab(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    channel: ChannelId,
+) -> MixerPreset {
+    let snapshot = {
+        let mut rt = state.runtime.lock().unwrap();
+        let ch = &mut rt.preset.channels[channel.index()];
+        let prev_active = ch.eq_bands;
+        let next_active = ch.eq_bands_alt.unwrap_or_else(|| {
+            let mut flat = prev_active;
+            for b in flat.iter_mut() {
+                b.gain_db = 0.0;
+            }
+            flat
+        });
+        ch.eq_bands_alt = Some(prev_active);
+        ch.eq_bands = next_active;
+        ch.eq_ab_slot = ch.eq_ab_slot.toggled();
+        let active_bands = ch.eq_bands;
+        for (i, cfg) in active_bands.iter().enumerate() {
+            rt.handle.send_eq_band(channel, i, cfg);
+        }
+        save_last_session(&rt.preset);
+        rt.preset.clone()
+    };
+    emit_state_sync(&app, &snapshot, Some(window.label()));
+    snapshot
 }
 
 #[tauri::command]
@@ -5256,6 +5313,8 @@ pub fn run() {
             set_streamer_mode,
             set_eq_enabled,
             set_eq_band,
+            set_eq_bands,
+            toggle_eq_ab,
             set_gate,
             set_compressor,
             set_limiter,
