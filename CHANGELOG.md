@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Elevated & Anti-Cheat Game Name Resolution (`wasapi_sessions.rs`):** Added a WASAPI `GetSessionIdentifier()` fallback (`parse_process_info_from_session_id`) whenever `OpenProcess` is denied for Administrator or kernel-anti-cheat-protected games, so those games always appear with their real `.exe` name, keep persistent saved routes across restarts, and trigger Smart Auto-Route (`steamapps\common`, `Binaries\Win64`, etc.) instead of falling back to `PID <number>`.
+
 ## [1.5.12] - 2026-12-26
 
 ### Changed

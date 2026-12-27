@@ -254,39 +254,61 @@ mod imp {
         }
     }
 
-    fn process_info_from_pid(pid: u32) -> (String, String) {
+    /// Fallback parser for elevated / anti-cheat-protected processes where `OpenProcess` is denied:
+    /// Windows WASAPI `GetSessionIdentifier()` still embeds the full NT image path, e.g.:
+    /// `{0.0.0.00000000}.{dev-guid}|\Device\HarddiskVolume3\Games\SilverPalace\Game.exe%b{...}`
+    pub(super) fn parse_process_info_from_session_id(sid: &str) -> Option<(String, String)> {
+        let after_pipe = sid.split_once('|')?.1;
+        let path_part = match after_pipe.find("%b").or_else(|| after_pipe.find("%B")) {
+            Some(idx) => &after_pipe[..idx],
+            None => after_pipe,
+        }
+        .trim();
+        if path_part.is_empty() || path_part.starts_with('#') || path_part.starts_with('{') {
+            return None;
+        }
+        let file_name = path_part
+            .rsplit(['\\', '/'])
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('#') && !s.starts_with('{'))?;
+        Some((file_name.to_string(), path_part.to_string()))
+    }
+
+    fn process_info_from_pid(pid: u32, sid: &str) -> (String, String) {
         if pid == 0 {
             return ("System Sounds".to_string(), String::new());
         }
         unsafe {
-            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                return (format!("PID {pid}"), String::new());
-            };
-            let mut buf = [0u16; 512];
-            let mut size = buf.len() as u32;
-            let ok = QueryFullProcessImageNameW(
-                handle,
-                PROCESS_NAME_WIN32,
-                PWSTR(buf.as_mut_ptr()),
-                &mut size,
-            );
-            let _ = CloseHandle(handle);
-            if ok.is_ok() && size > 0 {
-                let full = String::from_utf16_lossy(&buf[..size as usize]);
-                let name = Path::new(&full)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&full)
-                    .to_string();
-                (name, full)
-            } else {
-                (format!("PID {pid}"), String::new())
+            if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let mut buf = [0u16; 512];
+                let mut size = buf.len() as u32;
+                let ok = QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(buf.as_mut_ptr()),
+                    &mut size,
+                );
+                let _ = CloseHandle(handle);
+                if ok.is_ok() && size > 0 {
+                    let full = String::from_utf16_lossy(&buf[..size as usize]);
+                    let name = Path::new(&full)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&full)
+                        .to_string();
+                    return (name, full);
+                }
             }
         }
+        if let Some(parsed) = parse_process_info_from_session_id(sid) {
+            return parsed;
+        }
+        (format!("PID {pid}"), String::new())
     }
 
-    fn process_name_from_pid(pid: u32) -> String {
-        process_info_from_pid(pid).0
+    fn process_name_from_pid(pid: u32, sid: &str) -> String {
+        process_info_from_pid(pid, sid).0
     }
 
     fn pretty_name(process_name: &str, raw_display: &str) -> String {
@@ -402,7 +424,7 @@ mod imp {
                         String::new(),
                     )
                 } else {
-                    let (pname, full_path) = process_info_from_pid(pid);
+                    let (pname, full_path) = process_info_from_pid(pid, &sid_str);
                     let pname_lower = pname.to_ascii_lowercase();
                     if is_windows_toast_host(&pname_lower) && kind == SessionKind::Playback {
                         (
@@ -758,7 +780,8 @@ mod imp {
                                 (c, "system sounds".to_string())
                             } else {
                                 let name = self.pid_cache.entry(pid).or_insert_with(|| {
-                                    let raw = process_name_from_pid(pid).to_ascii_lowercase();
+                                    let raw =
+                                        process_name_from_pid(pid, &sid_str).to_ascii_lowercase();
                                     if is_windows_toast_host(&raw) {
                                         "system sounds".to_string()
                                     } else if let Some((role_proc, _)) =
@@ -1259,5 +1282,24 @@ mod tests {
                 s.process_name, s.display_name, s.kind, s.all_pids, s.assigned_channel
             );
         }
+    }
+
+    #[test]
+    fn test_parse_process_info_from_session_identifier() {
+        let sid = "{0.0.0.00000000}.{6517d0b5-cee6-4e15-9b43-d00c82dda568}|\\Device\\HarddiskVolume8\\SteamLibrary\\steamapps\\common\\SilverPalace\\SilverPalace_1.2.8_2345_011eshsb7k.exe%b{00000000-0000-0000-0000-000000000000}";
+        let (name, path) = imp::parse_process_info_from_session_id(sid)
+            .expect("should extract exe name and NT image path from WASAPI session id");
+        assert_eq!(name, "SilverPalace_1.2.8_2345_011eshsb7k.exe");
+        assert!(path.contains("steamapps\\common\\SilverPalace"));
+
+        // Smart Auto-Route should also recognize elevated Steam games via the extracted path
+        assert_eq!(
+            classify_smart_auto_route(&name, &path, &AutoRouteConfig::default()),
+            Some(ChannelId::Game)
+        );
+
+        // System sounds / cross-process markers must return None
+        let sys_sid = "{0.0.0.00000000}.{22e005b1-3d8d-4c7b-b056-e9ad6ef6891e}|#%b{A9EF3FD9-4240-455E-A4D5-F2B3301887B2}";
+        assert_eq!(imp::parse_process_info_from_session_id(sys_sid), None);
     }
 }
