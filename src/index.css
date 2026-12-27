@@ -2333,6 +2333,19 @@ input[type="text"]:focus {
   flex-shrink: 0;
 }
 
+.strip-actions.three-col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.strip-actions.three-col .led-btn {
+  padding: 4px 2px;
+  gap: 3px;
+  font-size: 9.5px;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
 .led-btn {
   display: flex;
   align-items: center;
@@ -5190,6 +5203,13 @@ html[data-overlay="true"] #root {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  flex-shrink: 0;
+}
+
+.strip-action-spacer {
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
 }
 
 .mic-test-strip-btn {

@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Aligned Mic Strip Action Row (`ChannelStrip.tsx`, `index.css`):** Placed the Mic strip's **TEST** (5s loopback) button inline in the same 3-button row as **MIC** and **MON** (with matching Streamer Mode spacing and the optional `MON` sidetone mini-slider cleanly above the L/R pan slider), so the fader height, L/R pan sliders, and action buttons align cleanly across all 5 channels.
+
 ## [1.5.17] - 2026-12-27
 
 ### Fixed

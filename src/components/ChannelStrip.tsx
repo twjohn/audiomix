@@ -493,6 +493,26 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
         </div>
       )}
 
+      {isMic && !channel.personal_mute && (
+        <div className="mic-strip-extras" onClick={(e) => e.stopPropagation()}>
+          <div className="sidetone-mini-row">
+            <span title="Headphone Sidetone Volume">MON</span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={micSidetoneGain}
+              onChange={(e) =>
+                onMicSidetoneGainChange?.(parseFloat(e.target.value))
+              }
+              onDoubleClick={() => onMicSidetoneGainChange?.(0.75)}
+              title={`Sidetone level: ${formatDb(faderToDb(micSidetoneGain))} (double-click to reset 0 dB)`}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Pan Slider */}
       <div className="pan-row" onClick={(e) => e.stopPropagation()}>
         <span>L</span>
@@ -519,7 +539,10 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
       </div>
 
       {/* Mute & Solo LEDs */}
-      <div className="strip-actions" onClick={(e) => e.stopPropagation()}>
+      <div
+        className={`strip-actions ${isMic ? "three-col" : ""}`}
+        onClick={(e) => e.stopPropagation()}
+      >
         {isMic ? (
           streamerMode ? (
             <>
@@ -528,16 +551,38 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
                 onClick={() => onMuteToggle("personal", !channel.personal_mute)}
                 title="Mute headphone self-monitoring (does not mute your hardware mic)"
               >
-                {channel.personal_mute ? <VolumeX size={11} /> : <Headphones size={11} />}
-                MON-M
+                {channel.personal_mute ? <VolumeX size={10} /> : <Headphones size={10} />}
+                MON
               </button>
               <button
                 className={`led-btn ${micHwStatus?.muted ? "muted" : ""}`}
                 onClick={() => onMicHardwareMuteToggle?.(!micHwStatus?.muted)}
                 title={`Toggle Windows hardware mute on ${micHwStatus?.device_name ?? "Microphone"}`}
               >
-                {micHwStatus?.muted ? <MicOff size={11} /> : <Mic size={11} />}
-                MIC MUTE
+                {micHwStatus?.muted ? <MicOff size={10} /> : <Mic size={10} />}
+                MIC
+              </button>
+              <button
+                className={`led-btn ${
+                  micTestState === "recording"
+                    ? "muted"
+                    : micTestState === "playing"
+                      ? "solo"
+                      : ""
+                }`}
+                onClick={() =>
+                  onMicTestAction?.(
+                    micTestState === "idle" ? "start_record" : "stop"
+                  )
+                }
+                title="Record 5 seconds of your processed Mic DSP chain and loop it in your headphones"
+              >
+                <Radio size={10} />
+                {micTestState === "recording"
+                  ? "REC"
+                  : micTestState === "playing"
+                    ? "STOP"
+                    : "TEST"}
               </button>
             </>
           ) : (
@@ -547,15 +592,37 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
                 onClick={() => onMicHardwareMuteToggle?.(!micHwStatus?.muted)}
                 title={`Toggle Windows hardware mute on ${micHwStatus?.device_name ?? "Microphone"}`}
               >
-                {micHwStatus?.muted ? <MicOff size={11} /> : <Mic size={11} />}
-                {micHwStatus?.muted ? "MUTED" : "MIC"}
+                {micHwStatus?.muted ? <MicOff size={10} /> : <Mic size={10} />}
+                {micHwStatus?.muted ? "MUTE" : "MIC"}
               </button>
               <button
                 className={`led-btn ${!channel.personal_mute ? "solo" : ""}`}
                 onClick={() => onMuteToggle("personal", !channel.personal_mute)}
                 title="Toggle mic monitoring in your headphones"
               >
-                <Headphones size={11} /> MON
+                <Headphones size={10} /> MON
+              </button>
+              <button
+                className={`led-btn ${
+                  micTestState === "recording"
+                    ? "muted"
+                    : micTestState === "playing"
+                      ? "solo"
+                      : ""
+                }`}
+                onClick={() =>
+                  onMicTestAction?.(
+                    micTestState === "idle" ? "start_record" : "stop"
+                  )
+                }
+                title="Record 5 seconds of your processed Mic DSP chain and loop it in your headphones"
+              >
+                <Radio size={10} />
+                {micTestState === "recording"
+                  ? "REC"
+                  : micTestState === "playing"
+                    ? "STOP"
+                    : "TEST"}
               </button>
             </>
           )
@@ -592,61 +659,23 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
         )}
       </div>
 
-      {isMic && (
-        <div className="mic-strip-extras" onClick={(e) => e.stopPropagation()}>
+      {streamerMode && (
+        isMic ? (
+          <div className="led-btn strip-action-spacer" aria-hidden="true">
+            SOLO
+          </div>
+        ) : (
           <button
-            className={`led-btn mic-test-strip-btn ${
-              micTestState === "recording"
-                ? "muted"
-                : micTestState === "playing"
-                  ? "solo"
-                  : ""
-            }`}
-            onClick={() =>
-              onMicTestAction?.(
-                micTestState === "idle" ? "start_record" : "stop"
-              )
-            }
-            title="Record 5 seconds of your processed Mic DSP chain and loop it in your headphones"
+            className={`led-btn ${channel.solo ? "solo" : ""}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSoloToggle(!channel.solo);
+            }}
+            title="Solo Channel"
           >
-            <Radio size={10} />
-            {micTestState === "recording"
-              ? "REC 5s · STOP"
-              : micTestState === "playing"
-                ? "LOOPING · STOP"
-                : "TEST MIC (5s)"}
+            SOLO
           </button>
-          {!channel.personal_mute && (
-            <div className="sidetone-mini-row">
-              <span title="Headphone Sidetone Volume">MON</span>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={micSidetoneGain}
-                onChange={(e) =>
-                  onMicSidetoneGainChange?.(parseFloat(e.target.value))
-                }
-                onDoubleClick={() => onMicSidetoneGainChange?.(0.75)}
-                title={`Sidetone level: ${formatDb(faderToDb(micSidetoneGain))} (double-click to reset 0 dB)`}
-              />
-            </div>
-          )}
-        </div>
-      )}
-
-      {streamerMode && !isMic && (
-        <button
-          className={`led-btn ${channel.solo ? "solo" : ""}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onSoloToggle(!channel.solo);
-          }}
-          title="Solo Channel"
-        >
-          SOLO
-        </button>
+        )
       )}
 
       {/* Sonar-Style Drag & Drop Apps Box */}
