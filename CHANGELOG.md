@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.15] - 2026-12-27
+
 ### Added
 - **6 New Sleek Studio Themes (`themes.ts`, `index.css` — 30 Themes Total):** Added **Phantom Silver** (CNC-black obsidian & brushed platinum silver), **Jade Noir** (matte jet-ink & imperial jade with subtle gold), **Scarlet Carbon** (motorsport carbon-black & razor scarlet telemetry), **Sapphire Velvet** (midnight onyx & deep royal sapphire), **Champagne Slate** (warm charcoal-taupe audiophile desk & satin champagne), and **Aurora Glass** (polar-obsidian with northern-lights cyan & violet), each with matched EQ canvas, VU meter, and metallic fader palettes.
 
