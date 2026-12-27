@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Keyboard, X } from "lucide-react";
+import { mixerApi } from "../utils/tauriBridge";
 
 interface HotkeyRecorderProps {
   value: string;
@@ -112,17 +113,32 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
   const [hint, setHint] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
   useEffect(() => {
     if (!recording) return;
 
+    let finished = false;
+    let pollTimer: number | null = null;
+    let pollInFlight = false;
+
+    void mixerApi.setHotkeyRecording(true);
+
     const finishRecording = (nextSpec?: string) => {
+      if (finished) return;
+      finished = true;
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      void mixerApi.setHotkeyRecording(false);
       setRecording(false);
       setHeldMods([]);
       setHint(null);
       btnRef.current?.blur();
       if (nextSpec !== undefined) {
-        onChange(nextSpec);
+        onChangeRef.current(nextSpec);
       }
     };
 
@@ -212,13 +228,42 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
     window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("mousedown", onMouseDown, true);
     window.addEventListener("auxclick", onAuxClick, true);
+
+    // Poll Win32 raw key state (`GetAsyncKeyState`) while recording so shortcuts swallowed
+    // at the OS level by another app's `RegisterHotKey` (or AudioMix's own hotkeys) are still
+    // captured and cleanly reported as "already reserved / already assigned".
+    const startPollTimeout = window.setTimeout(() => {
+      if (finished) return;
+      pollTimer = window.setInterval(() => {
+        if (finished || pollInFlight) return;
+        pollInFlight = true;
+        void mixerApi
+          .pollHotkeyCapture(allowSingleKeyAndMouse)
+          .then((captured) => {
+            if (captured && !finished) {
+              finishRecording(captured);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            pollInFlight = false;
+          });
+      }, 40);
+    }, 120);
+
     return () => {
+      finished = true;
+      window.clearTimeout(startPollTimeout);
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+      }
+      void mixerApi.setHotkeyRecording(false);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("mousedown", onMouseDown, true);
       window.removeEventListener("auxclick", onAuxClick, true);
     };
-  }, [allowSingleKeyAndMouse, recording, onChange]);
+  }, [allowSingleKeyAndMouse, recording]);
 
   const unset = isUnset(value);
   const parts = unset

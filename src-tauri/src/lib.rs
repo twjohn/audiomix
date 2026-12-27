@@ -54,7 +54,7 @@ use crate::autostart::{
     SingleInstanceGuard,
 };
 use crate::hotkey::{
-    parse_push_to_vks, GlobalHotkeyManager, HotkeyAction, PushToManager,
+    parse_push_to_vks, poll_pressed_hotkey, GlobalHotkeyManager, HotkeyAction, PushToManager,
 };
 use crate::presets::{
     delete_user_preset, has_saved_session, list_all_presets, load_all_user_presets,
@@ -2350,6 +2350,20 @@ fn set_extra_hotkey(
     let copy = rt.preset.clone();
     save_last_session(&copy);
     Ok(copy)
+}
+
+#[tauri::command]
+fn set_hotkey_recording(state: State<'_, AppState>, active: bool) {
+    if let Ok(guard) = state.hotkey_mgr.lock() {
+        if let Some(mgr) = guard.as_ref() {
+            mgr.set_paused(active);
+        }
+    }
+}
+
+#[tauri::command]
+fn poll_hotkey_capture(allow_single_key_and_mouse: bool) -> Option<String> {
+    poll_pressed_hotkey(allow_single_key_and_mouse)
 }
 
 fn apply_mic_hardware_mute_state(app: &AppHandle, state: &AppState, muted: bool) {
@@ -4847,6 +4861,8 @@ pub fn run() {
             start_overlay_drag,
             set_overlay_hotkey,
             set_extra_hotkey,
+            set_hotkey_recording,
+            poll_hotkey_capture,
             set_push_to,
             set_quick_outputs,
             toggle_quick_output,

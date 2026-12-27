@@ -9,6 +9,7 @@
 //! - `OutputSwitch` (1-click Quick Output A ↔ B toggle)
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -91,6 +92,7 @@ pub struct GlobalHotkeyManager {
     #[cfg(windows)]
     thread_id: u32,
     pending: Arc<Mutex<Vec<UpdateRequest>>>,
+    paused: Arc<AtomicBool>,
 }
 
 impl GlobalHotkeyManager {
@@ -99,11 +101,13 @@ impl GlobalHotkeyManager {
         F: Fn(HotkeyAction) + Send + 'static,
     {
         let pending: Arc<Mutex<Vec<UpdateRequest>>> = Arc::new(Mutex::new(Vec::new()));
+        let paused = Arc::new(AtomicBool::new(false));
 
         #[cfg(windows)]
         {
             let (tid_tx, tid_rx) = mpsc::channel::<u32>();
             let pending_bg = Arc::clone(&pending);
+            let paused_bg = Arc::clone(&paused);
 
             std::thread::Builder::new()
                 .name("audiomix-global-hotkey".to_string())
@@ -137,8 +141,10 @@ impl GlobalHotkeyManager {
 
                     while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
                         if msg.message == WM_HOTKEY {
-                            if let Some(action) = HotkeyAction::from_win32_id(msg.wParam.0) {
-                                on_trigger(action);
+                            if !paused_bg.load(Ordering::Relaxed) {
+                                if let Some(action) = HotkeyAction::from_win32_id(msg.wParam.0) {
+                                    on_trigger(action);
+                                }
                             }
                         } else if msg.message == WM_UPDATE_HOTKEY {
                             let reqs: Vec<UpdateRequest> = pending_bg
@@ -222,14 +228,24 @@ impl GlobalHotkeyManager {
                 .expect("failed to spawn global hotkey thread");
 
             let thread_id = tid_rx.recv().unwrap_or(0);
-            Self { thread_id, pending }
+            Self {
+                thread_id,
+                pending,
+                paused,
+            }
         }
 
         #[cfg(not(windows))]
         {
             let _ = (initial_bindings, on_trigger);
-            Self { pending }
+            Self { pending, paused }
         }
+    }
+
+    /// Temporarily suppress firing registered AudioMix hotkeys while the user is recording
+    /// a new shortcut in Settings (so pressing an existing shortcut doesn't toggle HUD/mute).
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
     }
 
     /// Update a specific action's active global shortcut live without restarting AudioMix.
@@ -593,5 +609,203 @@ impl PushToManager {
         }
         cvar.notify_all();
         Ok(())
+    }
+}
+
+/// Poll raw Win32 key state (`GetAsyncKeyState`) while the UI hotkey recorder is active.
+///
+/// Windows `RegisterHotKey` intercepts globally reserved shortcuts (owned by Windows,
+/// NVIDIA Overlay, SteelSeries GG, or AudioMix itself) before WebView2 receives `keydown`.
+/// Polling `GetAsyncKeyState` ONLY while recording catches those swallowed combos so the UI
+/// can still pass them to the backend and display an exact conflict / already-reserved error
+/// instead of silently resetting to "Press keys...".
+pub fn poll_pressed_hotkey(allow_single_key_and_mouse: bool) -> Option<String> {
+    #[cfg(windows)]
+    unsafe {
+        let is_down = |vk: i32| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
+
+        // Let Escape cancel recording via WebView2 keydown
+        if is_down(0x1B) {
+            return None;
+        }
+
+        let ctrl = is_down(0x11);
+        let alt = is_down(0x12);
+        let shift = is_down(0x10);
+        let win = is_down(0x5B) || is_down(0x5C);
+
+        let mut mods: Vec<&'static str> = Vec::with_capacity(4);
+        if ctrl {
+            mods.push("Ctrl");
+        }
+        if alt {
+            mods.push("Alt");
+        }
+        if shift {
+            mods.push("Shift");
+        }
+        if win {
+            mods.push("Win");
+        }
+
+        if allow_single_key_and_mouse {
+            if is_down(0x04) {
+                return Some("Mouse3".to_string());
+            }
+            if is_down(0x05) {
+                return Some("Mouse4".to_string());
+            }
+            if is_down(0x06) {
+                return Some("Mouse5".to_string());
+            }
+            // Standalone right-side modifiers for Push-to-Mute / Push-to-Talk
+            if mods.len() == 1 {
+                if is_down(0xA3) {
+                    return Some("RightCtrl".to_string());
+                }
+                if is_down(0xA5) {
+                    return Some("RightAlt".to_string());
+                }
+                if is_down(0xA1) {
+                    return Some("RightShift".to_string());
+                }
+            }
+        }
+
+        const MAIN_KEYS: &[(i32, &str, bool)] = &[
+            // Function keys F1..F24 (standalone allowed)
+            (0x70, "F1", true),
+            (0x71, "F2", true),
+            (0x72, "F3", true),
+            (0x73, "F4", true),
+            (0x74, "F5", true),
+            (0x75, "F6", true),
+            (0x76, "F7", true),
+            (0x77, "F8", true),
+            (0x78, "F9", true),
+            (0x79, "F10", true),
+            (0x7A, "F11", true),
+            (0x7B, "F12", true),
+            (0x7C, "F13", true),
+            (0x7D, "F14", true),
+            (0x7E, "F15", true),
+            (0x7F, "F16", true),
+            (0x80, "F17", true),
+            (0x81, "F18", true),
+            (0x82, "F19", true),
+            (0x83, "F20", true),
+            (0x84, "F21", true),
+            (0x85, "F22", true),
+            (0x86, "F23", true),
+            (0x87, "F24", true),
+            // Numpad (standalone allowed)
+            (0x60, "Num0", true),
+            (0x61, "Num1", true),
+            (0x62, "Num2", true),
+            (0x63, "Num3", true),
+            (0x64, "Num4", true),
+            (0x65, "Num5", true),
+            (0x66, "Num6", true),
+            (0x67, "Num7", true),
+            (0x68, "Num8", true),
+            (0x69, "Num9", true),
+            (0x6A, "Num*", true),
+            (0x6B, "Num+", true),
+            (0x6D, "Num-", true),
+            (0x6E, "Num.", true),
+            (0x6F, "Num/", true),
+            // Standalone navigation / utility keys
+            (0x13, "Pause", true),
+            (0x91, "ScrollLock", true),
+            (0x2D, "Insert", true),
+            (0x24, "Home", true),
+            (0x23, "End", true),
+            (0x21, "PageUp", true),
+            (0x22, "PageDown", true),
+            // Letters A..Z
+            (0x41, "A", false),
+            (0x42, "B", false),
+            (0x43, "C", false),
+            (0x44, "D", false),
+            (0x45, "E", false),
+            (0x46, "F", false),
+            (0x47, "G", false),
+            (0x48, "H", false),
+            (0x49, "I", false),
+            (0x4A, "J", false),
+            (0x4B, "K", false),
+            (0x4C, "L", false),
+            (0x4D, "M", false),
+            (0x4E, "N", false),
+            (0x4F, "O", false),
+            (0x50, "P", false),
+            (0x51, "Q", false),
+            (0x52, "R", false),
+            (0x53, "S", false),
+            (0x54, "T", false),
+            (0x55, "U", false),
+            (0x56, "V", false),
+            (0x57, "W", false),
+            (0x58, "X", false),
+            (0x59, "Y", false),
+            (0x5A, "Z", false),
+            // Digits 0..9
+            (0x30, "0", false),
+            (0x31, "1", false),
+            (0x32, "2", false),
+            (0x33, "3", false),
+            (0x34, "4", false),
+            (0x35, "5", false),
+            (0x36, "6", false),
+            (0x37, "7", false),
+            (0x38, "8", false),
+            (0x39, "9", false),
+            // Arrows & editing keys
+            (0x25, "Left", false),
+            (0x26, "Up", false),
+            (0x27, "Right", false),
+            (0x28, "Down", false),
+            (0x20, "Space", false),
+            (0x09, "Tab", false),
+            (0x08, "Backspace", false),
+            (0x14, "CapsLock", false),
+            (0x2E, "Delete", false),
+            // OEM punctuation
+            (0xC0, "`", false),
+            (0xBD, "-", false),
+            (0xBB, "=", false),
+            (0xDB, "[", false),
+            (0xDD, "]", false),
+            (0xDC, "\\", false),
+            (0xBA, ";", false),
+            (0xDE, "'", false),
+            (0xBC, ",", false),
+            (0xBE, ".", false),
+            (0xBF, "/", false),
+        ];
+
+        for &(vk, token, standalone_ok) in MAIN_KEYS {
+            if is_down(vk) {
+                if !allow_single_key_and_mouse && mods.is_empty() && !standalone_ok {
+                    // Let WebView2 display the "Add Ctrl, Alt, or Shift" hint instead of returning bare letter
+                    return None;
+                }
+                if mods.is_empty() {
+                    return Some(token.to_string());
+                } else {
+                    let mut out = mods.join("+");
+                    out.push('+');
+                    out.push_str(token);
+                    return Some(out);
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = allow_single_key_and_mouse;
+        None
     }
 }

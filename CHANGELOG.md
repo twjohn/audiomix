@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Reserved & Swallowed Hotkey Detection (`hotkey.rs`, `lib.rs`, `tauriBridge.ts`, `HotkeyRecorder.tsx`):** Added Win32 raw key-state capture (`poll_hotkey_capture` via `GetAsyncKeyState`) and temporary hotkey pause (`set_hotkey_recording`) while recording shortcuts in Settings. Pressing a combo already claimed by Windows or another app (such as `Ctrl+Alt+M`) or by another AudioMix slot now gets detected immediately and shows the exact "already reserved / already assigned" warning instead of silently resetting to "Press keys...", and stabilized `HotkeyRecorder`'s `onChange` ref so background UI refreshes never re-attach key listeners mid-combo.
+
 ## [1.5.9] - 2026-12-26
 
 ### Fixed

@@ -694,6 +694,16 @@ export const mixerApi = {
     return invoke<boolean>("install_boot_task");
   },
 
+  async setHotkeyRecording(active: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("set_hotkey_recording", { active });
+  },
+
+  async pollHotkeyCapture(allowSingleKeyAndMouse: boolean): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>("poll_hotkey_capture", { allowSingleKeyAndMouse });
+  },
+
   async subscribeMeters(cb: (frame: MeterFrame) => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return listen<MeterFrame>("mixer://meters", (e) => cb(e.payload));
