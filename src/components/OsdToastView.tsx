@@ -49,8 +49,10 @@ export const OsdToastView: React.FC = () => {
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     let unlisten: (() => void) | null = null;
     void listen<OsdToastPayload>("mixer://osd-toast", (ev) => {
+      if (cancelled) return;
       const payload = ev.payload;
       setToast(payload);
       setVisible(true);
@@ -61,10 +63,15 @@ export const OsdToastView: React.FC = () => {
         setVisible(false);
       }, Math.max(600, payload.duration_ms));
     }).then((fn) => {
-      unlisten = fn;
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     });
 
     return () => {
+      cancelled = true;
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
       }

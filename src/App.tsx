@@ -133,6 +133,8 @@ export default function App() {
     loadCustomColors()
   );
   const [miniPinned, setMiniPinned] = useState(false);
+  const [presetRevision, setPresetRevision] = useState(0);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const [compactFaders, setCompactFaders] = useState(() =>
     typeof window !== "undefined" ? window.innerHeight <= 800 : false
   );
@@ -218,82 +220,139 @@ export default function App() {
   }, [applyTrimOverrides, showToast]);
 
   useEffect(() => {
-    let unlistenMeters: (() => void) | null = null;
-    let unlistenSpectrum: (() => void) | null = null;
-    let unlistenDevices: (() => void) | null = null;
-    let unlistenSessions: (() => void) | null = null;
-    let unlistenMicHw: (() => void) | null = null;
-    let unlistenPreset: (() => void) | null = null;
-    let unlistenMini: (() => void) | null = null;
-    let unlistenMaster: (() => void) | null = null;
-    let unlistenChatMix: (() => void) | null = null;
-    let unlistenAutoRouted: (() => void) | null = null;
+    let cancelled = false;
+    const unlisteners: (() => void)[] = [];
+    const track = (p: Promise<() => void>) =>
+      p.then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlisteners.push(fn);
+        }
+      });
+
+    // Attach all Tauri event listeners IMMEDIATELY before slow device/session queries so
+    // startup events like `mixer://mini-mode` are never dropped and StrictMode never leaks them.
+    const listenerPromises: Promise<void>[] = [
+      track(
+        mixerApi.subscribeMeters((frame) => {
+          meterRef.current = frame;
+        })
+      ),
+      track(
+        mixerApi.subscribeDevicesChanged(() => {
+          if (cancelled) return;
+          void refreshDevicesAndSessions();
+          void mixerApi.getMixerState().then((s) => {
+            if (!cancelled) setPreset(s);
+          });
+        })
+      ),
+      track(
+        mixerApi.subscribeSessions((list) => {
+          if (!cancelled) setSessions(applyTrimOverrides(list));
+        })
+      ),
+      track(
+        mixerApi.subscribeMicHwStatus((status) => {
+          if (!cancelled) setMicHwStatus(status);
+        })
+      ),
+      track(
+        mixerApi.subscribePresetChanged((updated) => {
+          if (cancelled) return;
+          setPreset(updated);
+          setPresetRevision((r) => r + 1);
+          showToast(`Loaded preset "${updated.name}"`);
+        })
+      ),
+      track(
+        mixerApi.subscribeStateSync((updated) => {
+          if (cancelled) return;
+          setPreset(updated);
+        })
+      ),
+      track(
+        mixerApi.subscribeMiniMode((payload) => {
+          if (cancelled || !isOverlayWindow) return;
+          setMiniPinned(payload.pinned);
+          if (payload.enabled) {
+            void mixerApi.getMixerState().then((s) => {
+              if (!cancelled) setPreset(s);
+            });
+            void refreshDevicesAndSessions();
+          }
+        })
+      ),
+      track(
+        mixerApi.subscribeMasterSync((payload) => {
+          if (cancelled) return;
+          setPreset((prev) => ({
+            ...prev,
+            personal_master_fader: payload.fader,
+            personal_master_mute: payload.mute,
+          }));
+        })
+      ),
+      track(
+        mixerApi.subscribeChatMixSync((value) => {
+          if (cancelled) return;
+          setPreset((prev) => ({
+            ...prev,
+            chatmix: value,
+          }));
+        })
+      ),
+      track(
+        mixerApi.subscribeAutoRouted((summary) => {
+          if (cancelled) return;
+          void mixerApi.getMixerState().then((s) => {
+            if (!cancelled) setPreset(s);
+          });
+          if (summary.length > 0) {
+            showToast(`Auto-routed ${summary.join(", ")}`);
+          }
+        })
+      ),
+    ];
+
+    if (!isOverlayWindow) {
+      listenerPromises.push(
+        track(
+          mixerApi.subscribeSpectrum((bins) => {
+            spectrumRef.current = bins;
+          })
+        )
+      );
+    }
 
     (async () => {
-      const [initialState, presetList, bootEnabled, versionStr] = await Promise.all([
-        mixerApi.getMixerState(),
-        mixerApi.listPresets(),
-        mixerApi.getAutostartEnabled(),
-        mixerApi.getAppVersion(),
-      ]);
+      await Promise.all(listenerPromises);
+      if (cancelled) return;
+
+      const [initialState, presetList, bootEnabled, versionStr, pinnedNow] =
+        await Promise.all([
+          mixerApi.getMixerState(),
+          mixerApi.listPresets(),
+          mixerApi.getAutostartEnabled(),
+          mixerApi.getAppVersion(),
+          isOverlayWindow ? mixerApi.getMiniPinned() : Promise.resolve(false),
+        ]);
+      if (cancelled) return;
       setPreset(initialState);
       setPresets(presetList);
       setAutostartEnabled(bootEnabled);
       setAppVersion(versionStr);
+      if (isOverlayWindow) {
+        setMiniPinned(pinnedNow);
+      }
       await refreshDevicesAndSessions();
-
-      unlistenMeters = await mixerApi.subscribeMeters((frame) => {
-        meterRef.current = frame;
-      });
-      unlistenSpectrum = await mixerApi.subscribeSpectrum((bins) => {
-        spectrumRef.current = bins;
-      });
-      unlistenDevices = await mixerApi.subscribeDevicesChanged(() => {
-        void refreshDevicesAndSessions();
-        void mixerApi.getMixerState().then(setPreset);
-      });
-      unlistenSessions = await mixerApi.subscribeSessions((list) => {
-        setSessions(applyTrimOverrides(list));
-      });
-      unlistenMicHw = await mixerApi.subscribeMicHwStatus((status) => {
-        setMicHwStatus(status);
-      });
-      unlistenPreset = await mixerApi.subscribePresetChanged((updated) => {
-        setPreset(updated);
-        showToast(`Loaded preset "${updated.name}"`);
-      });
-      unlistenMini = await mixerApi.subscribeMiniMode((payload) => {
-        if (isOverlayWindow) {
-          setMiniPinned(payload.pinned);
-          if (payload.enabled) {
-            void mixerApi.getMixerState().then(setPreset);
-            void refreshDevicesAndSessions();
-          }
-        }
-      });
-      unlistenMaster = await mixerApi.subscribeMasterSync((payload) => {
-        setPreset((prev) => ({
-          ...prev,
-          personal_master_fader: payload.fader,
-          personal_master_mute: payload.mute,
-        }));
-      });
-      unlistenChatMix = await mixerApi.subscribeChatMixSync((value) => {
-        setPreset((prev) => ({
-          ...prev,
-          chatmix: value,
-        }));
-      });
-      unlistenAutoRouted = await mixerApi.subscribeAutoRouted((summary) => {
-        void mixerApi.getMixerState().then(setPreset);
-        if (summary.length > 0) {
-          showToast(`Auto-routed ${summary.join(", ")}`);
-        }
-      });
     })();
 
     const onWindowFocus = () => {
-      void mixerApi.getMixerState().then(setPreset);
+      void mixerApi.getMixerState().then((s) => {
+        if (!cancelled) setPreset(s);
+      });
       void refreshDevicesAndSessions();
     };
     const onStorageSync = () => {
@@ -308,25 +367,23 @@ export default function App() {
     window.addEventListener("storage", onStorageSync);
 
     return () => {
+      cancelled = true;
       window.removeEventListener("focus", onWindowFocus);
       window.removeEventListener("storage", onStorageSync);
-      unlistenMeters?.();
-      unlistenSpectrum?.();
-      unlistenDevices?.();
-      unlistenSessions?.();
-      unlistenMicHw?.();
-      unlistenPreset?.();
-      unlistenMini?.();
-      unlistenMaster?.();
-      unlistenChatMix?.();
-      unlistenAutoRouted?.();
+      for (const fn of unlisteners) {
+        fn();
+      }
+      dragCleanupRef.current?.();
     };
   }, [applyTrimOverrides, isOverlayWindow, refreshDevicesAndSessions, showToast]);
 
-  // Keep backend RT spectrum tap aligned with the selected channel strip
+  // Keep backend RT spectrum tap aligned with the Main Console's selected channel strip
+  // (never let the overlay window hijack selected_channel back to "game" on mount).
   useEffect(() => {
-    mixerApi.setSelectedChannel(selectedChannel);
-  }, [selectedChannel]);
+    if (!isOverlayWindow) {
+      mixerApi.setSelectedChannel(selectedChannel);
+    }
+  }, [selectedChannel, isOverlayWindow]);
 
   const updateChannelLocal = useCallback(
     (chId: ChannelId, patch: (c: MixerPreset["channels"][number]) => MixerPreset["channels"][number]) => {
@@ -716,6 +773,7 @@ export default function App() {
     try {
       const loaded = await mixerApi.applyPreset(name);
       setPreset(loaded);
+      setPresetRevision((r) => r + 1);
       showToast(`Loaded preset "${loaded.name}"`);
     } catch (err) {
       showToast(String(err), true);
@@ -735,7 +793,8 @@ export default function App() {
 
   const handleDeletePreset = async (name: string) => {
     try {
-      await mixerApi.deletePreset(name);
+      const updatedPreset = await mixerApi.deletePreset(name);
+      setPreset(updatedPreset);
       const updated = await mixerApi.listPresets();
       setPresets(updated);
       showToast(`Deleted preset "${name}"`);
@@ -763,6 +822,7 @@ export default function App() {
     try {
       const imported = await mixerApi.importPresetJson(json);
       setPreset(imported);
+      setPresetRevision((r) => r + 1);
       showToast(`Imported preset "${imported.name}"`);
     } catch (err) {
       showToast(String(err), true);
@@ -795,6 +855,7 @@ export default function App() {
   const handleStartAppDrag = useCallback(
     (session: AppAudioSession, e: React.PointerEvent) => {
       e.preventDefault();
+      dragCleanupRef.current?.();
       setDragState({
         session,
         x: e.clientX,
@@ -823,9 +884,23 @@ export default function App() {
         });
       };
 
-      const onUp = (ev: PointerEvent) => {
+      const cleanup = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("blur", onCancel);
+        if (dragCleanupRef.current === cleanup) {
+          dragCleanupRef.current = null;
+        }
+      };
+
+      const onCancel = () => {
+        cleanup();
+        setDragState(null);
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        cleanup();
         const over = findDropTarget(ev.clientX, ev.clientY);
         setDragState(null);
         if (over === "unassigned") {
@@ -835,8 +910,11 @@ export default function App() {
         }
       };
 
+      dragCleanupRef.current = cleanup;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("blur", onCancel);
     },
     [handleAssignApp]
   );
@@ -1554,6 +1632,7 @@ export default function App() {
         <DspPanel
           channel={activeChannel}
           channelIndex={selectedIndex}
+          presetRevision={presetRevision}
           channelColor={resolveChannelColor(activeChannel.id, customColors)}
           streamerMode={preset.streamer_mode}
           nativeVirtualSpeakers={preset.native_virtual_speakers ?? false}
@@ -1640,6 +1719,7 @@ export default function App() {
           onClose={() => setSonarImportOpen(false)}
           onImported={(imported, msg) => {
             setPreset(imported);
+            setPresetRevision((r) => r + 1);
             void mixerApi.listPresets().then(setPresets);
             void refreshDevicesAndSessions();
             showToast(msg);

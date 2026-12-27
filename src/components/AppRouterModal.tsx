@@ -308,6 +308,12 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
     [preset.hidden_apps]
   );
 
+  useEffect(() => {
+    if (appFilter === "hidden" && preset.hidden_apps.length === 0) {
+      setAppFilter("all");
+    }
+  }, [appFilter, preset.hidden_apps.length]);
+
   const isVirtualDsp = Boolean(
     preset.native_virtual_speakers || preset.virtual_dsp_mode
   );
@@ -2327,6 +2333,9 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                               .pickJsonFile("Restore AudioMix Full Backup (.json)")
                               .then((json) => {
                                 if (json) onImportFullBackup(json);
+                              })
+                              .catch((err) => {
+                                console.error("Failed to read backup file:", err);
                               });
                           } else {
                             backupInputRef.current?.click();

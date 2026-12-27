@@ -133,11 +133,11 @@ impl ChannelEnhancer {
 
     fn recompute_bass(&mut self) {
         let db = self.config.bass_boost_db.clamp(0.0, 12.0);
-        self.bass_shelf = if db > 0.05 {
-            compute_low_shelf(85.0, db, 0.72, self.sample_rate)
-        } else {
-            BiquadCoeffs::BYPASS
-        };
+        if db > 0.05 {
+            self.bass_shelf = compute_low_shelf(85.0, db, 0.72, self.sample_rate);
+        }
+        // When bass_boost_db drops to 0, keep the last low-shelf coefficients intact while
+        // `bass_mix` smoothly crossfades 1.0 -> 0.0 over 10 ms to avoid an abrupt bypass click.
     }
 
     #[inline]

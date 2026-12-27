@@ -124,11 +124,12 @@ mod imp {
         IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
-        STGM_READ,
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        COINIT_MULTITHREADED, STGM_READ,
     };
     use windows::Win32::System::WinRT::{
-        RoGetActivationFactory, RoInitialize, WindowsCreateString, RO_INIT_MULTITHREADED,
+        RoGetActivationFactory, RoInitialize, RoUninitialize, WindowsCreateString,
+        RO_INIT_MULTITHREADED,
     };
 
     use super::RenderEndpointInfo;
@@ -218,11 +219,10 @@ mod imp {
                 return Vec::new();
             };
             if let Ok(def) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
-                default_id = def
-                    .GetId()
-                    .ok()
-                    .and_then(|p| p.to_string().ok())
-                    .unwrap_or_default();
+                if let Ok(pw) = def.GetId() {
+                    default_id = pw.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(pw.0 as *const c_void));
+                }
             }
             let Ok(collection) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
                 return Vec::new();
@@ -233,11 +233,13 @@ mod imp {
                     continue;
                 };
                 let name = device_friendly_name(&dev);
-                let id = dev
-                    .GetId()
-                    .ok()
-                    .and_then(|p| p.to_string().ok())
-                    .unwrap_or_default();
+                let id = if let Ok(pw) = dev.GetId() {
+                    let s = pw.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(pw.0 as *const c_void));
+                    s
+                } else {
+                    String::new()
+                };
                 if !id.is_empty() && !name.is_empty() {
                     raw_list.push((id, name));
                 }
@@ -380,8 +382,33 @@ mod imp {
         Ok(matched)
     }
 
-    unsafe fn open_audio_policy_factory() -> Result<*mut c_void, String> {
-        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    struct RoGuard(bool);
+
+    impl RoGuard {
+        fn init() -> Self {
+            Self(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok())
+        }
+    }
+
+    impl Drop for RoGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { RoUninitialize() };
+            }
+        }
+    }
+
+    struct RawComPtr(*mut c_void);
+
+    impl Drop for RawComPtr {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { com_release(self.0) };
+            }
+        }
+    }
+
+    unsafe fn open_audio_policy_factory() -> Result<RawComPtr, String> {
         let class_name = HSTRING::from("Windows.Media.Internal.AudioPolicyConfig");
 
         if let Ok(unk) = RoGetActivationFactory::<windows::core::IUnknown>(&class_name) {
@@ -390,7 +417,7 @@ mod imp {
                 .is_ok()
                 && !ptr.is_null()
             {
-                return Ok(ptr);
+                return Ok(RawComPtr(ptr));
             }
             let mut ptr_legacy: *mut c_void = std::ptr::null_mut();
             if windows::core::Interface::query(
@@ -401,7 +428,7 @@ mod imp {
             .is_ok()
                 && !ptr_legacy.is_null()
             {
-                return Ok(ptr_legacy);
+                return Ok(RawComPtr(ptr_legacy));
             }
         }
 
@@ -426,9 +453,10 @@ mod imp {
         };
 
         let _com = ComGuard::init();
+        let _ro = RoGuard::init();
         unsafe {
             let factory = open_audio_policy_factory()?;
-            let vtbl = *(factory as *const *const *const c_void);
+            let vtbl = *(factory.0 as *const *const *const c_void);
             let set_fn: unsafe extern "system" fn(
                 *mut c_void,
                 u32,
@@ -447,11 +475,11 @@ mod imp {
             };
 
             let raw_hstr = std::mem::transmute_copy::<HSTRING, *mut c_void>(&hstring_dev);
-            let hr1 = set_fn(factory, pid, eRender, eMultimedia, raw_hstr);
-            let hr2 = set_fn(factory, pid, eRender, eConsole, raw_hstr);
-            let _hr3 = set_fn(factory, pid, eRender, eCommunications, raw_hstr);
+            let hr1 = set_fn(factory.0, pid, eRender, eMultimedia, raw_hstr);
+            let hr2 = set_fn(factory.0, pid, eRender, eConsole, raw_hstr);
+            let _hr3 = set_fn(factory.0, pid, eRender, eCommunications, raw_hstr);
             drop(hstring_dev);
-            com_release(factory);
+            drop(factory);
 
             if hr1.is_err() && hr2.is_err() {
                 return Err(format!(

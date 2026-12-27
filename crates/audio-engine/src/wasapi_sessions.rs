@@ -488,14 +488,20 @@ mod imp {
                     muted = simple_vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
                 }
 
-                // Sync stereo L/R Pan balance onto routed Windows playback sessions
+                // Sync stereo L/R Pan balance onto routed Windows playback sessions (and reset
+                // to centered 1.0/1.0 when unassigned so previously panned apps don't stay lopsided).
                 if kind == SessionKind::Playback {
-                    if let (Some(ch), Some(tgt)) = (assigned_channel, targets) {
+                    if let Some(tgt) = targets {
                         if let Ok(chan_vol) = ctrl.cast::<IChannelAudioVolume>() {
                             let ch_count = chan_vol.GetChannelCount().unwrap_or(0);
                             if ch_count >= 2 {
-                                let pl = tgt.pans_l[ch.index()].clamp(0.0, 1.0);
-                                let pr = tgt.pans_r[ch.index()].clamp(0.0, 1.0);
+                                let (pl, pr) = match assigned_channel {
+                                    Some(ch) => (
+                                        tgt.pans_l[ch.index()].clamp(0.0, 1.0),
+                                        tgt.pans_r[ch.index()].clamp(0.0, 1.0),
+                                    ),
+                                    None => (1.0, 1.0),
+                                };
                                 let _ = chan_vol.SetChannelVolume(0, pl, std::ptr::null());
                                 let _ = chan_vol.SetChannelVolume(1, pr, std::ptr::null());
                             }
@@ -885,33 +891,37 @@ mod imp {
                 // 2. Selected physical microphone capture endpoint for MIC VU meter
                 // (never meter a Virtual Cable capture endpoint even if Windows temporarily set one as default!)
                 let mut target_cap_dev = None;
-                if let Ok(cap_col) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) {
-                    let count = cap_col.GetCount().unwrap_or(0);
-                    let wanted = mic_device
-                        .map(|s| s.trim().to_ascii_lowercase())
-                        .filter(|s| !s.is_empty());
-                    for i in 0..count {
-                        let Ok(dev) = cap_col.Item(i) else {
-                            continue;
-                        };
-                        let name = dev
-                            .OpenPropertyStore(STGM_READ)
-                            .ok()
-                            .and_then(|st| st.GetValue(&PKEY_Device_FriendlyName).ok())
-                            .map(|v| v.to_string())
-                            .unwrap_or_default();
-                        let n_low = name.to_ascii_lowercase();
-                        if let Some(ref w) = wanted {
+                let wanted = mic_device
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty());
+
+                // When an explicit mic is selected, search active capture endpoints for it first.
+                if let Some(ref w) = wanted {
+                    if let Ok(cap_col) =
+                        enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
+                    {
+                        let count = cap_col.GetCount().unwrap_or(0);
+                        for i in 0..count {
+                            let Ok(dev) = cap_col.Item(i) else {
+                                continue;
+                            };
+                            let name = dev
+                                .OpenPropertyStore(STGM_READ)
+                                .ok()
+                                .and_then(|st| st.GetValue(&PKEY_Device_FriendlyName).ok())
+                                .map(|v| v.to_string())
+                                .unwrap_or_default();
+                            let n_low = name.to_ascii_lowercase();
                             if n_low == *w || n_low.contains(w) || w.contains(&n_low) {
                                 target_cap_dev = Some(dev);
                                 break;
                             }
-                        } else if !name.is_empty() && !is_virtual_audio_device_name(&name) {
-                            target_cap_dev = Some(dev);
-                            break;
                         }
                     }
                 }
+
+                // For Default Microphone (wanted == None) or fallback if saved mic is unplugged,
+                // prefer Windows' actual Default Communications / Default Multimedia capture mic.
                 if target_cap_dev.is_none() {
                     if let Ok(def_dev) = enumerator
                         .GetDefaultAudioEndpoint(eCapture, eCommunications)
@@ -925,6 +935,30 @@ mod imp {
                             .unwrap_or_default();
                         if !is_virtual_audio_device_name(&def_name) {
                             target_cap_dev = Some(def_dev);
+                        }
+                    }
+                }
+
+                // Final fallback: first non-virtual physical capture device
+                if target_cap_dev.is_none() {
+                    if let Ok(cap_col) =
+                        enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
+                    {
+                        let count = cap_col.GetCount().unwrap_or(0);
+                        for i in 0..count {
+                            let Ok(dev) = cap_col.Item(i) else {
+                                continue;
+                            };
+                            let name = dev
+                                .OpenPropertyStore(STGM_READ)
+                                .ok()
+                                .and_then(|st| st.GetValue(&PKEY_Device_FriendlyName).ok())
+                                .map(|v| v.to_string())
+                                .unwrap_or_default();
+                            if !name.is_empty() && !is_virtual_audio_device_name(&name) {
+                                target_cap_dev = Some(dev);
+                                break;
+                            }
                         }
                     }
                 }

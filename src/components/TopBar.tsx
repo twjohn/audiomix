@@ -250,6 +250,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                             .pickJsonFile("Import AudioMix Preset (.json)")
                             .then((json) => {
                               if (json) onImportJson(json);
+                            })
+                            .catch((err) => {
+                              console.error("Failed to pick preset JSON:", err);
                             });
                         } else {
                           fileInputRef.current?.click();

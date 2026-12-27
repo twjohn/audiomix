@@ -523,9 +523,9 @@ export const mixerApi = {
     return invoke<PresetSummary>("save_preset", { name });
   },
 
-  async deletePreset(name: string): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke("delete_preset", { name });
+  async deletePreset(name: string): Promise<MixerPreset> {
+    if (!isTauriRuntime()) return fallbackPreset();
+    return invoke<MixerPreset>("delete_preset", { name });
   },
 
   async exportPresetJson(): Promise<string> {
@@ -702,6 +702,18 @@ export const mixerApi = {
   async pollHotkeyCapture(allowSingleKeyAndMouse: boolean): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     return invoke<string | null>("poll_hotkey_capture", { allowSingleKeyAndMouse });
+  },
+
+  async getMiniPinned(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("get_mini_pinned");
+  },
+
+  async subscribeStateSync(
+    cb: (preset: MixerPreset) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<MixerPreset>("mixer://state-sync", (e) => cb(e.payload));
   },
 
   async subscribeMeters(cb: (frame: MeterFrame) => void): Promise<UnlistenFn> {

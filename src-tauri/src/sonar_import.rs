@@ -96,11 +96,17 @@ pub struct SonarConfigSummary {
 /// Safely open SteelSeries GG Sonar's SQLite DB strictly read-only.
 /// Falls back to a temporary snapshot copy if SteelSeries GG holds a WAL lock.
 struct ReadonlySonarDb {
-    conn: Connection,
+    conn: Option<Connection>,
     temp_copy: Option<PathBuf>,
 }
 
 impl ReadonlySonarDb {
+    fn conn(&self) -> &Connection {
+        self.conn
+            .as_ref()
+            .expect("ReadonlySonarDb connection is open until Drop")
+    }
+
     fn open(path: &Path) -> Result<Self, String> {
         if !path.exists() {
             return Err(format!(
@@ -113,13 +119,14 @@ impl ReadonlySonarDb {
         if let Ok(conn) = Connection::open_with_flags(path, flags) {
             if conn.prepare("SELECT key FROM key_value LIMIT 1").is_ok() {
                 return Ok(Self {
-                    conn,
+                    conn: Some(conn),
                     temp_copy: None,
                 });
             }
         }
 
-        // Snapshot copy fallback when Sonar service holds an active WAL/SHM lock
+        // Snapshot copy fallback when Sonar service holds an active WAL/SHM lock.
+        // Also copy sibling -wal/-shm files so recent uncheckpointed Sonar edits are visible.
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
@@ -127,17 +134,27 @@ impl ReadonlySonarDb {
         let temp_path = std::env::temp_dir().join(format!("audiomix_sonar_snap_{stamp}.db"));
         fs::copy(path, &temp_path)
             .map_err(|e| format!("Failed to read Sonar database snapshot: {e}"))?;
+        for suffix in ["-wal", "-shm"] {
+            let mut src_os = path.as_os_str().to_os_string();
+            src_os.push(suffix);
+            let src_sidecar = PathBuf::from(src_os);
+            if src_sidecar.is_file() {
+                let mut dst_os = temp_path.as_os_str().to_os_string();
+                dst_os.push(suffix);
+                let _ = fs::copy(&src_sidecar, PathBuf::from(dst_os));
+            }
+        }
         let conn = Connection::open_with_flags(&temp_path, flags)
             .map_err(|e| format!("Failed to open Sonar SQLite snapshot: {e}"))?;
         Ok(Self {
-            conn,
+            conn: Some(conn),
             temp_copy: Some(temp_path),
         })
     }
 
     fn read_key_values(&self) -> Result<HashMap<String, String>, String> {
         let mut stmt = self
-            .conn
+            .conn()
             .prepare("SELECT key, value FROM key_value")
             .map_err(|e| format!("Failed to query Sonar key_value table: {e}"))?;
         let rows = stmt
@@ -157,7 +174,7 @@ impl ReadonlySonarDb {
 
     fn read_selected_configs(&self) -> Result<HashMap<ChannelId, (String, Value)>, String> {
         let mut stmt = self
-            .conn
+            .conn()
             .prepare(
                 "SELECT s.vad, c.name, c.data
                  FROM selected_config s
@@ -185,7 +202,7 @@ impl ReadonlySonarDb {
     }
 
     fn count_configs(&self) -> usize {
-        self.conn
+        self.conn()
             .query_row("SELECT COUNT(*) FROM configs", [], |r| r.get::<_, i64>(0))
             .unwrap_or(0)
             .max(0) as usize
@@ -194,8 +211,16 @@ impl ReadonlySonarDb {
 
 impl Drop for ReadonlySonarDb {
     fn drop(&mut self) {
+        // Close SQLite connection BEFORE deleting snapshot files so Windows doesn't reject
+        // fs::remove_file with ERROR_SHARING_VIOLATION.
+        self.conn.take();
         if let Some(p) = &self.temp_copy {
             let _ = fs::remove_file(p);
+            for suffix in ["-wal", "-shm"] {
+                let mut os = p.as_os_str().to_os_string();
+                os.push(suffix);
+                let _ = fs::remove_file(PathBuf::from(os));
+            }
         }
     }
 }
@@ -640,7 +665,7 @@ pub fn list_sonar_configs_for_channel(
     let vad = channel_to_vad(channel);
 
     let selected_id: Option<String> = db
-        .conn
+        .conn()
         .query_row(
             "SELECT config_id FROM selected_config WHERE vad = ?1",
             [vad],
@@ -649,7 +674,7 @@ pub fn list_sonar_configs_for_channel(
         .ok();
 
     let mut stmt = db
-        .conn
+        .conn()
         .prepare(
             "SELECT id, name, is_favorite FROM configs WHERE vad = ?1 ORDER BY is_favorite DESC, name ASC",
         )
@@ -685,7 +710,7 @@ pub fn load_sonar_config_dsp(
     let vad = channel_to_vad(channel);
 
     let (name, raw): (String, String) = db
-        .conn
+        .conn()
         .query_row(
             "SELECT name, data FROM configs WHERE id = ?1 AND vad = ?2",
             rusqlite::params![config_id, vad],

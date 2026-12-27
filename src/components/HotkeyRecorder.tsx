@@ -29,7 +29,7 @@ const STANDALONE_KEYS = new Set([
   "Num8",
   "Num9",
   "Num*",
-  "Num+",
+  "NumpadAdd",
   "Num-",
   "Num.",
   "Num/",
@@ -62,7 +62,7 @@ function eventToKeyToken(e: KeyboardEvent): string | null {
 
   const codeMap: Record<string, string> = {
     NumpadMultiply: "Num*",
-    NumpadAdd: "Num+",
+    NumpadAdd: "NumpadAdd",
     NumpadSubtract: "Num-",
     NumpadDecimal: "Num.",
     NumpadDivide: "Num/",
@@ -312,7 +312,9 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
             {parts.map((part, idx) => (
               <React.Fragment key={`${part}-${idx}`}>
                 {idx > 0 && <span className="hotkey-plus">+</span>}
-                <kbd className="hotkey-cap-pill">{part}</kbd>
+                <kbd className="hotkey-cap-pill">
+                  {part.toLowerCase() === "numpadadd" ? "Num+" : part}
+                </kbd>
               </React.Fragment>
             ))}
           </span>

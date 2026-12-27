@@ -274,12 +274,13 @@ mod imp {
     /// Persistent cached COM handle to Windows' default render `IAudioEndpointVolume`.
     /// Avoids recreating `MMDeviceEnumerator` + COM proxies 20 times/sec on the telemetry thread.
     pub struct SystemMasterMonitor {
-        _com: ComGuard,
         enumerator: Option<IMMDeviceEnumerator>,
         cached_dev_id: String,
         cached_vol: Option<IAudioEndpointVolume>,
         last_dev_check: std::time::Instant,
         endpoint_switched: bool,
+        // Declared LAST so COM interfaces release BEFORE `CoUninitialize()` runs on drop!
+        _com: ComGuard,
     }
 
     impl SystemMasterMonitor {
@@ -290,7 +291,6 @@ mod imp {
                     .ok()
             };
             Self {
-                _com: com,
                 enumerator,
                 cached_dev_id: String::new(),
                 cached_vol: None,
@@ -298,6 +298,7 @@ mod imp {
                     .checked_sub(std::time::Duration::from_secs(2))
                     .unwrap_or_else(std::time::Instant::now),
                 endpoint_switched: false,
+                _com: com,
             }
         }
 
@@ -386,7 +387,9 @@ mod imp {
             }
         }
 
-        pub fn set(&mut self, scalar: f32, muted: bool) {
+        /// Apply master volume & mute to Windows' default render endpoint and return the
+        /// quantized readback scalar so coarse UAC1 steps never cause feedback jitter.
+        pub fn set(&mut self, scalar: f32, muted: bool) -> Option<f32> {
             let clamped = scalar.clamp(0.0, 1.0);
             self.ensure_endpoint(true);
             self.endpoint_switched = false;
@@ -394,8 +397,14 @@ mod imp {
                 unsafe {
                     let _ = vol.SetMasterVolumeLevelScalar(clamped, std::ptr::null());
                     let _ = vol.SetMute(muted, std::ptr::null());
+                    return vol
+                        .GetMasterVolumeLevelScalar()
+                        .ok()
+                        .map(|s| s.clamp(0.0, 1.0))
+                        .or(Some(clamped));
                 }
             }
+            None
         }
     }
 }
@@ -458,7 +467,9 @@ mod imp {
         pub fn get_checked(&mut self) -> Option<(SystemMasterVolume, bool)> {
             None
         }
-        pub fn set(&mut self, _scalar: f32, _muted: bool) {}
+        pub fn set(&mut self, scalar: f32, _muted: bool) -> Option<f32> {
+            Some(scalar.clamp(0.0, 1.0))
+        }
     }
 }
 

@@ -712,7 +712,7 @@ pub fn poll_pressed_hotkey(allow_single_key_and_mouse: bool) -> Option<String> {
             (0x68, "Num8", true),
             (0x69, "Num9", true),
             (0x6A, "Num*", true),
-            (0x6B, "Num+", true),
+            (0x6B, "NumpadAdd", true),
             (0x6D, "Num-", true),
             (0x6E, "Num.", true),
             (0x6F, "Num/", true),

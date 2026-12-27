@@ -12,10 +12,16 @@ use ringbuf::{
 /// - **4-point Catmull-Rom cubic Hermite interpolation** whenever fractional resampling or
 ///   long-term crystal clock drift correction (`±0.05%` max, ~1.7s EMA smoothing) is active.
 pub struct AdaptiveInputProducer {
-    prod: HeapProd<f32>,
+    prod: HeapProd<[f32; 2]>,
 }
 
 impl AdaptiveInputProducer {
+    /// Push a single stereo frame atomically (RT-safe, zero alloc, L/R can never desync).
+    #[inline]
+    pub fn push_stereo(&mut self, l: f32, r: f32) {
+        let _ = self.prod.try_push([l, r]);
+    }
+
     /// Push interleaved stereo float frames from the input producer (RT-safe, zero alloc).
     #[inline]
     pub fn push_interleaved(&mut self, samples: &[f32], channels: usize) {
@@ -24,13 +30,11 @@ impl AdaptiveInputProducer {
         }
         if channels == 1 {
             for &s in samples {
-                let _ = self.prod.try_push(s);
-                let _ = self.prod.try_push(s);
+                let _ = self.prod.try_push([s, s]);
             }
         } else {
             for frame in samples.chunks_exact(channels) {
-                let _ = self.prod.try_push(frame[0]);
-                let _ = self.prod.try_push(frame[1]);
+                let _ = self.prod.try_push([frame[0], frame[1]]);
             }
         }
     }
@@ -47,7 +51,7 @@ fn catmull_rom(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
 }
 
 pub struct AdaptiveInputConsumer {
-    cons: HeapCons<f32>,
+    cons: HeapCons<[f32; 2]>,
     nominal_ratio: f64,
     same_rate: bool,
     phase: f64,
@@ -68,7 +72,7 @@ impl AdaptiveInputConsumer {
         capacity_frames: usize,
     ) -> (AdaptiveInputProducer, Self) {
         let cap_frames = capacity_frames.max(2048);
-        let rb = HeapRb::<f32>::new(cap_frames * 2);
+        let rb = HeapRb::<[f32; 2]>::new(cap_frames);
         let (prod, cons) = rb.split();
         let in_r = input_rate.max(8000);
         let out_r = output_rate.max(8000);
@@ -108,7 +112,7 @@ impl AdaptiveInputConsumer {
         self.h_r[1] = self.h_r[2];
         self.h_r[2] = self.h_r[3];
 
-        if let (Some(l), Some(r)) = (self.cons.try_pop(), self.cons.try_pop()) {
+        if let Some([l, r]) = self.cons.try_pop() {
             self.h_l[3] = l;
             self.h_r[3] = r;
             true
@@ -124,7 +128,7 @@ impl AdaptiveInputConsumer {
     #[inline]
     pub fn pull_stereo(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let frames = out_l.len().min(out_r.len());
-        let avail_frames = self.cons.occupied_len() / 2;
+        let avail_frames = self.cons.occupied_len();
 
         if !self.primed {
             if avail_frames < self.prime_threshold_frames {
@@ -132,15 +136,9 @@ impl AdaptiveInputConsumer {
                 out_r[..frames].fill(0.0);
                 return;
             }
-            if let (Some(l0), Some(r0)) = (self.cons.try_pop(), self.cons.try_pop()) {
-                let (l1, r1) = match (self.cons.try_pop(), self.cons.try_pop()) {
-                    (Some(l), Some(r)) => (l, r),
-                    _ => (l0, r0),
-                };
-                let (l2, r2) = match (self.cons.try_pop(), self.cons.try_pop()) {
-                    (Some(l), Some(r)) => (l, r),
-                    _ => (l1, r1),
-                };
+            if let Some([l0, r0]) = self.cons.try_pop() {
+                let [l1, r1] = self.cons.try_pop().unwrap_or([l0, r0]);
+                let [l2, r2] = self.cons.try_pop().unwrap_or([l1, r1]);
                 self.h_l = [l0, l0, l1, l2];
                 self.h_r = [r0, r0, r1, r2];
                 self.phase = 0.0;

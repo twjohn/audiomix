@@ -60,6 +60,7 @@ interface MicCheckResult {
 interface DspPanelProps {
   channel: ChannelState;
   channelIndex: number;
+  presetRevision?: number;
   channelColor?: { color: string; glow: string };
   streamerMode: boolean;
   nativeVirtualSpeakers: boolean;
@@ -94,6 +95,7 @@ const FILTER_LABELS: Record<FilterType, string> = {
 export const DspPanel: React.FC<DspPanelProps> = ({
   channel,
   channelIndex,
+  presetRevision = 0,
   channelColor,
   streamerMode,
   nativeVirtualSpeakers,
@@ -134,6 +136,8 @@ export const DspPanel: React.FC<DspPanelProps> = ({
   const [micCheckProgress, setMicCheckProgress] = useState<number | null>(null);
   const [micCheckResult, setMicCheckResult] = useState<MicCheckResult | null>(null);
   const micCheckTimerRef = useRef<number | null>(null);
+  const denoiseEnabledRef = useRef(channel.denoise.enabled);
+  denoiseEnabledRef.current = channel.denoise.enabled;
   const [, setAbVersion] = useState(0);
 
   // Per-channel EQ A/B compare snapshots (first toggle compares current EQ against flat 0 dB)
@@ -145,6 +149,21 @@ export const DspPanel: React.FC<DspPanelProps> = ({
       >
     >
   >({});
+
+  // Clear cached EQ A/B snapshots whenever an external Mixer Preset or Sonar preset is loaded
+  useEffect(() => {
+    eqAbRef.current = {};
+    setAbVersion((v) => v + 1);
+  }, [presetRevision]);
+
+  // Cancel any in-flight 5s Mic Check if the user switches away from the Mic channel
+  useEffect(() => {
+    if (channel.id !== "mic" && micCheckTimerRef.current !== null) {
+      window.clearInterval(micCheckTimerRef.current);
+      micCheckTimerRef.current = null;
+      setMicCheckProgress(null);
+    }
+  }, [channel.id]);
 
   const meta = CHANNEL_META[channel.id];
   const accentColor = channelColor?.color ?? meta.color;
@@ -434,7 +453,7 @@ export const DspPanel: React.FC<DspPanelProps> = ({
             detail: `Peak ${maxPeak.toFixed(1)} dBFS (${formatLufs(endLufs)}). Boost Input Gain by +${boost.toFixed(1)} dB.`,
             gainFixDb: boost,
           });
-        } else if (floorPeak > -40 && !channel.denoise.enabled) {
+        } else if (floorPeak > -40 && !denoiseEnabledRef.current) {
           setMicCheckResult({
             status: "noisy",
             headline: "Noisy Background",

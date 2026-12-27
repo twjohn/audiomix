@@ -163,7 +163,7 @@ impl ChannelStrip {
             id,
             input_gain: OnePoleSmoother::new(1.0, 10.0, sample_rate),
             denoiser: if is_mic {
-                Some(MicDenoiser::new())
+                Some(MicDenoiser::with_sample_rate(sample_rate))
             } else {
                 None
             },
@@ -190,6 +190,9 @@ impl ChannelStrip {
 
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
         self.input_gain.set_time_ms(10.0, sample_rate);
+        if let Some(denoiser) = &mut self.denoiser {
+            denoiser.set_sample_rate(sample_rate);
+        }
         self.gate.set_sample_rate(sample_rate);
         self.eq.set_sample_rate(sample_rate);
         self.enhancer.set_sample_rate(sample_rate);
@@ -738,8 +741,10 @@ impl MixerGraph {
                 let ch = &mut self.channels[ch_idx];
 
                 let (gen_l, gen_r) = ch.signal_gen.next_sample(sr);
-                let mut l = in_l_slice.get(i).copied().unwrap_or(0.0) + gen_l;
-                let mut r = in_r_slice.get(i).copied().unwrap_or(0.0) + gen_r;
+                let raw_l = in_l_slice.get(i).copied().unwrap_or(0.0);
+                let raw_r = in_r_slice.get(i).copied().unwrap_or(0.0);
+                let mut l = (if raw_l.is_finite() { raw_l } else { 0.0 }) + gen_l;
+                let mut r = (if raw_r.is_finite() { raw_r } else { 0.0 }) + gen_r;
 
                 // 1. Input Gain
                 let in_g = ch.input_gain.next_sample();

@@ -10,14 +10,13 @@ use audio_engine::policy_config::{
     is_virtual_audio_device_name, list_active_render_endpoints, VirtualCablePair,
 };
 use audio_engine::protocol::{MeterFrame, MixerPreset, NUM_CHANNELS};
-use audio_engine::resample::AdaptiveInputConsumer;
+use audio_engine::resample::{AdaptiveInputConsumer, AdaptiveInputProducer};
 use audio_engine::rt_priority::MmcssAudioGuard;
 use audio_engine::usbip_audio::{NativeVirtualAudioHost, NativeVirtualStatus};
 use audio_engine::EngineHandle;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, Device, SampleFormat, Stream, StreamConfig};
-use ringbuf::traits::{Consumer, Producer, Split};
-use ringbuf::{HeapCons, HeapRb};
+use ringbuf::HeapCons;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +188,71 @@ fn find_input_device(preferred: Option<&str>) -> Option<Device> {
     None
 }
 
+/// Find the microphone capture device, falling back to Windows' Default Microphone
+/// (skipping virtual cables when possible) when `preferred` is `None` or unplugged.
+fn find_mic_input_device(preferred: Option<&str>) -> Option<Device> {
+    if let Some(dev) = find_input_device(preferred) {
+        return Some(dev);
+    }
+    let host = cpal::default_host();
+    if let Some(def) = host.default_input_device() {
+        let name = def.name().unwrap_or_default();
+        if !is_virtual_audio_device_name(&name) {
+            return Some(def);
+        }
+    }
+    if let Ok(devs) = host.input_devices() {
+        for dev in devs {
+            let name = dev.name().unwrap_or_default();
+            if !name.is_empty() && !is_virtual_audio_device_name(&name) {
+                return Some(dev);
+            }
+        }
+    }
+    host.default_input_device()
+}
+
+fn strip_disambiguation_suffix(name: &str) -> (&str, Option<usize>) {
+    if let Some((prefix, suffix)) = name.rsplit_once(" #") {
+        if let Ok(n) = suffix.parse::<usize>() {
+            if n >= 1 {
+                return (prefix.trim(), Some(n));
+            }
+        }
+    }
+    (name.trim(), None)
+}
+
+fn is_same_output_device(
+    candidate: &str,
+    primary_pref: Option<&str>,
+    active_primary_raw: Option<&str>,
+) -> bool {
+    if let Some(pref) = primary_pref {
+        if candidate.eq_ignore_ascii_case(pref) {
+            return true;
+        }
+        // If both carry explicit `#N` monitor ordinals, different ordinals are distinct endpoints
+        let (c_base, c_ord) = strip_disambiguation_suffix(candidate);
+        let (p_base, p_ord) = strip_disambiguation_suffix(pref);
+        if c_base.eq_ignore_ascii_case(p_base) {
+            if let (Some(co), Some(po)) = (c_ord, p_ord) {
+                return co == po;
+            }
+        }
+    }
+    if let Some(raw) = active_primary_raw {
+        if candidate.eq_ignore_ascii_case(raw) {
+            return true;
+        }
+        let (c_base, c_ord) = strip_disambiguation_suffix(candidate);
+        if c_base.eq_ignore_ascii_case(raw.trim()) && (c_ord.is_none() || c_ord == Some(1)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// `!Send` stream bundle owned exclusively by the dedicated `AudioSupervisor` thread.
 struct ActiveStreams {
     _personal_out: Option<Stream>,
@@ -222,6 +286,7 @@ enum SupervisorMsg {
 
 /// `Send + Sync` handle to the dedicated OS audio stream owner thread.
 /// Keeps Windows WASAPI `cpal::Stream` COM objects strictly pinned to one thread.
+#[derive(Clone)]
 pub struct AudioSupervisor {
     tx: Sender<SupervisorMsg>,
 }
@@ -326,13 +391,13 @@ fn build_streams(
             (48_000, 2, None, None)
         };
 
-    // Optional separate Stream Mix output device bridged via lock-free SPSC ring buffer
+    // Optional separate Stream Mix output device bridged via lock-free ASRC stereo ring buffer
     let mut stream_out_stream: Option<Stream> = None;
     let mut active_stream_name: Option<String> = None;
-    let mut stream_bus_tx = None;
+    let mut stream_bus_tx: Option<AdaptiveInputProducer> = None;
 
     if let Some(stream_dev_name) = preset.stream_output_device.as_deref() {
-        if Some(stream_dev_name) != active_personal_name.as_deref() {
+        if !is_same_output_device(stream_dev_name, primary_pref, active_personal_name.as_deref()) {
             if let Some(s_dev) = find_output_device(Some(stream_dev_name)) {
                 if let Ok(s_def) = s_dev.default_output_config() {
                     let s_sr = s_def.sample_rate().0;
@@ -342,24 +407,35 @@ fn build_streams(
                         sample_rate: cpal::SampleRate(s_sr),
                         buffer_size: BufferSize::Default,
                     };
-                    let (prod, mut cons) = HeapRb::<f32>::new(16_384).split();
+                    let (prod, mut cons) = AdaptiveInputConsumer::pair(sample_rate, s_sr, 8192);
+                    let mut pull_l = vec![0.0_f32; 4096];
+                    let mut pull_r = vec![0.0_f32; 4096];
                     let err_flag = Arc::clone(&device_error);
                     let built = s_dev.build_output_stream(
                         &s_cfg,
                         move |data: &mut [f32], _| {
                             enable_ftz_daz();
-                            for frame in data.chunks_mut(s_ch.max(1)) {
-                                let l = cons.try_pop().unwrap_or(0.0);
-                                let r = cons.try_pop().unwrap_or(l);
-                                if s_ch == 1 {
-                                    frame[0] = 0.5 * (l + r);
-                                } else {
-                                    frame[0] = l;
-                                    frame[1] = r;
-                                    for extra in &mut frame[2..] {
-                                        *extra = 0.0;
+                            let ch = s_ch.max(1);
+                            let total = data.len() / ch;
+                            let mut off = 0;
+                            while off < total {
+                                let n = (total - off).min(pull_l.len());
+                                cons.pull_stereo(&mut pull_l[..n], &mut pull_r[..n]);
+                                for i in 0..n {
+                                    let base = (off + i) * ch;
+                                    let l = pull_l[i];
+                                    let r = pull_r[i];
+                                    if ch == 1 {
+                                        data[base] = 0.5 * (l + r);
+                                    } else {
+                                        data[base] = l;
+                                        data[base + 1] = r;
+                                        for extra in 2..ch {
+                                            data[base + extra] = 0.0;
+                                        }
                                     }
                                 }
+                                off += n;
                             }
                         },
                         move |_| {
@@ -401,7 +477,7 @@ fn build_streams(
         // while `personal_mute` keeps headphone sidetone completely silent when MON is off.
         let is_mic = ch_idx == audio_engine::protocol::ChannelId::Mic.index();
         let in_dev = if is_mic {
-            find_input_device(ch_state.input_device.as_deref())
+            find_mic_input_device(ch_state.input_device.as_deref())
         } else {
             let Some(dev_name) = ch_state.input_device.as_deref() else {
                 continue;
@@ -466,9 +542,9 @@ fn build_streams(
     }
 
     // Build optional independent secondary output streams for playback channels routed to
-    // a different WASAPI output device than the primary Personal Output.
+    // a different WASAPI output device than the primary Personal Output (bridged with ASRC).
     let mut aux_out_streams: Vec<Stream> = Vec::new();
-    let mut aux_out_txs: Vec<ringbuf::HeapProd<f32>> = Vec::new();
+    let mut aux_out_txs: Vec<AdaptiveInputProducer> = Vec::new();
     let mut aux_dev_names: Vec<String> = Vec::new();
     let mut channel_output_bus: [u8; NUM_CHANNELS] = [0; NUM_CHANNELS];
 
@@ -477,7 +553,7 @@ fn build_streams(
             let Some(dev_name) = preset.channels[ch_idx].output_device.as_deref() else {
                 continue;
             };
-            if Some(dev_name) == active_personal_name.as_deref() {
+            if is_same_output_device(dev_name, primary_pref, active_personal_name.as_deref()) {
                 continue;
             }
             if let Some(existing) = aux_dev_names.iter().position(|n| n == dev_name) {
@@ -497,24 +573,35 @@ fn build_streams(
                 sample_rate: cpal::SampleRate(aux_sr),
                 buffer_size: BufferSize::Default,
             };
-            let (prod, mut cons) = HeapRb::<f32>::new(16_384).split();
+            let (prod, mut cons) = AdaptiveInputConsumer::pair(sample_rate, aux_sr, 8192);
+            let mut pull_l = vec![0.0_f32; 4096];
+            let mut pull_r = vec![0.0_f32; 4096];
             let err_flag = Arc::clone(&device_error);
             let built = aux_dev.build_output_stream(
                 &aux_cfg,
                 move |data: &mut [f32], _| {
                     enable_ftz_daz();
-                    for frame in data.chunks_mut(aux_ch.max(1)) {
-                        let l = cons.try_pop().unwrap_or(0.0);
-                        let r = cons.try_pop().unwrap_or(l);
-                        if aux_ch == 1 {
-                            frame[0] = 0.5 * (l + r);
-                        } else {
-                            frame[0] = l;
-                            frame[1] = r;
-                            for extra in &mut frame[2..] {
-                                *extra = 0.0;
+                    let ch = aux_ch.max(1);
+                    let total = data.len() / ch;
+                    let mut off = 0;
+                    while off < total {
+                        let n = (total - off).min(pull_l.len());
+                        cons.pull_stereo(&mut pull_l[..n], &mut pull_r[..n]);
+                        for i in 0..n {
+                            let base = (off + i) * ch;
+                            let l = pull_l[i];
+                            let r = pull_r[i];
+                            if ch == 1 {
+                                data[base] = 0.5 * (l + r);
+                            } else {
+                                data[base] = l;
+                                data[base + 1] = r;
+                                for extra in 2..ch {
+                                    data[base + extra] = 0.0;
+                                }
                             }
                         }
+                        off += n;
                     }
                 },
                 move |_| {
@@ -611,19 +698,17 @@ fn build_streams(
                         }
                     }
 
-                    // Push per-channel independent output buffers to their secondary WASAPI streams
+                    // Push per-channel independent output buffers atomically to secondary ASRC streams
                     for (aux_idx, tx) in aux_out_txs.iter_mut().enumerate() {
                         let buf = &aux_bufs[aux_idx];
                         for i in 0..chunk {
-                            let _ = tx.try_push(buf.left[i]);
-                            let _ = tx.try_push(buf.right[i]);
+                            tx.push_stereo(buf.left[i], buf.right[i]);
                         }
                     }
 
                     if let Some(tx) = &mut stream_bus_tx {
                         for i in 0..chunk {
-                            let _ = tx.try_push(stream_buf.left[i]);
-                            let _ = tx.try_push(stream_buf.right[i]);
+                            tx.push_stereo(stream_buf.left[i], stream_buf.right[i]);
                         }
                     }
 

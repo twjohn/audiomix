@@ -19,6 +19,35 @@ fn presets_dir() -> PathBuf {
     dir
 }
 
+fn is_windows_reserved_name(s: &str) -> bool {
+    let upper = s.trim().to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -33,6 +62,8 @@ fn sanitize_filename(name: &str) -> String {
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         "custom_preset".to_string()
+    } else if is_windows_reserved_name(trimmed) || trimmed.eq_ignore_ascii_case("_last_session") {
+        format!("preset_{trimmed}")
     } else {
         trimmed.to_string()
     }
@@ -108,12 +139,29 @@ pub fn load_preset_by_name(name: &str) -> Result<MixerPreset, String> {
 }
 
 pub fn save_user_preset(mut preset: MixerPreset) -> Result<PresetSummary, String> {
+    let trimmed_name = preset.name.trim().to_string();
+    if trimmed_name.is_empty() {
+        return Err("Preset name cannot be empty.".to_string());
+    }
+    if trimmed_name.eq_ignore_ascii_case("_last_session") {
+        return Err("'_last_session' is reserved for internal session storage.".to_string());
+    }
+    if factory_presets()
+        .iter()
+        .any(|p| p.name.eq_ignore_ascii_case(&trimmed_name))
+    {
+        return Err(format!(
+            "'{trimmed_name}' is a built-in factory preset name. Choose a different name."
+        ));
+    }
+    preset.name = trimmed_name;
     preset.schema_version = PRESET_SCHEMA_VERSION;
     let file_name = format!("{}.json", sanitize_filename(&preset.name));
     let path = presets_dir().join(file_name);
     let json = serde_json::to_string_pretty(&preset)
         .map_err(|e| format!("Failed to serialize preset: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Failed to write preset file: {e}"))?;
+    write_file_atomic(&path, &json)
+        .map_err(|e| format!("Failed to write preset file: {e}"))?;
 
     Ok(PresetSummary {
         name: preset.name,
@@ -220,10 +268,25 @@ pub fn load_last_session() -> MixerPreset {
     MixerPreset::default()
 }
 
+fn write_file_atomic(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, contents)?;
+    match fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // On Windows, fs::rename can fail if the target is briefly held open;
+            // fall back to direct write and clean up the temporary file.
+            let res = fs::write(path, contents);
+            let _ = fs::remove_file(&tmp);
+            res
+        }
+    }
+}
+
 pub fn save_last_session(preset: &MixerPreset) {
     let path = presets_dir().join("_last_session.json");
     if let Ok(json) = serde_json::to_string_pretty(preset) {
-        let _ = fs::write(path, json);
+        let _ = write_file_atomic(&path, &json);
     }
 }
 

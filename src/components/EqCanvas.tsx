@@ -104,6 +104,13 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
       const w = cssW;
       const h = cssH;
       const dpr = window.devicePixelRatio || 1;
+      const targetW = Math.round(w * dpr);
+      const targetH = Math.round(h * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+        force = true;
+      }
 
       // Advance RTA smoothing first so we can skip redrawing static silence completely
       let hasVisible = false;
@@ -416,8 +423,15 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (dragIndexRef.current !== null) {
       dragIndexRef.current = null;
-      canvasRef.current?.releasePointerCapture(e.pointerId);
+      const canvas = canvasRef.current;
+      if (canvas && canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
     }
+  };
+
+  const handlePointerCancel = () => {
+    dragIndexRef.current = null;
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -440,6 +454,8 @@ export const EqCanvas: React.FC<EqCanvasProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
         onWheel={handleWheel}
         title="Drag nodes to adjust frequency & gain; scroll wheel adjusts Q"
       />

@@ -2578,7 +2578,7 @@ input[type="text"]:focus {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  overflow: visible;
+  overflow: hidden;
 }
 
 .eq-canvas-box {
@@ -3591,11 +3591,13 @@ html[data-overlay="true"] #root {
   accent-color: var(--accent-personal);
 }
 
-/* EQ Header Bar: crisp single-row layout without wrapping readouts mid-value */
+/* EQ Header Bar: wraps cleanly on narrow 1080px windows without overlapping Dynamics */
 .eq-header-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 4px;
   gap: 8px;
   min-width: 0;
   flex-shrink: 0;

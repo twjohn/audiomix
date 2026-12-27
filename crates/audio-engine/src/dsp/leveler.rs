@@ -94,7 +94,12 @@ impl AutoLeveler {
             return (l, r);
         }
 
-        let peak = l.abs().max(r.abs());
+        let l_clean = if l.is_finite() { l } else { 0.0 };
+        let r_clean = if r.is_finite() { r } else { 0.0 };
+        let peak = l_clean.abs().max(r_clean.abs());
+        if !self.activity_env.is_finite() {
+            self.activity_env = 0.0;
+        }
         self.activity_env = if peak > self.activity_env {
             peak
         } else {
@@ -106,8 +111,15 @@ impl AutoLeveler {
         const MAX_CUT_DB: f32 = -12.0;
 
         if activity_db >= NOISE_FLOOR_DB {
-            let power = 0.5 * (l * l + r * r);
-            self.rms_sq = power + self.rms_coeff * (self.rms_sq - power);
+            let power = 0.5 * (l_clean * l_clean + r_clean * r_clean);
+            if !self.rms_sq.is_finite() {
+                self.rms_sq = power;
+            } else {
+                self.rms_sq = power + self.rms_coeff * (self.rms_sq - power);
+            }
+            if !self.rms_sq.is_finite() {
+                self.rms_sq = 0.0;
+            }
             let rms = self.rms_sq.max(1e-12).sqrt();
             let rms_db = linear_to_db(rms);
 
@@ -131,7 +143,7 @@ impl AutoLeveler {
             self.current_gain_db = 0.0;
         }
         let gain = db_to_linear(self.current_gain_db);
-        (l * gain, r * gain)
+        (l_clean * gain, r_clean * gain)
     }
 }
 

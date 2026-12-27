@@ -245,15 +245,22 @@ struct AppState {
     native_host: Arc<NativeVirtualAudioHost>,
     hotkey_mgr: Mutex<Option<GlobalHotkeyManager>>,
     push_to_mgr: Mutex<Option<PushToManager>>,
+    rebuild_lock: Mutex<()>,
+    cleaned_up: AtomicBool,
     osd_seq: Arc<AtomicU64>,
 }
 
 impl AppState {
     fn rebuild_audio(&self) {
-        let rebuilt = {
+        // Serialize concurrent rebuilds (UI changes, hotplug loop, boot auto-attach) and
+        // release `self.runtime` BEFORE blocking on WASAPI stream teardown/creation so UI
+        // commands, hotkeys, and telemetry never stall or install stale handles.
+        let _rebuild_guard = self.rebuild_lock.lock().unwrap();
+        let (supervisor, preset_snapshot) = {
             let rt = self.runtime.lock().unwrap();
-            rt.supervisor.rebuild(&rt.preset)
+            (rt.supervisor.clone(), rt.preset.clone())
         };
+        let rebuilt = supervisor.rebuild(&preset_snapshot);
         if let Ok((new_meta, mut new_handle, new_meter_rx, new_tap_rx)) = rebuilt {
             {
                 let mut rx_guard = self.meter_rx.lock().unwrap();
@@ -266,12 +273,71 @@ impl AppState {
             {
                 let mut rt = self.runtime.lock().unwrap();
                 let sel = rt.selected_channel;
+                let latest_preset = rt.preset.clone();
+                new_handle.push_preset(&latest_preset);
                 new_handle.send(EngineCommand::SetSelectedChannel { ch: sel });
                 rt.stream_meta = new_meta;
                 rt.handle = new_handle;
             }
         }
     }
+}
+
+/// Broadcast updated `MixerPreset` silently to all other windows (Main <-> Overlay/Mini)
+/// so edits in one window stay live-synced without triggering a "Loaded preset" toast.
+fn emit_state_sync(app: &AppHandle, preset: &MixerPreset, skip_label: Option<&str>) {
+    for label in ["main", "overlay"] {
+        if skip_label == Some(label) {
+            continue;
+        }
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.emit("mixer://state-sync", preset);
+        }
+    }
+}
+
+/// Idempotent teardown routine run on Tray Quit, `RunEvent::Exit`, and in-app updater launch.
+fn cleanup_on_exit(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if state.cleaned_up.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        capture_and_save_window_geometry(&win.as_ref().window());
+    }
+    let p = state.runtime.lock().unwrap().preset.clone();
+    save_last_session(&p);
+    // If Push-to-Talk was armed, unmute hardware mic on quit so the user isn't left muted
+    if p.push_to.mode == PushToMode::PushToTalk
+        && !parse_push_to_vks(&p.push_to.key)
+            .unwrap_or_default()
+            .is_empty()
+    {
+        let mic_dev = p.channels[ChannelId::Mic.index()].input_device.as_deref();
+        let _ = set_hardware_mic_mute(mic_dev, false);
+    }
+    // Restore physical speakers as Windows default so audio never goes silent after exiting AudioMix
+    if p.virtual_dsp_mode || p.native_virtual_speakers {
+        if let Some(phys) = p
+            .personal_output_device
+            .as_deref()
+            .filter(|d| !is_virtual_audio_device_name(d))
+        {
+            let _ = set_system_default_render_device(phys);
+        }
+    }
+    if p.native_virtual_speakers {
+        state.native_host.detach_all();
+        state.native_host.clear_all_producers();
+        state.native_host.stop_server();
+    }
+}
+
+#[tauri::command]
+fn get_mini_pinned(state: State<'_, AppState>) -> bool {
+    state.runtime.lock().unwrap().mini_pinned
 }
 
 #[tauri::command]
@@ -463,6 +529,7 @@ fn apply_smart_auto_routes(
         }
     }
     if !newly_routed.is_empty() {
+        rt.sessions_dirty = true;
         rt.mark_preset_dirty();
     }
     newly_routed
@@ -591,27 +658,38 @@ fn set_channel_input_gain(state: State<'_, AppState>, channel: ChannelId, db: f3
 }
 
 #[tauri::command]
-fn set_channel_fader(state: State<'_, AppState>, channel: ChannelId, bus: BusId, fader: f32) {
-    let mut rt = state.runtime.lock().unwrap();
-    let clamped = fader.clamp(0.0, 1.0);
-    let ch = &mut rt.preset.channels[channel.index()];
-    match bus {
-        BusId::Personal => {
-            ch.personal_fader = clamped;
-            if channel == ChannelId::Mic {
-                rt.mic_vol_dirty = true;
-            } else {
-                rt.sessions_dirty = true;
+fn set_channel_fader(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    channel: ChannelId,
+    bus: BusId,
+    fader: f32,
+) {
+    let snapshot = {
+        let mut rt = state.runtime.lock().unwrap();
+        let clamped = fader.clamp(0.0, 1.0);
+        let ch = &mut rt.preset.channels[channel.index()];
+        match bus {
+            BusId::Personal => {
+                ch.personal_fader = clamped;
+                if channel == ChannelId::Mic {
+                    rt.mic_vol_dirty = true;
+                } else {
+                    rt.sessions_dirty = true;
+                }
             }
+            BusId::Stream => ch.stream_fader = clamped,
         }
-        BusId::Stream => ch.stream_fader = clamped,
-    }
-    rt.mark_preset_dirty();
-    rt.handle.send(EngineCommand::SetBusFader {
-        ch: channel,
-        bus,
-        fader: clamped,
-    });
+        rt.mark_preset_dirty();
+        rt.handle.send(EngineCommand::SetBusFader {
+            ch: channel,
+            bus,
+            fader: clamped,
+        });
+        rt.preset.clone()
+    };
+    emit_state_sync(&app, &snapshot, Some(window.label()));
 }
 
 #[tauri::command]
@@ -655,99 +733,176 @@ fn set_mic_hardware_mute(
 }
 
 #[tauri::command]
-fn set_channel_mute(state: State<'_, AppState>, channel: ChannelId, bus: BusId, muted: bool) {
-    let mut rt = state.runtime.lock().unwrap();
-    let ch = &mut rt.preset.channels[channel.index()];
-    match bus {
-        BusId::Personal => {
-            ch.personal_mute = muted;
-            rt.sessions_dirty = true;
+fn set_channel_mute(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    channel: ChannelId,
+    bus: BusId,
+    muted: bool,
+) {
+    let snapshot = {
+        let mut rt = state.runtime.lock().unwrap();
+        let ch = &mut rt.preset.channels[channel.index()];
+        match bus {
+            BusId::Personal => {
+                ch.personal_mute = muted;
+                rt.sessions_dirty = true;
+            }
+            BusId::Stream => ch.stream_mute = muted,
         }
-        BusId::Stream => ch.stream_mute = muted,
-    }
-    rt.handle.send(EngineCommand::SetBusMute {
-        ch: channel,
-        bus,
-        muted,
-    });
-    rt.mark_preset_dirty();
+        rt.handle.send(EngineCommand::SetBusMute {
+            ch: channel,
+            bus,
+            muted,
+        });
+        rt.mark_preset_dirty();
+        rt.preset.clone()
+    };
+    emit_state_sync(&app, &snapshot, Some(window.label()));
 }
 
 #[tauri::command]
-fn set_channel_pan(state: State<'_, AppState>, channel: ChannelId, pan: f32) {
-    let mut rt = state.runtime.lock().unwrap();
-    let clamped = pan.clamp(-1.0, 1.0);
-    rt.preset.channels[channel.index()].pan = clamped;
-    rt.sessions_dirty = true;
-    rt.mark_preset_dirty();
-    rt.handle.send(EngineCommand::SetPan {
-        ch: channel,
-        pan: clamped,
-    });
+fn set_channel_pan(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    channel: ChannelId,
+    pan: f32,
+) {
+    let snapshot = {
+        let mut rt = state.runtime.lock().unwrap();
+        let clamped = pan.clamp(-1.0, 1.0);
+        rt.preset.channels[channel.index()].pan = clamped;
+        rt.sessions_dirty = true;
+        rt.mark_preset_dirty();
+        rt.handle.send(EngineCommand::SetPan {
+            ch: channel,
+            pan: clamped,
+        });
+        rt.preset.clone()
+    };
+    emit_state_sync(&app, &snapshot, Some(window.label()));
 }
 
 #[tauri::command]
-fn set_channel_solo(state: State<'_, AppState>, channel: ChannelId, solo: bool) {
-    let mut rt = state.runtime.lock().unwrap();
-    rt.preset.channels[channel.index()].solo = solo;
-    rt.sessions_dirty = true;
-    rt.mark_preset_dirty();
-    rt.handle.send(EngineCommand::SetSolo { ch: channel, solo });
+fn set_channel_solo(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    channel: ChannelId,
+    solo: bool,
+) {
+    let snapshot = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.preset.channels[channel.index()].solo = solo;
+        rt.sessions_dirty = true;
+        rt.mark_preset_dirty();
+        rt.handle.send(EngineCommand::SetSolo { ch: channel, solo });
+        rt.preset.clone()
+    };
+    emit_state_sync(&app, &snapshot, Some(window.label()));
 }
 
 #[tauri::command]
-fn set_master_fader(state: State<'_, AppState>, bus: BusId, fader: f32) {
-    let mut rt = state.runtime.lock().unwrap();
-    let clamped = fader.clamp(0.0, 1.0);
-    match bus {
-        BusId::Personal => {
-            rt.preset.personal_master_fader = clamped;
-            rt.sessions_dirty = true;
-            rt.master_sync_dirty = true;
+fn set_master_fader(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    bus: BusId,
+    fader: f32,
+) {
+    let snapshot = {
+        let mut rt = state.runtime.lock().unwrap();
+        let clamped = fader.clamp(0.0, 1.0);
+        match bus {
+            BusId::Personal => {
+                rt.preset.personal_master_fader = clamped;
+                rt.sessions_dirty = true;
+                rt.master_sync_dirty = true;
+            }
+            BusId::Stream => rt.preset.stream_master_fader = clamped,
         }
-        BusId::Stream => rt.preset.stream_master_fader = clamped,
-    }
-    rt.mark_preset_dirty();
-    rt.handle.send(EngineCommand::SetMasterFader {
-        bus,
-        fader: clamped,
-    });
+        rt.mark_preset_dirty();
+        rt.handle.send(EngineCommand::SetMasterFader {
+            bus,
+            fader: clamped,
+        });
+        rt.preset.clone()
+    };
+    emit_state_sync(&app, &snapshot, Some(window.label()));
 }
 
 #[tauri::command]
-fn set_master_mute(state: State<'_, AppState>, bus: BusId, muted: bool) {
-    let mut rt = state.runtime.lock().unwrap();
-    match bus {
-        BusId::Personal => {
-            rt.preset.personal_master_mute = muted;
-            rt.sessions_dirty = true;
-            rt.master_sync_dirty = true;
+fn set_master_mute(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    bus: BusId,
+    muted: bool,
+) {
+    let snapshot = {
+        let mut rt = state.runtime.lock().unwrap();
+        match bus {
+            BusId::Personal => {
+                rt.preset.personal_master_mute = muted;
+                rt.sessions_dirty = true;
+                rt.master_sync_dirty = true;
+            }
+            BusId::Stream => rt.preset.stream_master_mute = muted,
         }
-        BusId::Stream => rt.preset.stream_master_mute = muted,
-    }
-    rt.mark_preset_dirty();
-    rt.handle.send(EngineCommand::SetMasterMute { bus, muted });
+        rt.mark_preset_dirty();
+        rt.handle.send(EngineCommand::SetMasterMute { bus, muted });
+        rt.preset.clone()
+    };
+    emit_state_sync(&app, &snapshot, Some(window.label()));
 }
 
 #[tauri::command]
-fn set_chatmix(state: State<'_, AppState>, value: f32) {
-    let mut rt = state.runtime.lock().unwrap();
-    let clamped = value.clamp(-1.0, 1.0);
-    rt.preset.chatmix = clamped;
-    rt.sessions_dirty = true;
-    rt.mark_preset_dirty();
-    rt.handle.send(EngineCommand::SetChatMix { value: clamped });
+fn set_chatmix(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    value: f32,
+) {
+    let snapshot = {
+        let mut rt = state.runtime.lock().unwrap();
+        let clamped = value.clamp(-1.0, 1.0);
+        rt.preset.chatmix = clamped;
+        rt.sessions_dirty = true;
+        rt.mark_preset_dirty();
+        rt.handle.send(EngineCommand::SetChatMix { value: clamped });
+        rt.preset.clone()
+    };
+    emit_state_sync(&app, &snapshot, Some(window.label()));
 }
 
 #[tauri::command]
-fn set_streamer_mode(state: State<'_, AppState>, enabled: bool) {
-    {
+fn set_streamer_mode(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    enabled: bool,
+) {
+    let snapshot = {
         let mut rt = state.runtime.lock().unwrap();
         rt.preset.streamer_mode = enabled;
+        // If Mic was soloed in Streamer Mode, clear mic.solo when leaving Streamer Mode so
+        // playback channels aren't stranded muted with no visible SOLO button on MIC.
+        if !enabled && rt.preset.channels[ChannelId::Mic.index()].solo {
+            rt.preset.channels[ChannelId::Mic.index()].solo = false;
+            rt.sessions_dirty = true;
+            rt.handle.send(EngineCommand::SetSolo {
+                ch: ChannelId::Mic,
+                solo: false,
+            });
+        }
         rt.handle.send(EngineCommand::SetStreamerMode { enabled });
         save_last_session(&rt.preset);
-    }
+        rt.preset.clone()
+    };
     state.rebuild_audio();
+    emit_state_sync(&app, &snapshot, Some(window.label()));
 }
 
 #[tauri::command]
@@ -928,20 +1083,29 @@ fn preview_osd_toast(app: AppHandle, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn set_ducking(state: State<'_, AppState>, config: DuckingConfig) -> MixerPreset {
-    let mut rt = state.runtime.lock().unwrap();
-    rt.preset.ducking = config;
-    if !config.enabled {
-        rt.duck_media_gain = 1.0;
-        rt.duck_game_gain = 1.0;
-        rt.handle.send(EngineCommand::SetDuckingGain {
-            media_gain: 1.0,
-            game_gain: 1.0,
-        });
-        rt.sessions_dirty = true;
-    }
-    let copy = rt.preset.clone();
-    save_last_session(&copy);
+fn set_ducking(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    config: DuckingConfig,
+) -> MixerPreset {
+    let copy = {
+        let mut rt = state.runtime.lock().unwrap();
+        rt.preset.ducking = config;
+        if !config.enabled {
+            rt.duck_media_gain = 1.0;
+            rt.duck_game_gain = 1.0;
+            rt.handle.send(EngineCommand::SetDuckingGain {
+                media_gain: 1.0,
+                game_gain: 1.0,
+            });
+            rt.sessions_dirty = true;
+        }
+        let copy = rt.preset.clone();
+        save_last_session(&copy);
+        copy
+    };
+    emit_state_sync(&app, &copy, Some(window.label()));
     copy
 }
 
@@ -995,8 +1159,8 @@ fn set_channel_output_device(
     if channel == ChannelId::Mic {
         return Err("Mic uses an input device rather than a playback output device.".to_string());
     }
-    let (updated, is_linked, is_virt, routes, targets, ch_outputs) = {
-        let mut rt = state.runtime.lock().unwrap();
+    let (is_linked, is_virt) = {
+        let rt = state.runtime.lock().unwrap();
         if rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers {
             if let Some(d) = device.as_deref() {
                 if is_virtual_audio_device_name(d) {
@@ -1015,9 +1179,22 @@ fn set_channel_output_device(
                 ));
             }
         }
-        let linked = rt.preset.link_output_devices;
-        let virt = rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers;
-        if linked {
+        (
+            rt.preset.link_output_devices,
+            rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers,
+        )
+    };
+
+    // 1. Validate & switch Windows' system default playback endpoint BEFORE mutating state
+    if is_linked && !is_virt {
+        if let Some(dev_name) = device.as_deref() {
+            set_system_default_render_device(dev_name)?;
+        }
+    }
+
+    let (updated, routes, targets, ch_outputs) = {
+        let mut rt = state.runtime.lock().unwrap();
+        if is_linked {
             rt.preset.personal_output_device = device.clone();
             for ch_id in [ChannelId::Game, ChannelId::Chat, ChannelId::Media, ChannelId::Aux] {
                 rt.preset.channels[ch_id.index()].output_device = device.clone();
@@ -1031,21 +1208,11 @@ fn set_channel_output_device(
         save_last_session(&rt.preset);
         (
             rt.preset.clone(),
-            linked,
-            virt,
             rt.routes.clone(),
             rt.compute_session_targets(),
             rt.channel_effective_outputs(),
         )
     };
-
-    // 1. In normal App-Mix mode when linked, switch Windows' system default playback endpoint.
-    //    In Sonar Virtual DSP Mode, keep Windows default on the virtual cable sink and switch AudioMix's live physical output!
-    if is_linked && !is_virt {
-        if let Some(dev_name) = device.as_deref() {
-            set_system_default_render_device(dev_name)?;
-        }
-    }
 
     // 2. Also update Windows per-app playback endpoints for all apps routed to the affected channel(s)
     let sessions = enumerate_and_sync(&routes, Some(&targets));
@@ -1072,20 +1239,37 @@ fn set_link_output_devices(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<MixerPreset, String> {
-    let (updated, needs_rebuild, unified_dev, is_virt, routes, targets, ch_outputs) = {
+    let (unified_dev, is_virt) = {
+        let rt = state.runtime.lock().unwrap();
+        let unified = if enabled {
+            rt.preset.channels[ChannelId::Game.index()]
+                .output_device
+                .clone()
+                .or_else(|| rt.preset.personal_output_device.clone())
+        } else {
+            None
+        };
+        (
+            unified,
+            rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers,
+        )
+    };
+
+    if enabled && !is_virt {
+        if let Some(dev_name) = unified_dev.as_deref() {
+            set_system_default_render_device(dev_name)?;
+        }
+    }
+
+    let (updated, needs_rebuild, routes, targets, ch_outputs) = {
         let mut rt = state.runtime.lock().unwrap();
         rt.preset.link_output_devices = enabled;
         let mut rebuild = false;
-        let mut unified = None;
         if enabled {
-            unified = rt.preset.channels[ChannelId::Game.index()]
-                .output_device
-                .clone()
-                .or_else(|| rt.preset.personal_output_device.clone());
-            rt.preset.personal_output_device = unified.clone();
+            rt.preset.personal_output_device = unified_dev.clone();
             for ch_id in [ChannelId::Game, ChannelId::Chat, ChannelId::Media, ChannelId::Aux] {
-                if rt.preset.channels[ch_id.index()].output_device != unified {
-                    rt.preset.channels[ch_id.index()].output_device = unified.clone();
+                if rt.preset.channels[ch_id.index()].output_device != unified_dev {
+                    rt.preset.channels[ch_id.index()].output_device = unified_dev.clone();
                     rebuild = true;
                 }
             }
@@ -1094,8 +1278,6 @@ fn set_link_output_devices(
         (
             rt.preset.clone(),
             rebuild,
-            unified,
-            rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers,
             rt.routes.clone(),
             rt.compute_session_targets(),
             rt.channel_effective_outputs(),
@@ -1103,11 +1285,6 @@ fn set_link_output_devices(
     };
 
     if enabled {
-        if !is_virt {
-            if let Some(dev_name) = unified_dev.as_deref() {
-                set_system_default_render_device(dev_name)?;
-            }
-        }
         let sessions = enumerate_and_sync(&routes, Some(&targets));
         let mut rt = state.runtime.lock().unwrap();
         let rt_ref = &mut *rt;
@@ -1133,8 +1310,8 @@ fn set_output_device(
     bus: BusId,
     device: Option<String>,
 ) -> Result<AudioDeviceList, String> {
-    let (apply_sys_default, routes, targets, ch_outputs) = {
-        let mut rt = state.runtime.lock().unwrap();
+    let apply_sys_default = {
+        let rt = state.runtime.lock().unwrap();
         for ch in &rt.preset.channels {
             if would_create_feedback_loop(ch.input_device.as_deref(), &[device.as_deref()]) {
                 return Err(format!(
@@ -1143,7 +1320,6 @@ fn set_output_device(
                 ));
             }
         }
-        let mut sys_def = false;
         match bus {
             BusId::Personal => {
                 if rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers {
@@ -1156,9 +1332,26 @@ fn set_output_device(
                         }
                     }
                 }
+                rt.preset.link_output_devices
+                    && !(rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers)
+            }
+            BusId::Stream => false,
+        }
+    };
+
+    // Switch Windows default endpoint BEFORE mutating & persisting rt.preset
+    if apply_sys_default {
+        if let Some(dev_name) = device.as_deref() {
+            set_system_default_render_device(dev_name)?;
+        }
+    }
+
+    let (routes, targets, ch_outputs) = {
+        let mut rt = state.runtime.lock().unwrap();
+        match bus {
+            BusId::Personal => {
                 rt.preset.personal_output_device = device.clone();
                 if rt.preset.link_output_devices {
-                    sys_def = !(rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers);
                     for ch_id in
                         [ChannelId::Game, ChannelId::Chat, ChannelId::Media, ChannelId::Aux]
                     {
@@ -1170,7 +1363,6 @@ fn set_output_device(
         }
         save_last_session(&rt.preset);
         (
-            sys_def,
             rt.routes.clone(),
             rt.compute_session_targets(),
             rt.channel_effective_outputs(),
@@ -1178,9 +1370,6 @@ fn set_output_device(
     };
 
     if apply_sys_default {
-        if let Some(dev_name) = device.as_deref() {
-            set_system_default_render_device(dev_name)?;
-        }
         let sessions = enumerate_and_sync(&routes, Some(&targets));
         let mut rt = state.runtime.lock().unwrap();
         let rt_ref = &mut *rt;
@@ -1284,6 +1473,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
 #[tauri::command]
 fn apply_preset(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     name: String,
 ) -> Result<MixerPreset, String> {
@@ -1298,6 +1488,7 @@ fn apply_preset(
         "profile",
         false,
     );
+    emit_state_sync(&app, &preset_copy, Some(window.label()));
     refresh_tray_ui(&app, None);
     Ok(preset_copy)
 }
@@ -1305,24 +1496,42 @@ fn apply_preset(
 #[tauri::command]
 fn save_preset(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     name: String,
 ) -> Result<PresetSummary, String> {
-    let summary = {
+    let (summary, snapshot) = {
         let mut rt = state.runtime.lock().unwrap();
-        rt.preset.name = name;
+        let mut candidate = rt.preset.clone();
+        candidate.name = name;
+        let summary = save_user_preset(candidate)?;
+        rt.preset.name = summary.name.clone();
         save_last_session(&rt.preset);
-        save_user_preset(rt.preset.clone())?
+        (summary, rt.preset.clone())
     };
+    emit_state_sync(&app, &snapshot, Some(window.label()));
     refresh_tray_ui(&app, None);
     Ok(summary)
 }
 
 #[tauri::command]
-fn delete_preset(app: AppHandle, name: String) -> Result<(), String> {
+fn delete_preset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<MixerPreset, String> {
     delete_user_preset(&name)?;
+    let snapshot = {
+        let mut rt = state.runtime.lock().unwrap();
+        if rt.preset.name.eq_ignore_ascii_case(&name) {
+            rt.preset.name = "Studio Default".to_string();
+            save_last_session(&rt.preset);
+        }
+        rt.preset.clone()
+    };
+    emit_state_sync(&app, &snapshot, None);
     refresh_tray_ui(&app, None);
-    Ok(())
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -1526,13 +1735,6 @@ fn set_virtual_dsp_mode(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<MixerPreset, String> {
-    let was_native = state.runtime.lock().unwrap().preset.native_virtual_speakers;
-    if was_native {
-        state.native_host.detach_all();
-        state.native_host.clear_all_producers();
-        state.native_host.stop_server();
-    }
-
     let (inputs, outputs) = enumerate_devices();
     let out_names: Vec<String> = outputs.iter().map(|d| d.name.clone()).collect();
     let in_names: Vec<String> = inputs.iter().map(|d| d.name.clone()).collect();
@@ -1552,6 +1754,14 @@ fn set_virtual_dsp_mode(
             .find(|d| !is_virtual_audio_device_name(&d.name))
             .map(|d| d.name.clone())
             .ok_or_else(|| "No physical playback output device found.".to_string())?;
+
+        // Only detach Native Virtual Speakers AFTER verifying external cables & physical output exist!
+        let was_native = state.runtime.lock().unwrap().preset.native_virtual_speakers;
+        if was_native {
+            state.native_host.detach_all();
+            state.native_host.clear_all_producers();
+            state.native_host.stop_server();
+        }
 
         let primary_sink = pairs[0].render_name.clone();
         let (updated, routes, targets, ch_outputs) = {
@@ -2156,8 +2366,8 @@ fn switch_personal_output_device(
     state: &AppState,
     dev_name: String,
 ) -> Result<MixerPreset, String> {
-    let (updated, is_virt, routes, targets, ch_outputs) = {
-        let mut rt = state.runtime.lock().unwrap();
+    let is_virt = {
+        let rt = state.runtime.lock().unwrap();
         if (rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers)
             && is_virtual_audio_device_name(&dev_name)
         {
@@ -2174,6 +2384,13 @@ fn switch_personal_output_device(
                 ));
             }
         }
+        rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers
+    };
+    if !is_virt {
+        set_system_default_render_device(&dev_name)?;
+    }
+    let (updated, routes, targets, ch_outputs) = {
+        let mut rt = state.runtime.lock().unwrap();
         rt.preset.link_output_devices = true;
         rt.preset.personal_output_device = Some(dev_name.clone());
         for ch_id in [
@@ -2187,15 +2404,11 @@ fn switch_personal_output_device(
         save_last_session(&rt.preset);
         (
             rt.preset.clone(),
-            rt.preset.virtual_dsp_mode || rt.preset.native_virtual_speakers,
             rt.routes.clone(),
             rt.compute_session_targets(),
             rt.channel_effective_outputs(),
         )
     };
-    if !is_virt {
-        set_system_default_render_device(&dev_name)?;
-    }
     let sessions = enumerate_and_sync(&routes, Some(&targets));
     {
         let mut rt = state.runtime.lock().unwrap();
@@ -2512,14 +2725,22 @@ fn import_full_backup(
                 .is_empty();
         let prev_personal = rt.preset.personal_output_device.clone();
         let prev_stream = rt.preset.stream_output_device.clone();
+        let prev_virt_mode = rt.preset.virtual_dsp_mode;
+        let prev_native_virt = rt.preset.native_virtual_speakers;
+        let prev_virt_sinks = rt.preset.channel_virtual_sinks.clone();
         let prev_in: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let prev_out: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].output_device.clone());
 
         let mut next = bundle.active_session;
+        // Preserve active local virtual-speaker / virtual-cable topology so importing a backup
+        // never strands Windows default audio on a detached virtual speaker.
+        next.virtual_dsp_mode = prev_virt_mode;
+        next.native_virtual_speakers = prev_native_virt;
+        next.channel_virtual_sinks = prev_virt_sinks;
         if let Some(ref d) = next.personal_output_device {
-            if !has_out(d) {
+            if !has_out(d) || ((prev_virt_mode || prev_native_virt) && is_virtual_audio_device_name(d)) {
                 next.personal_output_device = prev_personal;
             }
         }
@@ -2529,13 +2750,15 @@ fn import_full_backup(
             }
         }
         for i in 0..NUM_CHANNELS {
-            if let Some(ref d) = next.channels[i].input_device {
+            if i < 4 && (prev_virt_mode || prev_native_virt) {
+                next.channels[i].input_device = prev_in[i].clone();
+            } else if let Some(ref d) = next.channels[i].input_device {
                 if !has_in(d) {
                     next.channels[i].input_device = prev_in[i].clone();
                 }
             }
             if let Some(ref d) = next.channels[i].output_device {
-                if !has_out(d) {
+                if !has_out(d) || ((prev_virt_mode || prev_native_virt) && is_virtual_audio_device_name(d)) {
                     next.channels[i].output_device = prev_out[i].clone();
                 }
             }
@@ -2576,6 +2799,7 @@ fn import_full_backup(
     }
 
     state.rebuild_audio();
+    emit_state_sync(&app, &preset_copy, None);
     refresh_tray_ui(&app, None);
     let _ = app.emit("mixer://devices-changed", ());
 
@@ -3065,6 +3289,7 @@ async fn check_for_updates() -> UpdateCheckResult {
 
 #[tauri::command]
 async fn download_and_run_update(
+    app: AppHandle,
     download_url: String,
     file_name: String,
 ) -> Result<String, String> {
@@ -3074,6 +3299,7 @@ async fn download_and_run_update(
         return Err("Blocked untrusted update download URL.".to_string());
     }
 
+    let app_for_cleanup = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(windows)]
         {
@@ -3112,6 +3338,10 @@ async fn download_and_run_update(
                 return Err("Failed to download update installer from GitHub.".to_string());
             }
 
+            // Flush session, unmute PTT mic, and detach virtual speakers cleanly BEFORE the
+            // NSIS installer terminates AudioMix.exe during the in-place upgrade.
+            cleanup_on_exit(&app_for_cleanup);
+
             // Launch NSIS in passive in-place update mode:
             //   /P      = single automatic progress bar (skips Welcome/Directory/Finish prompts)
             //   /UPDATE = upgrades in place without spawning a separate uninstaller window
@@ -3126,7 +3356,7 @@ async fn download_and_run_update(
         }
         #[cfg(not(windows))]
         {
-            let _ = (download_url, file_name);
+            let _ = (app_for_cleanup, download_url, file_name);
             Err("In-app installer launch is supported on Windows only.".to_string())
         }
     })
@@ -3304,9 +3534,14 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
         let mut duck_game_gain: f32 = 1.0;
         let mut last_sent_duck_media: f32 = 1.0;
         let mut last_sent_duck_game: f32 = 1.0;
+        let mut duck_session_pending = false;
         let mut voice_onset: Option<Instant> = None;
         let mut last_voice_trigger: Option<Instant> = None;
         let mut last_duck_session_sync = Instant::now();
+        let mut last_native_reattach = Instant::now()
+            .checked_sub(Duration::from_secs(10))
+            .unwrap_or_else(Instant::now);
+        let native_reattach_busy = Arc::new(AtomicBool::new(false));
         let mut tick_count: u64 = 0;
 
         loop {
@@ -3526,6 +3761,7 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
             {
                 last_sent_duck_media = duck_media_gain;
                 last_sent_duck_game = duck_game_gain;
+                duck_session_pending = true;
                 let mut rt = state.runtime.lock().unwrap();
                 rt.duck_media_gain = duck_media_gain;
                 rt.duck_game_gain = duck_game_gain;
@@ -3533,10 +3769,15 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                     media_gain: duck_media_gain,
                     game_gain: duck_game_gain,
                 });
-                if last_duck_session_sync.elapsed() >= Duration::from_millis(60) {
-                    rt.sessions_dirty = true;
-                    last_duck_session_sync = Instant::now();
-                }
+            }
+            if duck_session_pending
+                && (last_duck_session_sync.elapsed() >= Duration::from_millis(60)
+                    || ((duck_media_gain - 1.0).abs() < 1e-4
+                        && (duck_game_gain - 1.0).abs() < 1e-4))
+            {
+                duck_session_pending = false;
+                last_duck_session_sync = Instant::now();
+                state.runtime.lock().unwrap().sessions_dirty = true;
             }
 
             let min_duck = duck_media_gain.min(duck_game_gain);
@@ -3618,29 +3859,37 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
             }
 
             // 1c. Two-way Windows System Volume (Keyboard Vol+/Vol-/Mute & Taskbar Slider) <-> AudioMix Master Bus
-            // Uses persistent cached COM IAudioEndpointVolume handle (~0% CPU) and maps Windows 0..100%
-            // onto AudioMix's 0.0..=0.75 (0.0 dB unity) Master range while preserving manual +dB boost.
-            let master_push = {
+            // Only active when Master is handled at the endpoint (`link_output_devices || virtual_dsp_mode ||
+            // native_virtual_speakers`); in unlinked App-Mix mode Master is applied per-session so we avoid
+            // double-attenuating apps on the default endpoint.
+            let (master_external, master_push) = {
                 let mut rt = state.runtime.lock().unwrap();
-                if rt.master_sync_dirty {
+                let ext = rt.preset.link_output_devices
+                    || rt.preset.virtual_dsp_mode
+                    || rt.preset.native_virtual_speakers;
+                let push = if rt.master_sync_dirty {
                     rt.master_sync_dirty = false;
-                    let scalar = (rt.preset.personal_master_fader / 0.75).clamp(0.0, 1.0);
-                    Some((scalar, rt.preset.personal_master_mute))
+                    if ext {
+                        let scalar = (rt.preset.personal_master_fader / 0.75).clamp(0.0, 1.0);
+                        Some((scalar, rt.preset.personal_master_mute))
+                    } else {
+                        None
+                    }
                 } else {
                     None
-                }
+                };
+                (ext, push)
             };
-            if let Some((scalar, muted)) = master_push {
-                let _ = sys_master_mon.set(scalar, muted);
-                last_sys_master = Some((scalar, muted));
+            if !master_external {
+                last_sys_master = None;
+            } else if let Some((scalar, muted)) = master_push {
+                let actual = sys_master_mon.set(scalar, muted).unwrap_or(scalar);
+                last_sys_master = Some((actual, muted));
                 last_sys_master_poll = Instant::now();
             } else if last_sys_master_poll.elapsed() >= Duration::from_millis(80) {
                 last_sys_master_poll = Instant::now();
                 if let Some((sys, endpoint_switched)) = sys_master_mon.get_checked() {
                     if endpoint_switched {
-                        // Default playback device changed (e.g., attaching Native Speakers or switching headset):
-                        // push AudioMix's current Master Bus level onto the newly active Windows endpoint instead of
-                        // letting the new endpoint's old Windows volume overwrite AudioMix.
                         let (scalar, muted) = {
                             let rt = state.runtime.lock().unwrap();
                             (
@@ -3648,8 +3897,8 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                                 rt.preset.personal_master_mute,
                             )
                         };
-                        sys_master_mon.set(scalar, muted);
-                        last_sys_master = Some((scalar, muted));
+                        let actual = sys_master_mon.set(scalar, muted).unwrap_or(scalar);
+                        last_sys_master = Some((actual, muted));
                     } else if let Some((prev_scalar, prev_muted)) = last_sys_master {
                         let scalar_changed = (sys.scalar - prev_scalar).abs() > 0.004;
                         let mute_changed = sys.muted != prev_muted;
@@ -3890,6 +4139,82 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                     sys_master_mon.invalidate();
                     let _ = app.emit("mixer://devices-changed", ());
                     refresh_tray_ui(&app, None);
+                }
+
+                // Windows Sleep/Wake recovery: if Native Virtual Speakers are enabled but one or more
+                // USB/IP loopback connections dropped (e.g. after S3 Sleep / Modern Standby), auto-reattach.
+                let is_native_enabled = state.runtime.lock().unwrap().preset.native_virtual_speakers;
+                if is_native_enabled
+                    && !state.cleaned_up.load(Ordering::Relaxed)
+                    && last_native_reattach.elapsed() >= Duration::from_secs(8)
+                    && !native_reattach_busy.load(Ordering::Relaxed)
+                {
+                    let st = state.native_host.status();
+                    let any_detached = !st.attached_mask.iter().all(|&b| b);
+                    if any_detached && st.usbip_installed && st.is_elevated {
+                        last_native_reattach = Instant::now();
+                        native_reattach_busy.store(true, Ordering::Relaxed);
+                        let busy_flag = Arc::clone(&native_reattach_busy);
+                        let rec_app = app.clone();
+                        std::thread::spawn(move || {
+                            if let Some(st_ref) = rec_app.try_state::<AppState>() {
+                                if !st_ref.cleaned_up.load(Ordering::Relaxed)
+                                    && st_ref.runtime.lock().unwrap().preset.native_virtual_speakers
+                                    && st_ref.native_host.attach_all().is_ok()
+                                {
+                                    let mut discovered = [None, None, None, None];
+                                    for _ in 0..20 {
+                                        discovered = discover_native_speaker_sinks();
+                                        if discovered.iter().all(|s| s.is_some()) {
+                                            break;
+                                        }
+                                        std::thread::sleep(Duration::from_millis(180));
+                                    }
+                                    let primary_sink = discovered.iter().flatten().next().cloned();
+                                    let (phys_mic, routes, targets, ch_outputs) = {
+                                        let mut rt = st_ref.runtime.lock().unwrap();
+                                        if discovered.iter().any(|s| s.is_some()) {
+                                            rt.preset.channel_virtual_sinks = discovered;
+                                            save_last_session(&rt.preset);
+                                        }
+                                        (
+                                            rt.preset.channels[ChannelId::Mic.index()]
+                                                .input_device
+                                                .clone()
+                                                .filter(|d| !is_virtual_audio_device_name(d)),
+                                            rt.routes.clone(),
+                                            rt.compute_session_targets(),
+                                            rt.channel_effective_outputs(),
+                                        )
+                                    };
+                                    if let Some(sink) = primary_sink.as_deref() {
+                                        let _ = set_system_default_render_device(sink);
+                                        st_ref.runtime.lock().unwrap().master_sync_dirty = true;
+                                    }
+                                    if let Some(mic) = phys_mic.as_deref() {
+                                        let _ = set_system_default_capture_device(mic);
+                                    }
+                                    let sessions = enumerate_and_sync(&routes, Some(&targets));
+                                    {
+                                        let mut rt = st_ref.runtime.lock().unwrap();
+                                        rt.applied_pid_devices.clear();
+                                        let rt_ref = &mut *rt;
+                                        sync_windows_app_endpoints(
+                                            &sessions,
+                                            &ch_outputs,
+                                            &mut rt_ref.applied_pid_devices,
+                                            &mut rt_ref.pid_heal_times,
+                                            true,
+                                        );
+                                    }
+                                    st_ref.rebuild_audio();
+                                    let _ = rec_app.emit("mixer://devices-changed", ());
+                                    refresh_tray_ui(&rec_app, None);
+                                }
+                            }
+                            busy_flag.store(false, Ordering::Relaxed);
+                        });
+                    }
                 }
             }
         }
@@ -4217,6 +4542,8 @@ pub fn run() {
             native_host,
             hotkey_mgr: Mutex::new(None),
             push_to_mgr: Mutex::new(None),
+            rebuild_lock: Mutex::new(()),
+            cleaned_up: AtomicBool::new(false),
             osd_seq: Arc::new(AtomicU64::new(0)),
         })
         .setup(move |app| {
@@ -4384,39 +4711,7 @@ pub fn run() {
                             }
                         }
                     } else if id == "tray_quit" {
-                        if let Some(win) = app.get_webview_window("main") {
-                            capture_and_save_window_geometry(&win.as_ref().window());
-                        }
-                        if let Some(state) = app.try_state::<AppState>() {
-                            let p = state.runtime.lock().unwrap().preset.clone();
-                            save_last_session(&p);
-                            // If Push-to-Talk was armed, unmute hardware mic on quit so the user isn't left muted
-                            if p.push_to.mode == PushToMode::PushToTalk
-                                && !parse_push_to_vks(&p.push_to.key)
-                                    .unwrap_or_default()
-                                    .is_empty()
-                            {
-                                let mic_dev = p.channels[ChannelId::Mic.index()]
-                                    .input_device
-                                    .as_deref();
-                                let _ = set_hardware_mic_mute(mic_dev, false);
-                            }
-                            // Restore physical speakers as Windows default so audio never goes silent after exiting AudioMix
-                            if p.virtual_dsp_mode || p.native_virtual_speakers {
-                                if let Some(phys) = p
-                                    .personal_output_device
-                                    .as_deref()
-                                    .filter(|d| !is_virtual_audio_device_name(d))
-                                {
-                                    let _ = set_system_default_render_device(phys);
-                                }
-                            }
-                            if p.native_virtual_speakers {
-                                state.native_host.detach_all();
-                                state.native_host.clear_all_producers();
-                                state.native_host.stop_server();
-                            }
-                        }
+                        cleanup_on_exit(app);
                         app.exit(0);
                     }
                 })
@@ -4661,7 +4956,9 @@ pub fn run() {
                             return;
                         };
                         if let Ok(updated) = perform_quick_output_toggle(&app_h, &state) {
-                            let _ = app_h.emit("mixer://preset-changed", updated);
+                            // Use silent state-sync instead of preset-changed so switching outputs
+                            // doesn't pop a misleading "Loaded preset" toast.
+                            emit_state_sync(&app_h, &updated, None);
                         }
                     });
                 }
@@ -4878,6 +5175,7 @@ pub fn run() {
             preview_osd_toast,
             set_ducking,
             set_test_signal,
+            get_mini_pinned,
             set_mini_mode,
             dismiss_mini_overlay,
             start_overlay_drag,
@@ -4916,6 +5214,11 @@ pub fn run() {
             set_autostart,
             install_boot_task,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running AudioMix");
+        .build(tauri::generate_context!())
+        .expect("error while building AudioMix")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                cleanup_on_exit(app_handle);
+            }
+        });
 }

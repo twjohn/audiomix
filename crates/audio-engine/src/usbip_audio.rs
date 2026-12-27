@@ -201,6 +201,7 @@ pub struct NativeVirtualAudioHost {
     attached_flags: [Arc<AtomicBool>; 4],
     server_running: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
+    server_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     port: u16,
     last_error: Arc<Mutex<Option<String>>>,
 }
@@ -212,6 +213,7 @@ impl NativeVirtualAudioHost {
             attached_flags: core::array::from_fn(|_| Arc::new(AtomicBool::new(false))),
             server_running: Arc::new(AtomicBool::new(false)),
             stop_flag: Arc::new(AtomicBool::new(false)),
+            server_thread: Mutex::new(None),
             port,
             last_error: Arc::new(Mutex::new(None)),
         }
@@ -256,8 +258,17 @@ impl NativeVirtualAudioHost {
 
     /// Start the background USB/IP v0x0111 TCP server if not already running.
     pub fn ensure_server_started(&self) -> Result<(), String> {
-        if self.server_running.load(Ordering::Relaxed) {
+        let mut thread_slot = self
+            .server_thread
+            .lock()
+            .map_err(|_| "USB/IP server lock poisoned".to_string())?;
+        if self.server_running.load(Ordering::Relaxed) && !self.stop_flag.load(Ordering::Relaxed) {
             return Ok(());
+        }
+        // If a previous server thread is stopping, wait synchronously for it to release port 3240.
+        if let Some(prev) = thread_slot.take() {
+            self.stop_flag.store(true, Ordering::Relaxed);
+            let _ = prev.join();
         }
         let addr = format!("127.0.0.1:{}", self.port);
         let listener = TcpListener::bind(&addr).map_err(|e| {
@@ -282,7 +293,7 @@ impl NativeVirtualAudioHost {
         let stop_flag = Arc::clone(&self.stop_flag);
         let server_running = Arc::clone(&self.server_running);
 
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("audiomix-usbip-server".to_string())
             .spawn(move || {
                 while !stop_flag.load(Ordering::Relaxed) {
@@ -298,22 +309,29 @@ impl NativeVirtualAudioHost {
                             });
                         }
                         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(100));
+                            std::thread::sleep(Duration::from_millis(25));
                         }
                         Err(_) => {
-                            std::thread::sleep(Duration::from_millis(50));
+                            std::thread::sleep(Duration::from_millis(25));
                         }
                     }
                 }
                 server_running.store(false, Ordering::Relaxed);
             })
             .map_err(|e| format!("Failed to spawn USB/IP server thread: {e}"))?;
+        *thread_slot = Some(handle);
 
         Ok(())
     }
 
     pub fn stop_server(&self) {
         self.stop_flag.store(true, Ordering::Relaxed);
+        if let Ok(mut slot) = self.server_thread.lock() {
+            if let Some(handle) = slot.take() {
+                let _ = handle.join();
+            }
+        }
+        self.server_running.store(false, Ordering::Relaxed);
     }
 
     /// Attach all 4 native AudioMix virtual speakers (`1-1`..`1-4`) via `usbip.exe`.
@@ -810,8 +828,8 @@ impl VirtualUacDevice {
                         return (0, b[..w_length.min(2)].to_vec());
                     }
                     0x84 if is_in => {
-                        // GET_RES (1.0 dB = 256 in Q8.8)
-                        let b = 256i16.to_le_bytes();
+                        // GET_RES (0.25 dB = 64 in Q8.8 for smooth Windows volume sync)
+                        let b = 64i16.to_le_bytes();
                         return (0, b[..w_length.min(2)].to_vec());
                     }
                     _ => {}
@@ -1043,15 +1061,8 @@ fn run_urb_loop(
     let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
 
     while !stop_flag.load(Ordering::Relaxed) {
-        match stream.read_exact(&mut hdr) {
-            Ok(()) => {}
-            Err(ref e)
-                if e.kind() == std::io::ErrorKind::TimedOut
-                    || e.kind() == std::io::ErrorKind::WouldBlock =>
-            {
-                continue;
-            }
-            Err(_) => break,
+        if read_exact_retry(&mut stream, &mut hdr, &stop_flag).is_err() {
+            break;
         }
 
         let cmd = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);

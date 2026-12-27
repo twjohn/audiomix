@@ -227,11 +227,12 @@ mod imp {
                 Some(buf[..read as usize].to_vec())
             } else {
                 let _ = CancelIoEx(handle, Some(&ov));
+                let _ = GetOverlappedResult(handle, &ov, &mut read, true);
                 None
             };
 
-            let _ = CloseHandle(ev);
             let _ = CloseHandle(handle);
+            let _ = CloseHandle(ev);
             result
         }
     }

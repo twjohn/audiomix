@@ -130,6 +130,16 @@ export const MeterCanvas: React.FC<MeterCanvasProps> = ({
       lastTs = now;
       lastDraw = now;
 
+      const dpr = window.devicePixelRatio || 1;
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        paintedIdle = false;
+      }
+
       const m = selectorRef.current(meterRef.current);
       const isSignalSilent =
         m.peak_l_db <= MIN_DB &&

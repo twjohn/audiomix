@@ -636,7 +636,7 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
         </div>
       )}
 
-      {streamerMode && (
+      {streamerMode && !isMic && (
         <button
           className={`led-btn ${channel.solo ? "solo" : ""}`}
           onClick={(e) => {
