@@ -36,7 +36,9 @@ pub enum HotkeyAction {
     Overlay,
     MicMute,
     MasterMute,
+    #[serde(rename = "chatmix_game", alias = "chat_mix_game")]
     ChatMixGame,
+    #[serde(rename = "chatmix_chat", alias = "chat_mix_chat")]
     ChatMixChat,
     OutputSwitch,
 }
