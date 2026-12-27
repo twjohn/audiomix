@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-27
+
 ### Added
 - **DeepFilterNet3 Studio AI Noise Suppression (`denoise.rs`, `protocol.rs`, `DspPanel.tsx`, `ChannelStrip.tsx`, `userDocs.ts`, `README.md`):** Integrated embedded **DeepFilterNet3** (`deep-filter-rt`, pure-Rust `tract-onnx`) as the default Microphone AI noise suppressor for significantly stronger suppression of background videos, music, room ambience, fans, and keyboards. Runs on a dedicated lazy-loaded background worker thread bridged via lock-free SPSC ring buffers so the real-time WASAPI audio callback maintains **zero heap allocations** and **zero blocking locks**, with seamless 10 ms RNNoise fallback & crossfade during initial ~200 ms warm-up, dynamic attenuation limit + studio post-filter (`0–100% / MAX`), and a 1-click **DFNet3 (Studio) / RNNoise (Fast)** engine switcher in the Mic **Gate & AI** panel (with `DFNET3` / `RNNOISE` live chip on the Mic strip).
 
