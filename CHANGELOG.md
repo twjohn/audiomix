@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.7] - 2026-12-26
+
 ### Changed
 - **Console UI & Ergonomics Polish (7 Refinements) (`DspPanel.tsx`, `ChannelStrip.tsx`, `App.tsx`, `index.css`):**
   - **Upward Unclipped EQ Presets Popover:** Switched `.eq-preset-popover` to open upward above the EQ toolbar (`overflow: visible` on `.dsp-rack`) so all 12 EQ presets remain unobstructed.
