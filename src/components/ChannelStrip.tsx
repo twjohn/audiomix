@@ -250,9 +250,11 @@ export const ChannelStrip: React.FC<ChannelStripProps> = ({
             type="button"
             className={`dsp-chip clickable ${channel.denoise.enabled ? "on" : ""}`}
             onClick={() => onToggleDspModule?.("denoise")}
-            title={`Click to ${channel.denoise.enabled ? "disable" : "enable"} AI RNNoise on ${meta.label}`}
+            title={`Click to ${channel.denoise.enabled ? "disable" : "enable"} ${(channel.denoise.engine ?? "deep_filter_net") === "deep_filter_net" ? "DeepFilterNet3 Studio AI" : "AI RNNoise"} on ${meta.label}`}
           >
-            RNNOISE
+            {(channel.denoise.engine ?? "deep_filter_net") === "deep_filter_net"
+              ? "DFNET3"
+              : "RNNOISE"}
           </button>
         )}
         <button

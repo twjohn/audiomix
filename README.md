@@ -42,7 +42,7 @@ AudioMix gives you **five independent channels** plus a **Master Bus**:
 
 ### Controls on Every Strip
 - **Device Dropdown & Link Toggle (`🔗`):** Pick where that channel plays. When **Linked (`🔗`)**, changing any playback channel updates `GAME`, `CHAT`, `MEDIA`, and `AUX` together. Unlink to send individual channels to different speakers/headphones.
-- **DSP Status Chips:** Small lit badges (`RNNOISE`, `GATE`, `EQ`, `DE-ESS`, `BASS`, `WIDE`, `SPATIAL`, `AGC`, `COMP`, `LIM`) show at a glance which effects are active.
+- **DSP Status Chips:** Small lit badges (`DFNET3` / `RNNOISE`, `GATE`, `EQ`, `DE-ESS`, `BASS`, `WIDE`, `SPATIAL`, `AGC`, `COMP`, `LIM`) show at a glance which effects are active.
 - **Volume Fader (`-60 dB` to `+12 dB`):** Smooth volume slider with a `0.0 dB` neutral detent at 75%. **Scroll wheel** to fine-tune; **double-click** to reset to `0.0 dB`. Automatically switches to compact horizontal sliders on smaller windows.
 - **Live Stereo VU Meter:** Real-time left/right level meter with peak-hold ticks and clip indicator.
 - **Stereo Pan (`L — R`):** Shift audio left or right (double-click to re-center).
@@ -67,7 +67,7 @@ AudioMix gives you **five independent channels** plus a **Master Bus**:
 
 Click any channel strip to edit its real-time effects in the bottom rack. Audio flows cleanly in this order:
 
-`Input Gain → AI RNNoise (Mic) → Noise Gate → 10-Band EQ → De-Esser / Tone & Space → Spatial Audio → Auto-Leveler (AGC) → Compressor → Brickwall Limiter`
+`Input Gain → AI Denoise (DeepFilterNet3 / RNNoise on Mic) → Noise Gate → 10-Band EQ → De-Esser / Tone & Space → Spatial Audio → Auto-Leveler (AGC) → Compressor → Brickwall Limiter`
 
 ### Interactive 10-Band Parametric EQ
 - **Drag nodes** on the graph left/right to change frequency and up/down to boost or cut gain; **scroll wheel** over a node to widen or tighten its curve (`Q`).
@@ -88,9 +88,9 @@ Click any channel strip to edit its real-time effects in the bottom rack. Audio 
 
 Select the **`MIC`** strip for dedicated voice tools:
 
-- **AI RNNoise:** Real-time neural noise suppression that filters out fans, AC hum, and mechanical keyboards, with a `0–100%` **Suppression Mix** slider.
+- **DeepFilterNet3 & RNNoise AI Noise Suppression:** Choose between **DeepFilterNet3 (Studio AI)** (default, off-thread pure-Rust neural model with studio post-filter for strong video, music, fan, keyboard, and room noise removal) and **RNNoise (Fast)** (ultra-low 10 ms latency, lowest CPU), with an adjustable `0–100%` suppression slider.
 - **Split-Band De-Esser:** Smooths harsh "S" and "T" sounds without making your voice sound muffled.
-- **Live 5-Second Mic Loopback Test (`TEST MIC (5s)`):** Available on both the **Mic strip** and the **Mic DSP panel**. Click it, talk for up to 5 seconds, and AudioMix loops your **exact processed voice** (`RNNoise + Gate + EQ + De-Esser + AGC + Compressor`) into your headphones so you can dial in your mic before joining Discord or going live.
+- **Live 5-Second Mic Loopback Test (`TEST`):** Available on both the **Mic strip** and the **Mic Tools** panel. Click it, talk for up to 5 seconds, and AudioMix loops your **exact processed voice** (`DeepFilterNet3/RNNoise + Gate + EQ + De-Esser + AGC + Compressor`) into your headphones so you can dial in your mic before joining Discord or going live.
 - **Mic Calibration Check (`Run Mic Check (5s)`):** Measures your speech volume, loudness (`LUFS`), noise floor, and clipping over 5 seconds, then gives a plain-English verdict (*Optimal*, *Too Quiet*, *Too Hot*, *Noisy Background*) with 1-click **Auto-Fix** buttons.
 - **Headphone Sidetone (`MON`) & Dedicated Sidetone Slider:** Toggle **`MON`** to hear yourself live in your headphones, and adjust your headphone monitoring loudness with the **Sidetone (`MON`) Level** slider without changing how loud you sound to Discord or OBS.
 - **Hardware Mic Mute & SteelSeries Alias LED Sync:** Muting `MIC` in AudioMix, the HUD, the tray, or via hotkey mutes Windows' hardware microphone directly — and on **SteelSeries Alias** mics, syncs the physical touch-mute red **"X"** LED in both directions.

@@ -147,11 +147,21 @@ impl Default for LimiterConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DenoiseEngine {
+    Rnnoise,
+    #[default]
+    DeepFilterNet,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct DenoiseConfig {
     pub enabled: bool,
-    /// Wet/dry blend: 0.0 = dry, 1.0 = full RNNoise suppression
+    /// Suppression amount: 0.0 (transparent) to 1.0 (maximum AI suppression)
     pub strength: f32,
+    #[serde(default)]
+    pub engine: DenoiseEngine,
 }
 
 impl Default for DenoiseConfig {
@@ -159,6 +169,7 @@ impl Default for DenoiseConfig {
         Self {
             enabled: false,
             strength: 0.85,
+            engine: DenoiseEngine::DeepFilterNet,
         }
     }
 }
@@ -556,6 +567,7 @@ impl ChannelState {
             denoise: DenoiseConfig {
                 enabled: is_mic,
                 strength: 0.85,
+                engine: DenoiseEngine::DeepFilterNet,
             },
             gate: GateConfig {
                 enabled: is_mic,

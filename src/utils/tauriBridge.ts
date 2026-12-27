@@ -42,7 +42,7 @@ function defaultChannel(id: ChannelId) {
   return {
     id,
     input_gain_db: 0,
-    denoise: { enabled: isMic, strength: 0.85 },
+    denoise: { enabled: isMic, strength: 0.85, engine: "deep_filter_net" as const },
     gate: {
       enabled: isMic,
       threshold_db: -42,

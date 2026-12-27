@@ -336,6 +336,7 @@ pub fn apply_sonar_dsp_json(target: &mut ChannelState, data: &Value) {
         target.denoise = DenoiseConfig {
             enabled: global_enabled && (nc_on || nr_on),
             strength: strength.clamp(0.0, 1.0),
+            engine: target.denoise.engine,
         };
     }
 

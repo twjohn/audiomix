@@ -172,19 +172,19 @@ export const USER_DOCS: DocSection[] = [
       "Tune your microphone to broadcast quality and hear your exact processed voice before jumping into Discord or stream.",
     points: [
       {
-        label: "AI RNNoise, Gate & De-Esser",
+        label: "DeepFilterNet3 & RNNoise AI Suppression, Gate & De-Esser",
         detail:
-          "Remove fans and keyboard clicks with AI RNNoise (adjustable 0–100% mix), cut idle room sound with the Noise Gate, and soften harsh 'S/T' sibilance with the De-Esser.",
+          "Strip fans, keyboard clicks, background video, music, and room ambience using DeepFilterNet3 (Studio AI, default) or switch to RNNoise for ultra-low 10 ms latency, paired with the Noise Gate and split-band De-Esser.",
       },
       {
         label: "5-Second Mic Loopback Test",
         detail:
-          "Click TEST MIC (5s) on the Mic strip or DSP panel and speak normally — AudioMix records 5 seconds of your fully processed chain and loops it in your headphones so you hear exactly what others hear.",
+          "Click TEST on the Mic strip or Test Mic Loopback (5s) in Mic Tools and speak normally — AudioMix records 5 seconds of your fully processed chain and loops it in your headphones so you hear exactly what others hear.",
       },
       {
         label: "5-Second Mic Check Calibration",
         detail:
-          "Measures your voice loudness (LUFS), peak level, noise floor, and clipping, then offers 1-click Auto-Fix Gain or AI RNNoise suggestions.",
+          "Measures your voice loudness (LUFS), peak level, noise floor, and clipping, then offers 1-click Auto-Fix Gain or AI Denoise suggestions.",
       },
       {
         label: "Dedicated Sidetone (MON) Volume",

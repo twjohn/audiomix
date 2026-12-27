@@ -550,57 +550,92 @@ export const DspPanel: React.FC<DspPanelProps> = ({
               />
             </div>
 
-            {channel.id === "mic" && (
-              <div
-                style={{
-                  padding: "6px 8px",
-                  borderRadius: 6,
-                  background: "rgba(251, 113, 133, 0.07)",
-                  border: "1px solid rgba(251, 113, 133, 0.22)",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 5,
-                }}
-              >
-                <div className="dsp-module-header">
-                  <span style={{ display: "flex", alignItems: "center", gap: 4, color: "#fda4af" }}>
-                    <Sparkles size={11} /> AI RNNOISE
-                  </span>
-                  <button
-                    className={`btn small ${channel.denoise.enabled ? "active" : ""}`}
-                    onClick={() =>
-                      onDenoiseChange({
-                        ...channel.denoise,
-                        enabled: !channel.denoise.enabled,
-                      })
-                    }
-                  >
-                    <Power size={10} /> {channel.denoise.enabled ? "ON" : "OFF"}
-                  </button>
-                </div>
-                <div className={`dsp-controls-group ${channel.denoise.enabled ? "" : "bypassed"}`}>
-                  <div className="param-row">
-                    <div className="param-label">
-                      <span>Suppression Mix</span>
-                      <span>{Math.round(channel.denoise.strength * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={channel.denoise.strength}
-                      onChange={(e) =>
+            {channel.id === "mic" && (() => {
+              const denoiseEngine = channel.denoise.engine ?? "deep_filter_net";
+              const isDf = denoiseEngine === "deep_filter_net";
+              const pct = Math.round(channel.denoise.strength * 100);
+              return (
+                <div
+                  style={{
+                    padding: "6px 8px",
+                    borderRadius: 6,
+                    background: "rgba(251, 113, 133, 0.07)",
+                    border: "1px solid rgba(251, 113, 133, 0.22)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 5,
+                  }}
+                >
+                  <div className="dsp-module-header">
+                    <span style={{ display: "flex", alignItems: "center", gap: 4, color: "#fda4af" }}>
+                      <Sparkles size={11} /> AI DENOISE
+                    </span>
+                    <button
+                      className={`btn small ${channel.denoise.enabled ? "active" : ""}`}
+                      onClick={() =>
                         onDenoiseChange({
                           ...channel.denoise,
-                          strength: parseFloat(e.target.value),
+                          engine: denoiseEngine,
+                          enabled: !channel.denoise.enabled,
                         })
                       }
-                    />
+                    >
+                      <Power size={10} /> {channel.denoise.enabled ? "ON" : "OFF"}
+                    </button>
+                  </div>
+                  <div className={`dsp-controls-group ${channel.denoise.enabled ? "" : "bypassed"}`}>
+                    <div className="dsp-card-tabs" style={{ marginBottom: 4 }}>
+                      <button
+                        type="button"
+                        className={`dsp-card-tab ${isDf ? "active" : ""}`}
+                        onClick={() =>
+                          onDenoiseChange({
+                            ...channel.denoise,
+                            engine: "deep_filter_net",
+                          })
+                        }
+                        title="DeepFilterNet3 Studio AI — stronger background video, music & room noise suppression (~35 ms, pure-Rust CPU)"
+                      >
+                        DFNet3 (Studio)
+                      </button>
+                      <button
+                        type="button"
+                        className={`dsp-card-tab ${!isDf ? "active" : ""}`}
+                        onClick={() =>
+                          onDenoiseChange({
+                            ...channel.denoise,
+                            engine: "rnnoise",
+                          })
+                        }
+                        title="RNNoise — ultra-low latency (10 ms) & lowest CPU for fans and keyboards"
+                      >
+                        RNNoise (Fast)
+                      </button>
+                    </div>
+                    <div className="param-row">
+                      <div className="param-label">
+                        <span>{isDf ? "Suppression" : "Suppression Mix"}</span>
+                        <span>{isDf && pct >= 95 ? "MAX" : `${pct}%`}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={channel.denoise.strength}
+                        onChange={(e) =>
+                          onDenoiseChange({
+                            ...channel.denoise,
+                            engine: denoiseEngine,
+                            strength: parseFloat(e.target.value),
+                          })
+                        }
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             <div className="dsp-module-header" style={{ marginTop: 2 }}>
               <span>Noise Gate</span>
@@ -887,11 +922,15 @@ export const DspPanel: React.FC<DspPanelProps> = ({
                         className="btn small active"
                         style={{ justifyContent: "center" }}
                         onClick={() => {
-                          onDenoiseChange({ ...channel.denoise, enabled: true });
+                          onDenoiseChange({
+                            ...channel.denoise,
+                            enabled: true,
+                            engine: channel.denoise.engine ?? "deep_filter_net",
+                          });
                           setMicCheckResult(null);
                         }}
                       >
-                        Enable AI RNNoise
+                        Enable AI Denoise (DFNet3)
                       </button>
                     )}
                   </div>

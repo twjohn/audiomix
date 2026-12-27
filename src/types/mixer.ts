@@ -40,9 +40,12 @@ export interface LimiterConfig {
   release_ms: number;
 }
 
+export type DenoiseEngine = "deep_filter_net" | "rnnoise";
+
 export interface DenoiseConfig {
   enabled: boolean;
   strength: number;
+  engine?: DenoiseEngine;
 }
 
 export interface ChannelEnhancerConfig {
