@@ -694,6 +694,16 @@ export const mixerApi = {
     return invoke<boolean>("install_boot_task");
   },
 
+  async uninstallAudioMix(
+    keepData: boolean,
+    removeUsbipDriver: boolean
+  ): Promise<void> {
+    if (!isTauriRuntime()) {
+      throw new Error("Uninstall requires the installed desktop application.");
+    }
+    await invoke("uninstall_audiomix", { keepData, removeUsbipDriver });
+  },
+
   async setHotkeyRecording(active: boolean): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke("set_hotkey_recording", { active });

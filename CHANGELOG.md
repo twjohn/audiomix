@@ -4,6 +4,13 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **In-App Uninstall with Profile Retention Options (`lib.rs`, `hooks.nsh`, `AppRouterModal.tsx`, `App.tsx`, `tauriBridge.ts`, `index.css`):** Added an **Uninstall AudioMix** card under **Settings → System & Import** with an interactive confirmation panel offering:
+  - **Keep my profiles, presets & settings** *(checked by default)* — preserves `%APPDATA%\AudioMix` (custom presets, EQ curves, app routes, hotkeys) and themes/custom colors, or uncheck for a clean wipe.
+  - **Save a full backup (`.json`) first** — optional 1-click backup before uninstalling.
+  - **Also remove Virtual Speaker driver (`usbip-win2`)** — optional silent removal of the bundled driver.
+  - Automatically restores physical speakers, unmutes any Push-to-Talk mic, and detaches virtual speakers before launching the passive NSIS uninstaller (`/P`), and added `NSIS_HOOK_POSTUNINSTALL` so Windows Settings → Apps uninstall also honors the "Delete application data" choice for `%APPDATA%\AudioMix`.
+
 ## [1.5.16] - 2026-12-27
 
 ### Fixed

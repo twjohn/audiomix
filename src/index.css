@@ -5541,3 +5541,90 @@ html[data-osd="true"] #root {
 .dsp-controls-group.bypassed:hover {
   opacity: 0.78;
 }
+
+/* Uninstall AudioMix card & confirmation options */
+.uninstall-card {
+  border-color: rgba(244, 63, 94, 0.28);
+}
+
+.uninstall-trigger-btn {
+  border-color: rgba(244, 63, 94, 0.45);
+  color: #fda4af;
+  flex-shrink: 0;
+}
+
+.uninstall-trigger-btn:hover {
+  background: rgba(244, 63, 94, 0.16);
+  border-color: #f43f5e;
+  color: #ffe4e6;
+}
+
+.uninstall-confirm-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(244, 63, 94, 0.06);
+  border: 1px solid rgba(244, 63, 94, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.uninstall-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+}
+
+.uninstall-check-row input[type="checkbox"] {
+  margin-top: 2px;
+  accent-color: var(--accent-personal);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.uninstall-check-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.uninstall-check-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.uninstall-check-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.uninstall-actions-row {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(244, 63, 94, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.uninstall-safe-note {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.uninstall-confirm-btn {
+  background: rgba(225, 29, 72, 0.85);
+  border-color: #f43f5e;
+  color: #fff;
+}
+
+.uninstall-confirm-btn:hover:not(:disabled) {
+  background: #e11d48;
+  border-color: #fb7185;
+}

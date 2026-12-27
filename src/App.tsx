@@ -543,7 +543,7 @@ export default function App() {
     }
   };
 
-  const handleExportFullBackup = async () => {
+  const handleExportFullBackup = async (): Promise<boolean> => {
     try {
       const json = await mixerApi.exportFullBackup({
         theme,
@@ -560,6 +560,19 @@ export default function App() {
         label: "Show in File Explorer",
         onClick: () => void mixerApi.revealInExplorer(savedPath),
       });
+      return true;
+    } catch (err) {
+      showToast(String(err), true);
+      return false;
+    }
+  };
+
+  const handleUninstallAudioMix = async (
+    keepData: boolean,
+    removeUsbipDriver: boolean
+  ) => {
+    try {
+      await mixerApi.uninstallAudioMix(keepData, removeUsbipDriver);
     } catch (err) {
       showToast(String(err), true);
     }
@@ -1709,8 +1722,9 @@ export default function App() {
           onToggleAutostart={() => void handleToggleAutostart()}
           onInstallBootTask={() => void handleInstallBootTask()}
           onOpenSonarImport={() => setSonarImportOpen(true)}
-          onExportFullBackup={() => void handleExportFullBackup()}
+          onExportFullBackup={handleExportFullBackup}
           onImportFullBackup={(json) => void handleImportFullBackup(json)}
+          onUninstallAudioMix={handleUninstallAudioMix}
         />
       )}
 

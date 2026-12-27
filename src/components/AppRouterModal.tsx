@@ -32,6 +32,7 @@ import {
   Sliders,
   Sparkles,
   Speaker,
+  Trash2,
   Unlink,
   Upload,
   Volume2,
@@ -118,8 +119,9 @@ interface AppRouterModalProps {
   onToggleAutostart: () => void;
   onInstallBootTask: () => Promise<void> | void;
   onOpenSonarImport: () => void;
-  onExportFullBackup: () => void;
+  onExportFullBackup: () => Promise<boolean>;
   onImportFullBackup: (json: string) => void;
+  onUninstallAudioMix: (keepData: boolean, removeUsbipDriver: boolean) => Promise<void>;
 }
 
 type AppFilter = "all" | "unrouted" | ChannelId | "hidden";
@@ -210,6 +212,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   onOpenSonarImport,
   onExportFullBackup,
   onImportFullBackup,
+  onUninstallAudioMix,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [appSearch, setAppSearch] = useState("");
@@ -219,6 +222,11 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   );
   const [showAllThemes, setShowAllThemes] = useState(false);
   const [installingBootTask, setInstallingBootTask] = useState(false);
+  const [uninstallOpen, setUninstallOpen] = useState(false);
+  const [uninstallKeepData, setUninstallKeepData] = useState(true);
+  const [uninstallBackupFirst, setUninstallBackupFirst] = useState(false);
+  const [uninstallRemoveDriver, setUninstallRemoveDriver] = useState(false);
+  const [uninstalling, setUninstalling] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -2374,6 +2382,140 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                       <Waves size={11} /> Test Gen: {preset.show_test_gen ? "ON" : "OFF"}
                     </button>
                   </div>
+                </div>
+
+                {/* Uninstall AudioMix (with profile & driver retention choices) */}
+                <div className="settings-card uninstall-card">
+                  <div className="dsp-module-header">
+                    <div>
+                      <div className="settings-card-label" style={{ color: "#fb7185" }}>
+                        <Trash2 size={13} color="#fb7185" />
+                        UNINSTALL AUDIOMIX
+                      </div>
+                      <div className="settings-card-hint" style={{ marginTop: 2 }}>
+                        Safely restores your physical speakers, detaches virtual speakers, removes startup tasks, and lets you keep your profiles &amp; presets.
+                      </div>
+                    </div>
+                    {!uninstallOpen && (
+                      <button
+                        className="btn small uninstall-trigger-btn"
+                        onClick={() => {
+                          setUninstallKeepData(true);
+                          setUninstallBackupFirst(false);
+                          setUninstallRemoveDriver(false);
+                          setUninstallOpen(true);
+                        }}
+                      >
+                        <Trash2 size={11} /> Uninstall…
+                      </button>
+                    )}
+                  </div>
+
+                  {uninstallOpen && (
+                    <div className="uninstall-confirm-box">
+                      <label className="uninstall-check-row">
+                        <input
+                          type="checkbox"
+                          checked={uninstallKeepData}
+                          disabled={uninstalling}
+                          onChange={(e) => setUninstallKeepData(e.target.checked)}
+                        />
+                        <div className="uninstall-check-text">
+                          <span className="uninstall-check-title">
+                            Keep my profiles, presets &amp; settings
+                          </span>
+                          <span className="uninstall-check-sub">
+                            {uninstallKeepData
+                              ? "Preserves custom presets, EQ curves, app routes, hotkeys, and themes so a future reinstall picks up right where you left off."
+                              : "Clean wipe: permanently deletes all saved presets, routing rules, hotkeys, and theme preferences."}
+                          </span>
+                        </div>
+                      </label>
+
+                      <label className="uninstall-check-row">
+                        <input
+                          type="checkbox"
+                          checked={uninstallBackupFirst}
+                          disabled={uninstalling}
+                          onChange={(e) => setUninstallBackupFirst(e.target.checked)}
+                        />
+                        <div className="uninstall-check-text">
+                          <span className="uninstall-check-title">
+                            Export a full backup (.json) before uninstalling
+                          </span>
+                          <span className="uninstall-check-sub">
+                            Saves a portable copy of your entire setup first.
+                          </span>
+                        </div>
+                      </label>
+
+                      {native.usbip_installed && (
+                        <label className="uninstall-check-row">
+                          <input
+                            type="checkbox"
+                            checked={uninstallRemoveDriver}
+                            disabled={uninstalling}
+                            onChange={(e) => setUninstallRemoveDriver(e.target.checked)}
+                          />
+                          <div className="uninstall-check-text">
+                            <span className="uninstall-check-title">
+                              Also remove Virtual Speaker driver (usbip-win2)
+                            </span>
+                            <span className="uninstall-check-sub">
+                              Leave unchecked if you use USB/IP with other apps.
+                            </span>
+                          </div>
+                        </label>
+                      )}
+
+                      <div className="uninstall-actions-row">
+                        <span className="uninstall-safe-note">
+                          Physical speakers will be restored automatically before removal.
+                        </span>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button
+                            className="btn small"
+                            disabled={uninstalling}
+                            onClick={() => setUninstallOpen(false)}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            className="btn small uninstall-confirm-btn"
+                            disabled={uninstalling}
+                            onClick={async () => {
+                              setUninstalling(true);
+                              try {
+                                if (uninstallBackupFirst) {
+                                  const ok = await onExportFullBackup();
+                                  if (!ok) {
+                                    setUninstalling(false);
+                                    return;
+                                  }
+                                }
+                                await onUninstallAudioMix(
+                                  uninstallKeepData,
+                                  uninstallRemoveDriver
+                                );
+                              } finally {
+                                setUninstalling(false);
+                              }
+                            }}
+                          >
+                            {uninstalling ? (
+                              <>
+                                <Loader2 size={11} className="spin-icon" /> Preparing…
+                              </>
+                            ) : (
+                              <>
+                                <Trash2 size={11} /> Confirm Uninstall
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

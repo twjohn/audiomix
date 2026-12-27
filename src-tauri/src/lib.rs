@@ -3407,6 +3407,102 @@ async fn install_boot_task() -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn uninstall_audiomix(
+    app: AppHandle,
+    keep_data: bool,
+    remove_usbip_driver: bool,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::path::PathBuf;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("uninstall.exe"));
+            }
+        }
+        candidates.push(PathBuf::from(r"C:\Program Files\AudioMix\uninstall.exe"));
+        candidates.push(PathBuf::from(r"C:\Program Files (x86)\AudioMix\uninstall.exe"));
+
+        let uninstaller = candidates
+            .into_iter()
+            .find(|p| p.is_file())
+            .ok_or_else(|| {
+                "Could not find AudioMix's uninstall.exe. Use Windows Settings -> Apps -> Installed Apps to uninstall."
+                    .to_string()
+            })?;
+
+        // Cleanly restore physical speakers, unmute any PTT mic, detach virtual speakers,
+        // and flush session state BEFORE handing off to uninstall.exe.
+        cleanup_on_exit(&app);
+
+        let uninst_escaped = uninstaller.to_string_lossy().replace('\'', "''");
+        let uninst_args = if keep_data {
+            "'/P'"
+        } else {
+            "'/P', '/DELETEAPPDATA'"
+        };
+        let delete_data_ps = if keep_data {
+            String::new()
+        } else {
+            r#"
+$roaming = Join-Path $env:APPDATA 'AudioMix'
+if (Test-Path $roaming) { Remove-Item -LiteralPath $roaming -Recurse -Force -ErrorAction SilentlyContinue }
+$local = Join-Path $env:LOCALAPPDATA 'com.audiomix.desktop'
+if (Test-Path $local) { Remove-Item -LiteralPath $local -Recurse -Force -ErrorAction SilentlyContinue }
+"#
+            .to_string()
+        };
+        let remove_driver_ps = if remove_usbip_driver {
+            r#"
+foreach ($u in @('C:\Program Files\USBip\unins000.exe', 'C:\Program Files (x86)\USBip\unins000.exe')) {
+  if (Test-Path $u) {
+    Start-Process -FilePath $u -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
+    break
+  }
+}
+"#
+            .to_string()
+        } else {
+            String::new()
+        };
+
+        let ps_script = format!(
+            "Start-Sleep -Milliseconds 450; \
+             $p = Start-Process -FilePath '{uninst_escaped}' -ArgumentList {uninst_args} -PassThru; \
+             if ($p) {{ $p.WaitForExit() }}; \
+             Start-Sleep -Milliseconds 300; \
+             {delete_data_ps} \
+             {remove_driver_ps}"
+        );
+
+        std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &ps_script,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to launch uninstaller: {e}"))?;
+
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, keep_data, remove_usbip_driver);
+        Err("In-app uninstall is supported on Windows only.".to_string())
+    }
+}
+
+#[tauri::command]
 fn apply_sonar_channel_preset(
     state: State<'_, AppState>,
     channel: ChannelId,
@@ -5213,6 +5309,7 @@ pub fn run() {
             get_autostart_enabled,
             set_autostart,
             install_boot_task,
+            uninstall_audiomix,
         ])
         .build(tauri::generate_context!())
         .expect("error while building AudioMix")

@@ -24,3 +24,13 @@
     Goto +2
   nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /Delete /TN "AudioMixAutostart" /F'
 !macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ; Only delete %APPDATA%\AudioMix (presets, profiles, routing) when the user explicitly chose
+  ; "Delete application data" (or /DELETEAPPDATA) and is NOT running an in-place update.
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    SetShellVarContext current
+    RMDir /r "$APPDATA\AudioMix"
+  ${EndIf}
+!macroend
