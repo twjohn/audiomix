@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.17] - 2026-12-27
+
 ### Fixed
 - **Persistent EQ A/B Slots Across Restarts & Presets (`protocol.rs`, `lib.rs`, `DspPanel.tsx`, `App.tsx`, `tauriBridge.ts`, `mixer.ts`):** Moved per-channel EQ A/B compare state (`eq_ab_slot` and `eq_bands_alt`) out of volatile React memory into persisted `ChannelState`, and added atomic `toggle_eq_ab` and `set_eq_bands` Tauri commands that save immediately to `_last_session.json` and sync across windows. Switching to Slot B, dialing in an EQ curve (or picking a Pro EQ preset / Reset), and restarting AudioMix now retains Slot B as active (`A / B · B`) and preserves Slot A intact—and both A and B curves are saved inside named user presets, exports, and full backups with full backward compatibility for older presets.
 
