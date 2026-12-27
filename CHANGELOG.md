@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.16] - 2026-12-27
+
 ### Fixed
 - **Comprehensive Engine, Routing, OS & UI Stability Pass (18 Bug Groups):**
   - **Default Mic Capture & Metering (`audio_host.rs`, `wasapi_sessions.rs`):** Default Microphone (`input_device = None`) now falls back to Windows' actual Default Communications/Multimedia mic (skipping virtual cables) for both live DSP capture and fallback metering.
