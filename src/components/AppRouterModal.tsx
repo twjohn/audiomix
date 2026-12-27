@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Download,
   ExternalLink,
   Eye,
@@ -216,6 +217,7 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
   const [showAdvancedInputs, setShowAdvancedInputs] = useState(
     () => !(preset.native_virtual_speakers || preset.virtual_dsp_mode)
   );
+  const [showAllThemes, setShowAllThemes] = useState(false);
   const [installingBootTask, setInstallingBootTask] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
@@ -2062,47 +2064,91 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
             )}
 
             {/* ==================== TAB 5: APPEARANCE ==================== */}
-            {activeTab === "appearance" && (
-              <div className="settings-pane">
-                <div className="settings-pane-head">
-                  <div>
-                    <div className="settings-pane-title">Console Themes &amp; Custom Colors</div>
-                    <div className="settings-pane-sub">
-                      Switch between 18 curated studio themes or customize your UI accent and individual channel strip colors live.
+            {activeTab === "appearance" && (() => {
+              const INITIAL_THEME_COUNT = 6;
+              let visibleThemes = showAllThemes
+                ? THEMES
+                : THEMES.slice(0, INITIAL_THEME_COUNT);
+              if (
+                !showAllThemes &&
+                !visibleThemes.some((t) => t.id === theme)
+              ) {
+                const activeOpt = THEMES.find((t) => t.id === theme);
+                if (activeOpt) {
+                  visibleThemes = [
+                    activeOpt,
+                    ...THEMES.filter((t) => t.id !== theme).slice(
+                      0,
+                      INITIAL_THEME_COUNT - 1
+                    ),
+                  ];
+                }
+              }
+              const hiddenThemeCount = Math.max(
+                0,
+                THEMES.length - INITIAL_THEME_COUNT
+              );
+              return (
+                <div className="settings-pane">
+                  <div className="settings-pane-head">
+                    <div>
+                      <div className="settings-pane-title">Console Themes &amp; Custom Colors</div>
+                      <div className="settings-pane-sub">
+                        Switch between {THEMES.length} curated studio themes or customize your UI accent and individual channel strip colors live.
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                {/* 12-Theme Visual Swatch Grid */}
-                <div className="theme-card-grid">
-                  {THEMES.map((t) => {
-                    const isSelected = t.id === theme;
-                    return (
-                      <button
-                        key={t.id}
-                        className={`theme-card ${isSelected ? "selected" : ""}`}
-                        onClick={() => onChangeTheme(t.id)}
-                      >
-                        <div className="theme-card-preview">
-                          {t.swatches.map((hex, i) => (
-                            <span
-                              key={i}
-                              className="theme-card-bar"
-                              style={{ background: hex }}
-                            />
-                          ))}
-                        </div>
-                        <div className="theme-card-body">
-                          <div className="theme-card-title">
-                            <span>{t.name}</span>
-                            {isSelected && <Check size={12} color="var(--accent-personal)" />}
+                  {/* Theme Visual Swatch Grid (collapsed to 2 rows by default) */}
+                  <div className="theme-card-grid">
+                    {visibleThemes.map((t) => {
+                      const isSelected = t.id === theme;
+                      return (
+                        <button
+                          key={t.id}
+                          className={`theme-card ${isSelected ? "selected" : ""}`}
+                          onClick={() => onChangeTheme(t.id)}
+                        >
+                          <div className="theme-card-preview">
+                            {t.swatches.map((hex, i) => (
+                              <span
+                                key={i}
+                                className="theme-card-bar"
+                                style={{ background: hex }}
+                              />
+                            ))}
                           </div>
-                          <div className="theme-card-desc">{t.description}</div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+                          <div className="theme-card-body">
+                            <div className="theme-card-title">
+                              <span>{t.name}</span>
+                              {isSelected && <Check size={12} color="var(--accent-personal)" />}
+                            </div>
+                            <div className="theme-card-desc">{t.description}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {hiddenThemeCount > 0 && (
+                    <button
+                      type="button"
+                      className="theme-show-more-btn"
+                      onClick={() => setShowAllThemes((v) => !v)}
+                    >
+                      {showAllThemes ? (
+                        <>
+                          <ChevronUp size={13} />
+                          <span>Show Fewer Themes</span>
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown size={13} />
+                          <span>Show More Themes ({hiddenThemeCount} more)</span>
+                        </>
+                      )}
+                    </button>
+                  )}
 
                 {/* Custom Accent & Per-Channel Color Overrides */}
                 <div className="settings-card">
@@ -2180,7 +2226,8 @@ export const AppRouterModal: React.FC<AppRouterModalProps> = ({
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* ==================== TAB 6: SYSTEM & IMPORT ==================== */}
             {activeTab === "system" && (

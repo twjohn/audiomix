@@ -4994,3 +4994,28 @@ html[data-osd="true"] #root {
 .doc-tip-box strong {
   color: var(--accent-personal-text);
 }
+
+/* Appearance Tab: Show More / Fewer Themes Toggle */
+.theme-show-more-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-well);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.theme-show-more-btn:hover {
+  border-style: solid;
+  border-color: var(--accent-personal-border);
+  background: var(--accent-personal-soft);
+  color: var(--accent-personal-text);
+}

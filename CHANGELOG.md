@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Collapsible Theme Picker (`AppRouterModal.tsx`, `index.css`):** Collapsed **Settings → Appearance** to show 6 themes (2 clean rows, always keeping the currently active theme visible) by default with a **Show More Themes (`18 more`) ▾ / Show Fewer Themes ▴** toggle so Custom Accent & Channel Strip Colors stay immediately reachable without scrolling.
+
 ## [1.5.5] - 2026-12-26
 
 ### Added
