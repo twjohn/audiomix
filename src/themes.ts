@@ -24,6 +24,12 @@ export type ThemeId =
   | "rose_quartz"
   | "arctic_mint"
   | "bronze_espresso"
+  | "phantom_silver"
+  | "jade_noir"
+  | "scarlet_carbon"
+  | "sapphire_velvet"
+  | "champagne_slate"
+  | "aurora_glass"
   | "daylight";
 
 export interface ThemeOption {
@@ -181,6 +187,42 @@ export const THEMES: ThemeOption[] = [
     name: "Espresso Bronze",
     description: "Dark roasted studio chassis with satin copper-bronze",
     swatches: ["#0e0b0a", "#1f1815", "#f97316"],
+  },
+  {
+    id: "phantom_silver",
+    name: "Phantom Silver",
+    description: "CNC-black obsidian chassis with brushed platinum silver",
+    swatches: ["#07080a", "#15171c", "#cbd5e1"],
+  },
+  {
+    id: "jade_noir",
+    name: "Jade Noir",
+    description: "Matte jet-ink console with imperial jade & gold trim",
+    swatches: ["#060a09", "#101a17", "#14b8a6"],
+  },
+  {
+    id: "scarlet_carbon",
+    name: "Scarlet Carbon",
+    description: "Motorsport carbon-black deck with razor scarlet telemetry",
+    swatches: ["#08080a", "#15151a", "#ef4444"],
+  },
+  {
+    id: "sapphire_velvet",
+    name: "Sapphire Velvet",
+    description: "Midnight onyx console with deep royal sapphire & ice glow",
+    swatches: ["#060812", "#10162b", "#6366f1"],
+  },
+  {
+    id: "champagne_slate",
+    name: "Champagne Slate",
+    description: "Warm charcoal-taupe audiophile desk & satin champagne",
+    swatches: ["#0f0e0d", "#1d1b18", "#d6b98c"],
+  },
+  {
+    id: "aurora_glass",
+    name: "Aurora Glass",
+    description: "Deep polar-obsidian deck with northern-lights cyan & violet",
+    swatches: ["#060b10", "#0e1a24", "#22d3ee"],
   },
   {
     id: "daylight",

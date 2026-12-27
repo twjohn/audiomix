@@ -254,9 +254,9 @@ export const USER_DOCS: DocSection[] = [
       "Personalize how AudioMix looks, migrate your existing Sonar profiles, and keep your setup backed up and up to date.",
     points: [
       {
-        label: "24 Themes & Custom Colors",
+        label: "30 Themes & Custom Colors",
         detail:
-          "Pick from 24 built-in themes in Settings → Appearance or customize the UI accent and every channel's strip, meter, and EQ color.",
+          "Pick from 30 built-in themes in Settings → Appearance or customize the UI accent and every channel's strip, meter, and EQ color.",
       },
       {
         label: "SteelSeries GG Sonar Importer",
