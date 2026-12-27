@@ -4,6 +4,9 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Mic Mute Synchronization Across SteelSeries Alias HID, Windows & UI (`alias_hid.rs`, `lib.rs`):** Fixed mic mute desyncs by adding 450 ms host-write self-echo suppression on the Alias `0xFFC1` event listener (eliminating duplicate chimes/toasts and rapid-toggle races), retrying transient busy HID writes up to 3 times, serializing all mic mute changes with `mic_mute_lock`, syncing external Windows/Discord/keyboard mute changes back to both the Alias red "X" LED and internal DSP `stream_mute`, re-aligning the Alias LED automatically on USB sleep/wake reconnect, broadcasting `mixer://mic-hw-status` from the UI `MIC` button to Overlay/Mini windows, and preserving live hardware mic mute state across startup and preset loads.
+
 ## [1.6.0] - 2026-12-27
 
 ### Added

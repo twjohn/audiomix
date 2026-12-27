@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use audio_engine::alias_hid::{set_alias_hardware_mute, spawn_alias_mute_listener};
+use audio_engine::alias_hid::{
+    set_alias_hardware_mute, spawn_alias_mute_listener_with_reconnect,
+};
 use audio_engine::dsp::analysis::{LufsMeter, SpectrumAnalyzer, SPECTRUM_BINS, SPECTRUM_FLOOR_DB};
 use audio_engine::dsp::smoother::{chatmix_gains, db_to_linear, fader_to_linear};
 use audio_engine::mic_endpoint::{
@@ -246,6 +248,7 @@ struct AppState {
     hotkey_mgr: Mutex<Option<GlobalHotkeyManager>>,
     push_to_mgr: Mutex<Option<PushToManager>>,
     rebuild_lock: Mutex<()>,
+    mic_mute_lock: Mutex<()>,
     cleaned_up: AtomicBool,
     osd_seq: Arc<AtomicU64>,
 }
@@ -706,20 +709,25 @@ fn set_mic_hardware_mute(
     state: State<'_, AppState>,
     muted: bool,
 ) -> Result<HardwareMicStatus, String> {
+    let _mute_guard = state.mic_mute_lock.lock().unwrap();
     let mic_dev = {
-        let mut rt = state.runtime.lock().unwrap();
-        // Also mute/unmute the Mic Stream bus so Stream Mix mirrors the hardware mic state
-        rt.preset.channels[ChannelId::Mic.index()].stream_mute = muted;
-        rt.handle.send(EngineCommand::SetBusMute {
-            ch: ChannelId::Mic,
-            bus: BusId::Stream,
-            muted,
-        });
+        let rt = state.runtime.lock().unwrap();
         rt.preset.channels[ChannelId::Mic.index()]
             .input_device
             .clone()
     };
     let status = set_hardware_mic_mute(mic_dev.as_deref(), muted)?;
+    {
+        let mut rt = state.runtime.lock().unwrap();
+        // Keep Mic Stream bus mirrored to actual hardware mic state
+        rt.preset.channels[ChannelId::Mic.index()].stream_mute = status.muted;
+        rt.handle.send(EngineCommand::SetBusMute {
+            ch: ChannelId::Mic,
+            bus: BusId::Stream,
+            muted: status.muted,
+        });
+    }
+    let _ = app.emit("mixer://mic-hw-status", status.clone());
     play_chime_if_enabled(
         &state,
         if status.muted {
@@ -1478,6 +1486,7 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         let existing_osd = rt.preset.osd;
         let existing_chimes = rt.preset.chimes;
         let existing_sidetone = rt.preset.mic_sidetone_gain;
+        let existing_mic_stream_mute = rt.preset.channels[ChannelId::Mic.index()].stream_mute;
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
@@ -1505,6 +1514,8 @@ fn apply_preset_by_name(state: &AppState, name: &str) -> Result<MixerPreset, Str
         rt.preset.osd = existing_osd;
         rt.preset.chimes = existing_chimes;
         rt.preset.mic_sidetone_gain = existing_sidetone;
+        // Keep Mic hardware/stream mute synced with live mic instead of stale preset state
+        rt.preset.channels[ChannelId::Mic.index()].stream_mute = existing_mic_stream_mute;
         for (i, d) in in_devs.into_iter().enumerate() {
             rt.preset.channels[i].input_device = d;
         }
@@ -2659,20 +2670,24 @@ fn poll_hotkey_capture(allow_single_key_and_mouse: bool) -> Option<String> {
 }
 
 fn apply_mic_hardware_mute_state(app: &AppHandle, state: &AppState, muted: bool) {
+    let _mute_guard = state.mic_mute_lock.lock().unwrap();
     let mic_dev = {
-        let mut rt = state.runtime.lock().unwrap();
-        rt.preset.channels[ChannelId::Mic.index()].stream_mute = muted;
-        rt.handle.send(EngineCommand::SetBusMute {
-            ch: ChannelId::Mic,
-            bus: BusId::Stream,
-            muted,
-        });
+        let rt = state.runtime.lock().unwrap();
         rt.preset.channels[ChannelId::Mic.index()]
             .input_device
             .clone()
     };
     if let Ok(updated) = set_hardware_mic_mute(mic_dev.as_deref(), muted) {
         let muted_flag = updated.muted;
+        {
+            let mut rt = state.runtime.lock().unwrap();
+            rt.preset.channels[ChannelId::Mic.index()].stream_mute = muted_flag;
+            rt.handle.send(EngineCommand::SetBusMute {
+                ch: ChannelId::Mic,
+                bus: BusId::Stream,
+                muted: muted_flag,
+            });
+        }
         let _ = app.emit("mixer://mic-hw-status", updated);
         refresh_tray_ui(app, Some(muted_flag));
     }
@@ -2903,12 +2918,14 @@ fn import_preset_json(state: State<'_, AppState>, json: String) -> Result<MixerP
         let existing_osd = rt.preset.osd;
         let existing_chimes = rt.preset.chimes;
         let existing_sidetone = rt.preset.mic_sidetone_gain;
+        let existing_mic_stream_mute = rt.preset.channels[ChannelId::Mic.index()].stream_mute;
         let in_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].input_device.clone());
         let out_devs: [Option<String>; NUM_CHANNELS] =
             core::array::from_fn(|i| rt.preset.channels[i].output_device.clone());
 
         rt.preset = parsed;
+        rt.preset.channels[ChannelId::Mic.index()].stream_mute = existing_mic_stream_mute;
         rt.preset.link_output_devices = link_outs;
         rt.preset.personal_output_device = personal_dev;
         rt.preset.stream_output_device = stream_dev;
@@ -4047,21 +4064,42 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                 let _ = set_hardware_mic_volume(mic_dev.as_deref(), scalar);
             }
 
-            // 1b. Poll Windows hardware microphone mute state every 350 ms so physical mic button taps stay synced
+            // 1b. Poll Windows hardware microphone mute state every 350 ms so external toggles
+            // (Windows Settings, Discord, keyboard mic-mute keys) stay synced with DSP, UI & Alias LED
             if last_mic_poll.elapsed() >= Duration::from_millis(350) {
                 last_mic_poll = Instant::now();
-                let mic_dev = {
-                    let rt = state.runtime.lock().unwrap();
-                    rt.preset.channels[ChannelId::Mic.index()]
-                        .input_device
-                        .clone()
-                };
-                let status = get_hardware_mic_status(mic_dev.as_deref());
-                if last_mic_muted != Some(status.muted) {
-                    last_mic_muted = Some(status.muted);
-                    let muted_flag = status.muted;
-                    let _ = app.emit("mixer://mic-hw-status", status);
-                    refresh_tray_ui(&app, Some(muted_flag));
+                if let Ok(_mute_guard) = state.mic_mute_lock.try_lock() {
+                    let mic_dev = {
+                        let rt = state.runtime.lock().unwrap();
+                        rt.preset.channels[ChannelId::Mic.index()]
+                            .input_device
+                            .clone()
+                    };
+                    let status = get_hardware_mic_status(mic_dev.as_deref());
+                    if last_mic_muted != Some(status.muted) {
+                        let was_known = last_mic_muted.is_some();
+                        last_mic_muted = Some(status.muted);
+                        let muted_flag = status.muted;
+                        {
+                            let mut rt = state.runtime.lock().unwrap();
+                            if rt.preset.channels[ChannelId::Mic.index()].stream_mute != muted_flag {
+                                rt.preset.channels[ChannelId::Mic.index()].stream_mute = muted_flag;
+                                rt.handle.send(EngineCommand::SetBusMute {
+                                    ch: ChannelId::Mic,
+                                    bus: BusId::Stream,
+                                    muted: muted_flag,
+                                });
+                            }
+                        }
+                        if was_known
+                            && status.available
+                            && status.device_name.to_ascii_lowercase().contains("alias")
+                        {
+                            let _ = set_alias_hardware_mute(muted_flag);
+                        }
+                        let _ = app.emit("mixer://mic-hw-status", status);
+                        refresh_tray_ui(&app, Some(muted_flag));
+                    }
                 }
             }
 
@@ -4750,6 +4788,7 @@ pub fn run() {
             hotkey_mgr: Mutex::new(None),
             push_to_mgr: Mutex::new(None),
             rebuild_lock: Mutex::new(()),
+            mic_mute_lock: Mutex::new(()),
             cleaned_up: AtomicBool::new(false),
             osd_seq: Arc::new(AtomicU64::new(0)),
         })
@@ -4793,6 +4832,15 @@ pub fn run() {
                     }
                 }
                 let init_status = get_hardware_mic_status(mic_dev.as_deref());
+                {
+                    let mut rt = state.runtime.lock().unwrap();
+                    rt.preset.channels[ChannelId::Mic.index()].stream_mute = init_status.muted;
+                    rt.handle.send(EngineCommand::SetBusMute {
+                        ch: ChannelId::Mic,
+                        bus: BusId::Stream,
+                        muted: init_status.muted,
+                    });
+                }
                 if init_status.available
                     && init_status.device_name.to_ascii_lowercase().contains("alias")
                 {
@@ -4820,6 +4868,7 @@ pub fn run() {
                         show_main_window(app);
                     } else if id == "tray_mic_mute" {
                         if let Some(state) = app.try_state::<AppState>() {
+                            let _mute_guard = state.mic_mute_lock.lock().unwrap();
                             let mic_dev = {
                                 let rt = state.runtime.lock().unwrap();
                                 rt.preset.channels[ChannelId::Mic.index()]
@@ -5034,6 +5083,7 @@ pub fn run() {
                         let Some(state) = app_h.try_state::<AppState>() else {
                             return;
                         };
+                        let _mute_guard = state.mic_mute_lock.lock().unwrap();
                         let mic_dev = {
                             let rt = state.runtime.lock().unwrap();
                             rt.preset.channels[ChannelId::Mic.index()]
@@ -5262,46 +5312,84 @@ pub fn run() {
                 show_main_window(&focus_handle);
             });
             let alias_handle = app.handle().clone();
-            spawn_alias_mute_listener(move |muted| {
-                let Some(state) = alias_handle.try_state::<AppState>() else {
-                    return;
-                };
-                let mic_dev = {
-                    let mut rt = state.runtime.lock().unwrap();
-                    rt.preset.channels[ChannelId::Mic.index()].stream_mute = muted;
-                    rt.handle.send(EngineCommand::SetBusMute {
-                        ch: ChannelId::Mic,
-                        bus: BusId::Stream,
-                        muted,
-                    });
-                    rt.preset.channels[ChannelId::Mic.index()]
-                        .input_device
-                        .clone()
-                };
-                if let Ok(updated) = set_windows_mic_mute_only(mic_dev.as_deref(), muted) {
-                    let muted_flag = updated.muted;
-                    let dev_label = updated.device_name.clone();
-                    play_chime_if_enabled(
-                        &state,
-                        if muted_flag {
-                            ChimeKind::MuteOn
-                        } else {
-                            ChimeKind::MuteOff
-                        },
-                    );
-                    show_osd_toast(
-                        &alias_handle,
-                        &state,
-                        if muted_flag { "Mic Muted" } else { "Mic Live" },
-                        &dev_label,
-                        if muted_flag { "#f43f5e" } else { "#34d399" },
-                        if muted_flag { "mic_off" } else { "mic_on" },
-                        false,
-                    );
-                    let _ = alias_handle.emit("mixer://mic-hw-status", updated);
-                    refresh_tray_ui(&alias_handle, Some(muted_flag));
-                }
-            });
+            let alias_reconn_handle = app.handle().clone();
+            spawn_alias_mute_listener_with_reconnect(
+                move |muted| {
+                    let Some(state) = alias_handle.try_state::<AppState>() else {
+                        return;
+                    };
+                    let _mute_guard = state.mic_mute_lock.lock().unwrap();
+                    let mic_dev = {
+                        let rt = state.runtime.lock().unwrap();
+                        rt.preset.channels[ChannelId::Mic.index()]
+                            .input_device
+                            .clone()
+                    };
+                    if let Ok(updated) = set_windows_mic_mute_only(mic_dev.as_deref(), muted) {
+                        let muted_flag = updated.muted;
+                        {
+                            let mut rt = state.runtime.lock().unwrap();
+                            rt.preset.channels[ChannelId::Mic.index()].stream_mute = muted_flag;
+                            rt.handle.send(EngineCommand::SetBusMute {
+                                ch: ChannelId::Mic,
+                                bus: BusId::Stream,
+                                muted: muted_flag,
+                            });
+                        }
+                        let dev_label = updated.device_name.clone();
+                        play_chime_if_enabled(
+                            &state,
+                            if muted_flag {
+                                ChimeKind::MuteOn
+                            } else {
+                                ChimeKind::MuteOff
+                            },
+                        );
+                        show_osd_toast(
+                            &alias_handle,
+                            &state,
+                            if muted_flag { "Mic Muted" } else { "Mic Live" },
+                            &dev_label,
+                            if muted_flag { "#f43f5e" } else { "#34d399" },
+                            if muted_flag { "mic_off" } else { "mic_on" },
+                            false,
+                        );
+                        let _ = alias_handle.emit("mixer://mic-hw-status", updated);
+                        refresh_tray_ui(&alias_handle, Some(muted_flag));
+                    }
+                },
+                move || {
+                    // Alias USB mic reconnected (sleep/wake or replug): re-align physical LED with Windows mute
+                    let Some(state) = alias_reconn_handle.try_state::<AppState>() else {
+                        return;
+                    };
+                    let _mute_guard = state.mic_mute_lock.lock().unwrap();
+                    let mic_dev = {
+                        let rt = state.runtime.lock().unwrap();
+                        rt.preset.channels[ChannelId::Mic.index()]
+                            .input_device
+                            .clone()
+                    };
+                    let status = get_hardware_mic_status(mic_dev.as_deref());
+                    if status.available
+                        && status.device_name.to_ascii_lowercase().contains("alias")
+                    {
+                        let _ = set_alias_hardware_mute(status.muted);
+                    }
+                    {
+                        let mut rt = state.runtime.lock().unwrap();
+                        rt.preset.channels[ChannelId::Mic.index()].stream_mute = status.muted;
+                        rt.handle.send(EngineCommand::SetBusMute {
+                            ch: ChannelId::Mic,
+                            bus: BusId::Stream,
+                            muted: status.muted,
+                        });
+                    }
+                    let muted_flag = status.muted;
+                    let _ = alias_reconn_handle.emit("mixer://mic-hw-status", status);
+                    refresh_tray_ui(&alias_reconn_handle, Some(muted_flag));
+                },
+            );
             Ok(())
         })
         .on_window_event(|window, event| {
