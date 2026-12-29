@@ -806,4 +806,34 @@ export const mixerApi = {
     if (!isTauriRuntime()) return () => {};
     return listen<string[]>("mixer://auto-routed", (e) => cb(e.payload));
   },
+
+  windowStartDrag() {
+    if (!isTauriRuntime()) return;
+    void invoke("window_start_drag");
+  },
+
+  windowMinimize() {
+    if (!isTauriRuntime()) return;
+    void invoke("window_minimize");
+  },
+
+  async windowToggleMaximize(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("window_toggle_maximize");
+  },
+
+  async windowIsMaximized(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("window_is_maximized");
+  },
+
+  windowClose() {
+    if (!isTauriRuntime()) return;
+    void invoke("window_close");
+  },
+
+  async subscribeWindowMaximized(cb: (maximized: boolean) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<boolean>("mixer://window-maximized", (e) => cb(e.payload));
+  },
 };

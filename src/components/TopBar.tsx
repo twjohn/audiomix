@@ -3,8 +3,10 @@ import {
   Activity,
   ArrowLeftRight,
   AudioLines,
+  Copy,
   Download,
   Headphones,
+  Minus,
   MoreHorizontal,
   PictureInPicture2,
   Radio,
@@ -12,8 +14,10 @@ import {
   Settings,
   SlidersHorizontal,
   Speaker,
+  Square,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import {
   AudioDeviceList,
@@ -69,6 +73,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [saving, setSaving] = useState(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [draftName, setDraftName] = useState(presetName);
+  const [isMaximized, setIsMaximized] = useState(false);
   const [telemetry, setTelemetry] = useState({
     load: 0,
     xruns: 0,
@@ -104,6 +109,50 @@ export const TopBar: React.FC<TopBarProps> = ({
   useEffect(() => {
     setDraftName(presetName);
   }, [presetName]);
+
+  // Sync frameless window maximized state (tracks button clicks, double-click, Win+Up, Aero Snap)
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    const applyMax = (max: boolean) => {
+      if (cancelled) return;
+      setIsMaximized(max);
+      document.documentElement.dataset.maximized = max ? "true" : "false";
+    };
+    void mixerApi.windowIsMaximized().then(applyMax);
+    let unlisten: (() => void) | null = null;
+    void mixerApi.subscribeWindowMaximized(applyMax).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleTitlebarMouseDown = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        "button, input, select, option, a, .topbar-dropdown, .win-controls"
+      )
+    ) {
+      return;
+    }
+    if (e.detail === 2) {
+      void mixerApi.windowToggleMaximize().then((max) => {
+        setIsMaximized(max);
+        document.documentElement.dataset.maximized = max ? "true" : "false";
+      });
+    } else if (e.detail === 1) {
+      mixerApi.windowStartDrag();
+    }
+  };
 
   // Low-frequency telemetry readout (~3 Hz, paused when hidden in tray)
   useEffect(() => {
@@ -151,7 +200,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header className="top-bar">
+    <header className="top-bar" onMouseDown={handleTitlebarMouseDown}>
       {/* Left: Brand */}
       <div className="brand">
         <div className="brand-mark">
@@ -381,6 +430,48 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span>DSP {telemetry.load.toFixed(1)}%</span>
           <span>·</span>
           <span>XRUN {telemetry.xruns}</span>
+        </div>
+
+        <div className="topbar-divider" />
+
+        {/* Group 5: Custom Themed Window Chrome Controls */}
+        <div className="win-controls">
+          <button
+            type="button"
+            className="win-ctrl-btn"
+            onClick={() => mixerApi.windowMinimize()}
+            title="Minimize"
+            aria-label="Minimize window"
+          >
+            <Minus size={13} />
+          </button>
+          <button
+            type="button"
+            className="win-ctrl-btn"
+            onClick={() =>
+              void mixerApi.windowToggleMaximize().then((max) => {
+                setIsMaximized(max);
+                document.documentElement.dataset.maximized = max ? "true" : "false";
+              })
+            }
+            title={isMaximized ? "Restore Down" : "Maximize"}
+            aria-label={isMaximized ? "Restore window" : "Maximize window"}
+          >
+            {isMaximized ? (
+              <Copy size={11} style={{ transform: "scaleX(-1)" }} />
+            ) : (
+              <Square size={11} />
+            )}
+          </button>
+          <button
+            type="button"
+            className="win-ctrl-btn close"
+            onClick={() => mixerApi.windowClose()}
+            title="Close to System Tray"
+            aria-label="Close to System Tray"
+          >
+            <X size={14} />
+          </button>
         </div>
       </div>
     </header>

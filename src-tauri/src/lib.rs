@@ -2406,6 +2406,62 @@ fn start_overlay_drag(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Failed to start drag: {e}"))
 }
 
+#[tauri::command]
+fn window_start_drag(window: tauri::WebviewWindow) -> Result<(), String> {
+    window
+        .start_dragging()
+        .map_err(|e| format!("Failed to start drag: {e}"))
+}
+
+#[tauri::command]
+fn window_minimize(window: tauri::WebviewWindow) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: tauri::WebviewWindow) -> bool {
+    let is_max = window.is_maximized().unwrap_or(false);
+    if is_max {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
+    let next = window.is_maximized().unwrap_or(!is_max);
+    let _ = window.emit("mixer://window-maximized", next);
+    next
+}
+
+#[tauri::command]
+fn window_is_maximized(window: tauri::WebviewWindow) -> bool {
+    window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+fn window_close(window: tauri::WebviewWindow) {
+    if window.label() == "main" {
+        if let Ok(pos) = window.outer_position() {
+            if let Ok(size) = window.inner_size() {
+                let maximized = window.is_maximized().unwrap_or(false);
+                if maximized {
+                    if let Some(mut prev) = load_window_geometry() {
+                        prev.maximized = true;
+                        save_window_geometry(prev);
+                    }
+                } else {
+                    save_window_geometry(WindowGeometry {
+                        x: pos.x,
+                        y: pos.y,
+                        width: size.width,
+                        height: size.height,
+                        maximized,
+                    });
+                }
+            }
+        }
+    }
+    let _ = window.hide();
+}
+
 fn collect_all_hotkeys(preset: &MixerPreset) -> HashMap<HotkeyAction, String> {
     let mut map = HashMap::new();
     map.insert(HotkeyAction::Overlay, preset.overlay_hotkey.clone());
@@ -5405,9 +5461,16 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
-                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                WindowEvent::Moved(_) => {
                     if !is_aux_win {
                         capture_and_save_window_geometry(window);
+                    }
+                }
+                WindowEvent::Resized(_) => {
+                    if !is_aux_win {
+                        capture_and_save_window_geometry(window);
+                        let is_max = window.is_maximized().unwrap_or(false);
+                        let _ = window.emit("mixer://window-maximized", is_max);
                     }
                 }
                 WindowEvent::Focused(false) if is_overlay => {
@@ -5476,6 +5539,11 @@ pub fn run() {
             set_mini_mode,
             dismiss_mini_overlay,
             start_overlay_drag,
+            window_start_drag,
+            window_minimize,
+            window_toggle_maximize,
+            window_is_maximized,
+            window_close,
             set_overlay_hotkey,
             set_extra_hotkey,
             set_hotkey_recording,
