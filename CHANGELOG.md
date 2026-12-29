@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-29
+
 ### Added
 - **Custom Themed Frameless Titlebar (`tauri.conf.json`, `lib.rs`, `TopBar.tsx`, `tauriBridge.ts`, `index.css`):** Replaced the generic Windows OS titlebar with a native frameless window (`decorations: false`, `shadow: true`) integrated directly into AudioMix's themed `TopBar` — reclaiming vertical screen space while supporting native click-and-drag, double-click Maximize/Restore, Windows Aero Snap, themed Minimize / Maximize / Restore / Close-to-Tray buttons, and an auto-hiding window bezel when maximized.
 
