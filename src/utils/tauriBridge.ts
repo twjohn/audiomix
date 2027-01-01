@@ -653,7 +653,7 @@ export const mixerApi = {
   },
 
   async getAppVersion(): Promise<string> {
-    if (!isTauriRuntime()) return "1.6.2";
+    if (!isTauriRuntime()) return "1.6.3";
     return invoke<string>("get_app_version");
   },
 
@@ -661,13 +661,13 @@ export const mixerApi = {
     if (!isTauriRuntime()) {
       return {
         status: "up_to_date",
-        current_version: "1.6.2",
-        latest_version: "1.6.2",
+        current_version: "1.6.3",
+        latest_version: "1.6.3",
         release_notes: null,
         download_url: null,
         asset_name: null,
         release_url: "https://github.com/twjohn/audiomix/releases",
-        message: "Browser preview mode (v1.6.2)",
+        message: "Browser preview mode (v1.6.3)",
       };
     }
     return invoke<UpdateCheckResult>("check_for_updates");

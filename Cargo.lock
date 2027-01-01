@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "audio-engine"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "deep-filter-rt",
  "ndarray",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "audiomix"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "audio-engine",
  "cpal",

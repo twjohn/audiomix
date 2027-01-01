@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.3] - 2027-01-01
+
 ### Fixed
 - **SteelSeries Alias Physical Mute Button Reliability (`alias_hid.rs`, `lib.rs`):** Switched the Alias `0xFFC1` HID event listener from blocking synchronous `ReadFile` to `FILE_FLAG_OVERLAPPED` with 2-second kernel waits and live `HidD_GetAttributes` health checks so USB selective suspend / sleep-wake can never leave the listener stuck on a dead handle. Also shared `last_synced_mic_muted` across all mute paths so the 350 ms Windows poller never writes redundant HID commands back to the Alias right after a physical tap, and narrowed/consumed self-echo suppression (`200 ms`).
 
