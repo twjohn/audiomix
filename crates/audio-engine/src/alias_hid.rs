@@ -13,7 +13,7 @@ mod imp {
     use std::time::{Duration, Instant};
 
     static LAST_HOST_WRITE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
-    const SELF_ECHO_WINDOW: Duration = Duration::from_millis(450);
+    const SELF_ECHO_WINDOW: Duration = Duration::from_millis(200);
 
     use windows::core::PCWSTR;
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
@@ -285,11 +285,13 @@ mod imp {
     }
 
     /// Spawn a zero-CPU background listener on the SteelSeries Alias event HID interface
-    /// (`UsagePage 0xFFC1`, `Usage 0x0001`). Whenever the physical mute touch-button on the
-    /// microphone is tapped, the Alias emits `[0x00, 0x23, 0x01/0x00, ...]` and `on_mute_changed`
-    /// is invoked immediately (filtering out self-echoes caused by `set_alias_hardware_mute`).
-    /// `on_reconnected` fires whenever the Alias USB device reconnects (e.g. after sleep/wake or
-    /// replug) so the caller can re-align the Alias LED with Windows's current mic mute state.
+    /// (`UsagePage 0xFFC1`, `Usage 0x0001`). Uses `FILE_FLAG_OVERLAPPED` + 2 s kernel event waits
+    /// so USB selective suspend or sleep/wake can never leave a synchronous `ReadFile` stuck on a
+    /// stale handle. Whenever the physical mute touch-button on the microphone is tapped, the
+    /// Alias emits `[0x00, 0x23, 0x01/0x00, ...]` and `on_mute_changed` is invoked immediately
+    /// (filtering out a single immediate self-echo caused by `set_alias_hardware_mute`).
+    /// `on_reconnected` fires whenever the Alias USB device reconnects so the caller can re-align
+    /// the Alias LED with Windows's current mic mute state.
     pub fn spawn_alias_mute_listener_with_reconnect(
         on_mute_changed: impl Fn(bool) + Send + 'static,
         on_reconnected: impl Fn() + Send + 'static,
@@ -309,11 +311,18 @@ mod imp {
                         FILE_SHARE_READ | FILE_SHARE_WRITE,
                         None,
                         OPEN_EXISTING,
-                        FILE_ATTRIBUTE_NORMAL,
+                        FILE_FLAG_OVERLAPPED,
                         HANDLE::default(),
                     )
                 };
                 let Ok(handle) = handle else {
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                };
+                let Ok(ev) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) }) else {
+                    unsafe {
+                        let _ = CloseHandle(handle);
+                    }
                     std::thread::sleep(Duration::from_secs(2));
                     continue;
                 };
@@ -324,34 +333,102 @@ mod imp {
                 ever_connected = true;
 
                 let mut buf = [0u8; 65];
+                let mut pending = false;
+                let mut ov = OVERLAPPED {
+                    hEvent: ev,
+                    ..Default::default()
+                };
+
                 loop {
-                    let mut read = 0u32;
-                    let ok = unsafe { ReadFile(handle, Some(&mut buf), Some(&mut read), None) };
-                    if ok.is_err() || read == 0 {
-                        // Device disconnected or reset; close handle and retry discovery
-                        break;
-                    }
-                    if read >= 3 && buf[1] == CMD_MIC_MUTE {
-                        let muted = buf[2] != 0;
-                        let is_self_echo = LAST_HOST_WRITE
-                            .lock()
-                            .ok()
-                            .and_then(|g| *g)
-                            .map(|(ts, written)| {
-                                written == muted && ts.elapsed() <= SELF_ECHO_WINDOW
-                            })
-                            .unwrap_or(false);
-                        if !is_self_echo {
-                            on_mute_changed(muted);
+                    if !pending {
+                        ov = OVERLAPPED {
+                            hEvent: ev,
+                            ..Default::default()
+                        };
+                        let mut immediate_read = 0u32;
+                        let res = unsafe {
+                            ReadFile(handle, Some(&mut buf), Some(&mut immediate_read), Some(&mut ov))
+                        };
+                        match res {
+                            Ok(()) => {
+                                if immediate_read >= 3 && buf[1] == CMD_MIC_MUTE {
+                                    handle_alias_mute_report(buf[2] != 0, &on_mute_changed);
+                                }
+                                continue;
+                            }
+                            Err(e) => {
+                                // ERROR_IO_PENDING (0x800703E5) is normal for overlapped HID reads
+                                if (e.code().0 as u32) != 0x8007_03E5 {
+                                    break;
+                                }
+                                pending = true;
+                            }
                         }
                     }
+
+                    // Wait up to 2 seconds at 0% CPU; on timeout verify the USB handle is still alive
+                    let wait = unsafe { WaitForSingleObject(ev, 2000) };
+                    if wait.0 == 0 {
+                        // Event signaled: collect completed overlapped read
+                        pending = false;
+                        let mut read = 0u32;
+                        let ok = unsafe { GetOverlappedResult(handle, &ov, &mut read, false) };
+                        if ok.is_err() || read == 0 {
+                            break;
+                        }
+                        if read >= 3 && buf[1] == CMD_MIC_MUTE {
+                            handle_alias_mute_report(buf[2] != 0, &on_mute_changed);
+                        }
+                    } else if wait.0 == 0x0000_0102 {
+                        // WAIT_TIMEOUT: verify HID handle is still live (detects USB suspend/reset)
+                        let mut attrs = HIDD_ATTRIBUTES {
+                            Size: core::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
+                            ..Default::default()
+                        };
+                        let still_alive =
+                            unsafe { HidD_GetAttributes(handle, &mut attrs).as_bool() }
+                                && attrs.VendorID == STEELSERIES_VID
+                                && attrs.ProductID == ALIAS_PID;
+                        if !still_alive {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
                 }
+
                 unsafe {
+                    if pending {
+                        let _ = CancelIoEx(handle, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(handle, &ov, &mut dummy, true);
+                    }
+                    let _ = CloseHandle(ev);
                     let _ = CloseHandle(handle);
                 }
                 std::thread::sleep(Duration::from_secs(1));
             }
         });
+    }
+
+    fn handle_alias_mute_report(muted: bool, on_mute_changed: &impl Fn(bool)) {
+        let is_self_echo = LAST_HOST_WRITE
+            .lock()
+            .ok()
+            .and_then(|mut g| {
+                let matched = g
+                    .map(|(ts, written)| written == muted && ts.elapsed() <= SELF_ECHO_WINDOW)
+                    .unwrap_or(false);
+                if matched {
+                    // Consume the match so a subsequent physical tap can never be swallowed
+                    *g = None;
+                }
+                Some(matched)
+            })
+            .unwrap_or(false);
+        if !is_self_echo {
+            on_mute_changed(muted);
+        }
     }
 
     pub fn spawn_alias_mute_listener(on_mute_changed: impl Fn(bool) + Send + 'static) {

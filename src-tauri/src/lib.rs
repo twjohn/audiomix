@@ -249,6 +249,9 @@ struct AppState {
     push_to_mgr: Mutex<Option<PushToManager>>,
     rebuild_lock: Mutex<()>,
     mic_mute_lock: Mutex<()>,
+    /// Tracks last mic mute state synced by AudioMix (0 = unknown, 1 = live, 2 = muted)
+    /// so the 350 ms Windows poller never writes redundant HID reports back after a tap.
+    last_synced_mic_muted: AtomicU8,
     cleaned_up: AtomicBool,
     osd_seq: Arc<AtomicU64>,
 }
@@ -717,6 +720,9 @@ fn set_mic_hardware_mute(
             .clone()
     };
     let status = set_hardware_mic_mute(mic_dev.as_deref(), muted)?;
+    state
+        .last_synced_mic_muted
+        .store(if status.muted { 2 } else { 1 }, Ordering::Release);
     {
         let mut rt = state.runtime.lock().unwrap();
         // Keep Mic Stream bus mirrored to actual hardware mic state
@@ -2735,6 +2741,9 @@ fn apply_mic_hardware_mute_state(app: &AppHandle, state: &AppState, muted: bool)
     };
     if let Ok(updated) = set_hardware_mic_mute(mic_dev.as_deref(), muted) {
         let muted_flag = updated.muted;
+        state
+            .last_synced_mic_muted
+            .store(if muted_flag { 2 } else { 1 }, Ordering::Release);
         {
             let mut rt = state.runtime.lock().unwrap();
             rt.preset.channels[ChannelId::Mic.index()].stream_mute = muted_flag;
@@ -3740,7 +3749,6 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
         let mut last_session_sync = Instant::now();
         let mut last_hotplug_check = Instant::now();
         let mut last_mic_poll = Instant::now();
-        let mut last_mic_muted: Option<bool> = None;
         let mut last_sys_master_poll = Instant::now();
         let mut last_sys_master: Option<(f32, bool)> = None;
         let mut sys_master_mon = SystemMasterMonitor::new();
@@ -4132,9 +4140,13 @@ fn spawn_telemetry_and_session_worker(app: AppHandle) {
                             .clone()
                     };
                     let status = get_hardware_mic_status(mic_dev.as_deref());
-                    if last_mic_muted != Some(status.muted) {
-                        let was_known = last_mic_muted.is_some();
-                        last_mic_muted = Some(status.muted);
+                    let cur_code: u8 = if status.muted { 2 } else { 1 };
+                    let prev_synced = state.last_synced_mic_muted.load(Ordering::Acquire);
+                    if prev_synced != cur_code {
+                        let was_known = prev_synced != 0;
+                        state
+                            .last_synced_mic_muted
+                            .store(cur_code, Ordering::Release);
                         let muted_flag = status.muted;
                         {
                             let mut rt = state.runtime.lock().unwrap();
@@ -4845,6 +4857,7 @@ pub fn run() {
             push_to_mgr: Mutex::new(None),
             rebuild_lock: Mutex::new(()),
             mic_mute_lock: Mutex::new(()),
+            last_synced_mic_muted: AtomicU8::new(0),
             cleaned_up: AtomicBool::new(false),
             osd_seq: Arc::new(AtomicU64::new(0)),
         })
@@ -4888,6 +4901,9 @@ pub fn run() {
                     }
                 }
                 let init_status = get_hardware_mic_status(mic_dev.as_deref());
+                state
+                    .last_synced_mic_muted
+                    .store(if init_status.muted { 2 } else { 1 }, Ordering::Release);
                 {
                     let mut rt = state.runtime.lock().unwrap();
                     rt.preset.channels[ChannelId::Mic.index()].stream_mute = init_status.muted;
@@ -4935,6 +4951,10 @@ pub fn run() {
                             if let Ok(updated) =
                                 set_hardware_mic_mute(mic_dev.as_deref(), !current.muted)
                             {
+                                state.last_synced_mic_muted.store(
+                                    if updated.muted { 2 } else { 1 },
+                                    Ordering::Release,
+                                );
                                 {
                                     let mut rt = state.runtime.lock().unwrap();
                                     rt.preset.channels[ChannelId::Mic.index()].stream_mute =
@@ -5150,6 +5170,10 @@ pub fn run() {
                         if let Ok(updated) =
                             set_hardware_mic_mute(mic_dev.as_deref(), !current.muted)
                         {
+                            state.last_synced_mic_muted.store(
+                                if updated.muted { 2 } else { 1 },
+                                Ordering::Release,
+                            );
                             {
                                 let mut rt = state.runtime.lock().unwrap();
                                 rt.preset.channels[ChannelId::Mic.index()].stream_mute =
@@ -5383,6 +5407,9 @@ pub fn run() {
                     };
                     if let Ok(updated) = set_windows_mic_mute_only(mic_dev.as_deref(), muted) {
                         let muted_flag = updated.muted;
+                        state
+                            .last_synced_mic_muted
+                            .store(if muted_flag { 2 } else { 1 }, Ordering::Release);
                         {
                             let mut rt = state.runtime.lock().unwrap();
                             rt.preset.channels[ChannelId::Mic.index()].stream_mute = muted_flag;
@@ -5427,6 +5454,9 @@ pub fn run() {
                             .clone()
                     };
                     let status = get_hardware_mic_status(mic_dev.as_deref());
+                    state
+                        .last_synced_mic_muted
+                        .store(if status.muted { 2 } else { 1 }, Ordering::Release);
                     if status.available
                         && status.device_name.to_ascii_lowercase().contains("alias")
                     {
