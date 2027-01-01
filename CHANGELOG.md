@@ -4,6 +4,8 @@ All notable changes to **AudioMix** are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.4] - 2027-01-01
+
 ### Fixed
 - **SteelSeries Alias Standalone Hardware Mute Detection (`alias_hid.rs`):** Discovered that the SteelSeries Alias firmware suppresses unsolicited `0xFFC1` button-press HID interrupts after a cold boot when SteelSeries GG is not running, while its `0xFFC0` status query opcode (`0x20`, `reply[2] = 0|1`) always returns the live hardware capsule & red-"X" LED state standalone. Combined the overlapped `0xFFC1` listener with a serialized 150 ms `CMD 0x20` status poll (`HID_CMD_LOCK` + `LAST_KNOWN_ALIAS_MUTED` dedupe) so physical mute button presses always sync to AudioMix and Windows with zero SteelSeries GG dependency.
 
